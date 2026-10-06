@@ -1,0 +1,5 @@
+# 本地 Obsidian 配置、工作区状态和主题
+.obsidian/
+
+# macOS 元数据
+.DS_Store
