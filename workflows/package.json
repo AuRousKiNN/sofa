@@ -1,0 +1,8 @@
+{
+  "name": "sofa-workflows",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "sofa": "link:.."
+  }
+}

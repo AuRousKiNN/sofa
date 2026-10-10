@@ -1,3 +1,6 @@
+packages:
+  - .
+  - workflows
 allowBuilds:
   esbuild: true
 minimumReleaseAgeExclude:
