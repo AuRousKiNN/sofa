@@ -46,6 +46,8 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
     'dist/modules/storage/database.js',
     'dist/modules/processes/index.js',
     'dist/modules/processes/index.d.ts',
+    'dist/modules/coordination/index.js',
+    'dist/modules/coordination/index.d.ts',
   ])
     assert.ok(paths.includes(required), `缺少发布文件：${required}`);
   for (const path of paths) {
@@ -126,6 +128,9 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
   const processesUrl = pathToFileURL(
     join(directory, 'package/dist/modules/processes/index.js'),
   ).href;
+  const coordinationUrl = pathToFileURL(
+    join(directory, 'package/dist/modules/coordination/index.js'),
+  ).href;
   successfulNode(
     [
       '--input-type=module',
@@ -134,6 +139,7 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
     import assert from 'node:assert/strict';
     import { openDatabase } from ${JSON.stringify(storageUrl)};
     import { createProcessScope } from ${JSON.stringify(processesUrl)};
+    import { acquireResources, releaseResources } from ${JSON.stringify(coordinationUrl)};
     for (const scope of ['global', 'project']) {
       const database = openDatabase({ scope, path: ${JSON.stringify(directory)} + '/' + scope + '.db' });
       database.close();
@@ -141,11 +147,15 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
     const database = openDatabase({ scope: 'global', path: ${JSON.stringify(directory)} + '/global.db' });
     const scope = createProcessScope({ database, runId: '发布包验证' });
     try {
+      const acquired = acquireResources(database, { host: scope.host, resources: [{ resource: { kind: 'workspace', projectId: '发布项目', path: ${JSON.stringify(directory)} }, access: 'write' }] });
+      assert.equal(acquired.status, 'acquired');
       const child = await scope.start({ file: process.execPath, args: ['-e', 'process.exit(0)'], cwd: ${JSON.stringify(directory)}, timeoutMs: 5000 });
       const result = await child.wait();
       assert.equal(result.status, 'exited');
       assert.equal(result.exitCode, 0);
-      assert.equal((await scope.close()).childrenExited, true);
+      const closure = await scope.close();
+      assert.equal(closure.childrenExited, true);
+      assert.deepEqual(releaseResources(database, { host: scope.host, closure }), { status: 'released', count: 2 });
     } finally {
       await scope.close({ force: true });
       database.close();

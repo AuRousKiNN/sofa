@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { isAbsolute } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { processRepository } from './repository.js';
+import { scopeClosure } from './closure.js';
 import { inspection, processSystem } from './system.js';
 import type { ProcessSystem, SystemProcess } from './system.js';
 import { ProcessOperationError } from './types.js';
@@ -53,15 +54,17 @@ export function createScope(
     const identity = system.snapshot().find((row) => row.pid === process.pid);
     if (!identity || identity.zombie)
       throw new Error('无法确认本次宿主进程身份');
-    host = repository.register({
-      runId: options.runId,
-      hostProcessId: null,
-      kind: 'host',
-      pid: identity.pid,
-      startMarker: identity.startMarker,
-      command: identity.command,
-      startedAt: new Date().toISOString(),
-    });
+    host = Object.freeze(
+      repository.register({
+        runId: options.runId,
+        hostProcessId: null,
+        kind: 'host',
+        pid: identity.pid,
+        startMarker: identity.startMarker,
+        command: identity.command,
+        startedAt: new Date().toISOString(),
+      }),
+    );
   } catch (cause) {
     throw new ProcessOperationError('host', cause);
   }
@@ -420,14 +423,7 @@ export function createScope(
         const results = await Promise.all(
           executions.map((execution) => execution.completion),
         );
-        return {
-          closed: true,
-          hostProcessId: host.id,
-          childrenExited: results.every(
-            (result) => result.status !== 'unknown',
-          ),
-          results,
-        };
+        return scopeClosure(host, results);
       })();
       return closure;
     },

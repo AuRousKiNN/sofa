@@ -66,3 +66,23 @@ export function listProcessRecords(
 ): readonly ProcessRecord[] {
   return processRepository(database).records(runId);
 }
+
+/** 只读本次宿主记录；用于其他 Module 在共用事务中核对归属。 */
+export function getHostProcessRecord(
+  database: StorageDatabase,
+  id: number,
+): ProcessRecord | undefined {
+  if (database.scope !== 'global')
+    throw new TypeError('进程记录使用全局数据库');
+  return database.db
+    .select()
+    .from(processRecords)
+    .where(
+      and(
+        eq(processRecords.id, id),
+        eq(processRecords.kind, 'host'),
+        isNull(processRecords.hostProcessId),
+      ),
+    )
+    .get();
+}

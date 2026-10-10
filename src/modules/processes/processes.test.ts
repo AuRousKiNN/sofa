@@ -9,6 +9,7 @@ import { sql } from 'drizzle-orm';
 import { openDatabase } from '../storage/index.js';
 import {
   createProcessScope,
+  confirmsScopeClosure,
   inspectProcess,
   listProcessRecords,
   ProcessOperationError,
@@ -114,6 +115,7 @@ await test('宿主身份、实际启动后登记、stdin/stdout/stderr 和非零
   assert.ok(listProcessRecords(env.database, '运行一')[1]?.endedAt);
   const closure = await scope.close();
   assert.equal(closure.childrenExited, true);
+  assert.equal(confirmsScopeClosure(closure, scope.host), true);
   assert.equal(listProcessRecords(env.database, '运行一')[0]?.endedAt, null);
 });
 
@@ -332,6 +334,7 @@ await test('身份核查失败不发信号，不把缺少记录或请求终止�
   inaccessible = true;
   const closure = await scope.close();
   assert.equal(closure.childrenExited, false);
+  assert.equal(confirmsScopeClosure(closure, scope.host), false);
   assert.equal(closure.results[0]?.status, 'unknown');
   assert.deepEqual(signals, []);
   assert.equal(listProcessRecords(env.database, '运行一')[1]?.endedAt, null);

@@ -574,5 +574,43 @@ await test('global 1.1 旧库拒绝普通打开，显式新增进程表迁移保
   const current = env.track(openDatabase(options));
   assert.deepEqual(data(current), before);
   assert.deepEqual(current.db.all(sql`SELECT * FROM processes`), []);
-  assert.equal(history(current).length, oldHistory.length + 1);
+  assert.equal(history(current).length, migrations.length);
+});
+
+await test('global 1.2 旧库升级保留宿主及子进程历史，新增占用表', (t) => {
+  const env = environment(t);
+  const options = env.options('global');
+  const directories = migrationFixture(join(env.directory, 'previous-1.2'));
+  const migrations = readdirSync(directories.global).sort();
+  for (const name of migrations.slice(2))
+    rmSync(join(directories.global, name), { recursive: true });
+  const previous = createStorage(directories);
+  const database = env.track(previous.openDatabase(options));
+  seed(database);
+  database.db.run(
+    sql`INSERT INTO processes (run_id, kind, pid, start_marker, command, started_at) VALUES ('旧运行', 'host', 100, '旧启动标记', '旧宿主命令', '旧时间')`,
+  );
+  database.db.run(
+    sql`INSERT INTO processes (run_id, host_process_id, kind, pid, start_marker, command, started_at, ended_at) VALUES ('旧运行', 1, 'command', 101, '子启动标记', '子命令', '旧时间', '退出时间')`,
+  );
+  const records = database.db.all(sql`SELECT * FROM processes ORDER BY id`);
+  const before = data(database);
+  assert.throws(
+    () => openDatabase(options),
+    compatibleReason('upgrade-required'),
+  );
+  assert.deepEqual(
+    database.db.all(sql`SELECT * FROM processes ORDER BY id`),
+    records,
+  );
+  database.close();
+  migrateDatabase(options);
+  const current = env.track(openDatabase(options));
+  assert.deepEqual(data(current), before);
+  assert.deepEqual(
+    current.db.all(sql`SELECT * FROM processes ORDER BY id`),
+    records,
+  );
+  assert.deepEqual(current.db.all(sql`SELECT * FROM resource_occupancies`), []);
+  assert.equal(history(current).length, migrations.length);
 });

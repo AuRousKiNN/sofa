@@ -34,6 +34,8 @@ export interface StorageDatabase {
   readonly path: string;
   readonly scope: DatabaseScope;
   readonly db: StorageExecutor;
+  /** 当前连接是否处于短事务；用于校验跨 Module 共用的执行器。 */
+  readonly inTransaction: boolean;
   /** BEGIN IMMEDIATE；只接受同步数据库操作，禁止 I/O、Promise 和嵌套调用。 */
   transaction<T>(
     this: void,
@@ -281,6 +283,9 @@ export function createStorage(
         path: options.path,
         scope: options.scope,
         db,
+        get inTransaction() {
+          return connection.isOpen && connection.isTransaction;
+        },
         transaction: (action) => immediate(connection, () => action(db)),
         close: () => {
           if (!connection.isOpen) return;
