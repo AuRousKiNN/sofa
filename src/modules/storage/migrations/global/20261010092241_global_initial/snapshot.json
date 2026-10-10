@@ -1,0 +1,47 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "id": "f8a2ef5f-2ac4-4eca-a36f-05a2725b15da",
+  "prevIds": ["00000000-0000-0000-0000-000000000000"],
+  "ddl": [
+    {
+      "name": "projects",
+      "entityType": "tables"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "project_id",
+      "entityType": "columns",
+      "table": "projects"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "main_workspace_path",
+      "entityType": "columns",
+      "table": "projects"
+    },
+    {
+      "columns": ["project_id"],
+      "nameExplicit": false,
+      "name": "projects_pk",
+      "table": "projects",
+      "entityType": "pks"
+    },
+    {
+      "columns": ["main_workspace_path"],
+      "nameExplicit": false,
+      "name": "projects_main_workspace_path_unique",
+      "entityType": "uniques",
+      "table": "projects"
+    }
+  ],
+  "renames": []
+}

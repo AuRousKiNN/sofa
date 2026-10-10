@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { repositoryPath } from './probe-support.js';
+import { pathToFileURL } from 'node:url';
+import { repositoryPath, successfulNode } from './probe-support.js';
 
 await test('实际主包 tarball 包含构建入口与类型，排除独立工作流及开发源码', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'sofa-package-'));
@@ -35,6 +42,8 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
     'dist/index.d.ts',
     'dist/workflow-contract.d.ts',
     'dist/modules/cli/index.js',
+    'dist/modules/storage/index.js',
+    'dist/modules/storage/database.js',
   ])
     assert.ok(paths.includes(required), `缺少发布文件：${required}`);
   for (const path of paths) {
@@ -49,8 +58,25 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
       `开发资料不应发布：${path}`,
     );
     if (path.startsWith('dist/')) {
-      assert.ok(/\.(js|d\.ts|js\.map)$/.test(path), `非构建产物：${path}`);
+      assert.ok(
+        /\.(js|d\.ts|js\.map)$/.test(path) ||
+          /^dist\/modules\/storage\/migrations\/(global|project)\/\d{14}_[^/]+\/migration\.sql$/.test(
+            path,
+          ),
+        `非构建产物：${path}`,
+      );
       assert.ok(!path.includes('.test.'), `测试产物不应发布：${path}`);
+    }
+  }
+  for (const scope of ['global', 'project']) {
+    for (const migration of readdirSync(
+      join(repositoryPath, 'src/modules/storage/migrations', scope),
+    )) {
+      assert.ok(
+        paths.includes(
+          `dist/modules/storage/migrations/${scope}/${migration}/migration.sql`,
+        ),
+      );
     }
   }
   const extracted = spawnSync('tar', ['-xzf', archive, '-C', directory], {
@@ -86,4 +112,27 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
   });
   const entry = readFileSync(join(directory, 'package/dist/main.js'), 'utf8');
   assert.ok(entry.startsWith('#!/usr/bin/env node'));
+  // 从解包后的产物解析已安装依赖，验证迁移资源无需仓库源码即可初始化。
+  symlinkSync(
+    join(repositoryPath, 'node_modules'),
+    join(directory, 'package/node_modules'),
+    'dir',
+  );
+  const storageUrl = pathToFileURL(
+    join(directory, 'package/dist/modules/storage/index.js'),
+  ).href;
+  successfulNode(
+    [
+      '--input-type=module',
+      '-e',
+      `
+    import { openDatabase } from ${JSON.stringify(storageUrl)};
+    for (const scope of ['global', 'project']) {
+      const database = openDatabase({ scope, path: ${JSON.stringify(directory)} + '/' + scope + '.db' });
+      database.close();
+    }
+  `,
+    ],
+    directory,
+  );
 });

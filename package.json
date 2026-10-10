@@ -14,7 +14,7 @@
   },
   "packageManager": "pnpm@11.22.0",
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && tsx scripts/copy-storage-migrations.ts",
     "typecheck": "pnpm run build && tsc --noEmit && tsc -p workflows/tsconfig.json",
     "lint": "eslint . --max-warnings 0 && pnpm run check:architecture",
     "format": "prettier --write src tests scripts workflows package.json \"tsconfig*.json\" eslint.config.js .prettierrc.json README.md pnpm-workspace.yaml",
