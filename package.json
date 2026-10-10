@@ -1,0 +1,39 @@
+{
+  "name": "sofa",
+  "version": "0.0.0",
+  "description": "面向个人开发的软件工厂命令行工具",
+  "type": "module",
+  "bin": {
+    "sofa": "./dist/main.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "packageManager": "pnpm@11.22.0",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint . --max-warnings 0",
+    "format": "prettier --write src tests package.json \"tsconfig*.json\" eslint.config.js .prettierrc.json README.md pnpm-workspace.yaml",
+    "format:check": "prettier --check src tests package.json \"tsconfig*.json\" eslint.config.js .prettierrc.json README.md pnpm-workspace.yaml",
+    "test": "pnpm run build && tsx --test \"src/**/*.test.ts\" \"tests/**/*.test.ts\"",
+    "check": "pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm run test",
+    "dev": "tsx src/main.ts",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "commander": "15.0.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.19.2",
+    "eslint": "10.12.0",
+    "prettier": "3.9.10",
+    "tsx": "4.23.15",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.71.1"
+  }
+}

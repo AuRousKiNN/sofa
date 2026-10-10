@@ -3,3 +3,8 @@
 
 # macOS 元数据
 .DS_Store
+
+# Node 依赖和 TypeScript 构建产物
+node_modules/
+dist/
+*.tsbuildinfo
