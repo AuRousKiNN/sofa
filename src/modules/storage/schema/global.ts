@@ -15,7 +15,7 @@ export const projects = sqliteTable('projects', {
   mainWorkspacePath: text('main_workspace_path').notNull().unique(),
 });
 
-// processes 的 repository 管理；run_id 的运行事实在 1.4 接入。
+// processes 的 repository 管理；宿主登记先于 runs 准入，不要求已有运行。
 export const processRecords = sqliteTable(
   'processes',
   {
@@ -83,5 +83,69 @@ export const resourceOccupancies = sqliteTable(
       table.projectId,
       table.resourceKey,
     ),
+  ],
+);
+
+// runs 的 repository 管理；同 ID 只保留一份项目/工作树绑定及当前总体结果。
+export const runs = sqliteTable(
+  'runs',
+  {
+    runId: text('run_id').notNull().primaryKey(),
+    projectId: text('project_id').notNull(),
+    workspacePath: text('workspace_path').notNull(),
+    hostProcessId: integer('host_process_id')
+      .notNull()
+      .references(() => processRecords.id),
+    workflow: text('workflow').notNull(),
+    status: text('status', {
+      enum: ['running', 'success', 'fail', 'cancelled'],
+    }).notNull(),
+    createdAt: text('created_at').notNull(),
+    startedAt: text('started_at').notNull(),
+    endedAt: text('ended_at'),
+    reason: text('reason'),
+  },
+  (table) => [
+    check(
+      'run_identity',
+      sql`length(${table.runId}) > 0 AND length(${table.projectId}) > 0 AND length(${table.workspacePath}) > 0 AND length(${table.workflow}) > 0`,
+    ),
+    check(
+      'run_state',
+      sql`(${table.status} = 'running' AND ${table.endedAt} IS NULL AND ${table.reason} IS NULL) OR (${table.status} = 'success' AND ${table.endedAt} IS NOT NULL AND ${table.reason} IS NULL) OR (${table.status} IN ('fail', 'cancelled') AND ${table.endedAt} IS NOT NULL AND ${table.reason} IS NOT NULL AND length(${table.reason}) > 0)`,
+    ),
+    index('runs_project_workspace_idx').on(
+      table.projectId,
+      table.workspacePath,
+    ),
+  ],
+);
+
+// 启动、结束事实按实际宿主追加；不是另一层运行或执行实体。
+export const runEvents = sqliteTable(
+  'run_events',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.runId),
+    hostProcessId: integer('host_process_id')
+      .notNull()
+      .references(() => processRecords.id),
+    kind: text('kind', { enum: ['started', 'finished'] }).notNull(),
+    workflow: text('workflow').notNull(),
+    status: text('status', {
+      enum: ['running', 'success', 'fail', 'cancelled'],
+    }).notNull(),
+    reason: text('reason'),
+    recordedAt: text('recorded_at').notNull(),
+  },
+  (table) => [
+    check(
+      'run_event_state',
+      sql`(${table.kind} = 'started' AND ${table.status} = 'running' AND ${table.reason} IS NULL) OR (${table.kind} = 'finished' AND ((${table.status} = 'success' AND ${table.reason} IS NULL) OR (${table.status} IN ('fail', 'cancelled') AND ${table.reason} IS NOT NULL AND length(${table.reason}) > 0)))`,
+    ),
+    index('run_events_run_id_idx').on(table.runId, table.id),
+    uniqueIndex('run_events_host_kind_idx').on(table.hostProcessId, table.kind),
   ],
 );

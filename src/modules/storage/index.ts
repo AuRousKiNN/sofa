@@ -17,5 +17,7 @@ export {
   projects,
   processRecords,
   resourceOccupancies,
+  runs,
+  runEvents,
 } from './schema/global.js';
 export { projectIdentity } from './schema/project.js';

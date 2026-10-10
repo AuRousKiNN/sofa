@@ -614,3 +614,53 @@ await test('global 1.2 旧库升级保留宿主及子进程历史，新增占用
   assert.deepEqual(current.db.all(sql`SELECT * FROM resource_occupancies`), []);
   assert.equal(history(current).length, migrations.length);
 });
+
+await test('global 1.3 旧库升级保留进程、占用和项目登记，不推测补建运行事实', (t) => {
+  const env = environment(t);
+  const options = env.options('global');
+  const directories = migrationFixture(join(env.directory, 'previous-1.3'));
+  const migrations = readdirSync(directories.global).sort();
+  for (const name of migrations.slice(3))
+    rmSync(join(directories.global, name), { recursive: true });
+  const previous = createStorage(directories);
+  const database = env.track(previous.openDatabase(options));
+  seed(database);
+  database.db.run(
+    sql`INSERT INTO processes (run_id, kind, pid, start_marker, command, started_at) VALUES ('旧运行', 'host', 100, '启动标记', '宿主命令', '旧时间')`,
+  );
+  database.db.run(
+    sql`INSERT INTO resource_occupancies (resource_kind, project_id, resource_key, access, run_id, host_process_id, acquired_at) VALUES ('run', '', '旧运行', 'write', '旧运行', 1, '旧时间')`,
+  );
+  const records = database.db.all(sql`SELECT * FROM processes ORDER BY id`);
+  const occupancies = database.db.all(
+    sql`SELECT * FROM resource_occupancies ORDER BY id`,
+  );
+  const before = data(database);
+  const oldHistory = history(database);
+  assert.throws(
+    () => openDatabase(options),
+    compatibleReason('upgrade-required'),
+  );
+  assert.deepEqual(history(database), oldHistory);
+  assert.deepEqual(
+    database.db.all(sql`SELECT * FROM resource_occupancies ORDER BY id`),
+    occupancies,
+  );
+  database.close();
+  // 这里只验证显式迁移的数据保留；实际 skill 维护须先处理活动/遗留现场。
+  migrateDatabase(options);
+  const current = env.track(openDatabase(options));
+  assert.deepEqual(data(current), before);
+  assert.deepEqual(
+    current.db.all(sql`SELECT * FROM processes ORDER BY id`),
+    records,
+  );
+  assert.deepEqual(
+    current.db.all(sql`SELECT * FROM resource_occupancies ORDER BY id`),
+    occupancies,
+  );
+  assert.deepEqual(current.db.all(sql`SELECT * FROM runs`), []);
+  assert.deepEqual(current.db.all(sql`SELECT * FROM run_events`), []);
+  assert.deepEqual(history(current).slice(0, oldHistory.length), oldHistory);
+  assert.equal(history(current).length, migrations.length);
+});

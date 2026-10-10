@@ -48,6 +48,8 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
     'dist/modules/processes/index.d.ts',
     'dist/modules/coordination/index.js',
     'dist/modules/coordination/index.d.ts',
+    'dist/modules/runs/index.js',
+    'dist/modules/runs/index.d.ts',
   ])
     assert.ok(paths.includes(required), `缺少发布文件：${required}`);
   for (const path of paths) {
@@ -131,6 +133,9 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
   const coordinationUrl = pathToFileURL(
     join(directory, 'package/dist/modules/coordination/index.js'),
   ).href;
+  const runsUrl = pathToFileURL(
+    join(directory, 'package/dist/modules/runs/index.js'),
+  ).href;
   successfulNode(
     [
       '--input-type=module',
@@ -139,7 +144,8 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
     import assert from 'node:assert/strict';
     import { openDatabase } from ${JSON.stringify(storageUrl)};
     import { createProcessScope } from ${JSON.stringify(processesUrl)};
-    import { acquireResources, releaseResources } from ${JSON.stringify(coordinationUrl)};
+    import { listResourceOccupancies } from ${JSON.stringify(coordinationUrl)};
+    import { startRun, finishRun, getRun, listRunEvents } from ${JSON.stringify(runsUrl)};
     for (const scope of ['global', 'project']) {
       const database = openDatabase({ scope, path: ${JSON.stringify(directory)} + '/' + scope + '.db' });
       database.close();
@@ -147,15 +153,22 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
     const database = openDatabase({ scope: 'global', path: ${JSON.stringify(directory)} + '/global.db' });
     const scope = createProcessScope({ database, runId: '发布包验证' });
     try {
-      const acquired = acquireResources(database, { host: scope.host, resources: [{ resource: { kind: 'workspace', projectId: '发布项目', path: ${JSON.stringify(directory)} }, access: 'write' }] });
-      assert.equal(acquired.status, 'acquired');
+      const started = startRun(database, { host: scope.host, projectId: '发布项目', workspacePath: ${JSON.stringify(directory)}, workflow: 'global:quality', mode: 'create' });
+      assert.equal(started.status, 'started');
+      assert.equal(getRun(database, scope.host.runId).status, 'running');
+      assert.equal(listResourceOccupancies(database).length, 2);
       const child = await scope.start({ file: process.execPath, args: ['-e', 'process.exit(0)'], cwd: ${JSON.stringify(directory)}, timeoutMs: 5000 });
       const result = await child.wait();
       assert.equal(result.status, 'exited');
       assert.equal(result.exitCode, 0);
       const closure = await scope.close();
       assert.equal(closure.childrenExited, true);
-      assert.deepEqual(releaseResources(database, { host: scope.host, closure }), { status: 'released', count: 2 });
+      const finished = finishRun(database, { host: scope.host, closure, outcome: { status: 'success', reason: null } });
+      assert.equal(finished.status, 'finished');
+      assert.equal(finished.releasedCount, 2);
+      assert.equal(getRun(database, scope.host.runId).status, 'success');
+      assert.deepEqual(listRunEvents(database, scope.host.runId).map(event => event.status), ['running', 'success']);
+      assert.deepEqual(listResourceOccupancies(database), []);
     } finally {
       await scope.close({ force: true });
       database.close();
