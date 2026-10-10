@@ -13,5 +13,5 @@ export type {
   StorageDatabase,
   StorageExecutor,
 } from './database.js';
-export { projects } from './schema/global.js';
+export { projects, processRecords } from './schema/global.js';
 export { projectIdentity } from './schema/project.js';

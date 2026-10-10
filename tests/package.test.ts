@@ -44,6 +44,8 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
     'dist/modules/cli/index.js',
     'dist/modules/storage/index.js',
     'dist/modules/storage/database.js',
+    'dist/modules/processes/index.js',
+    'dist/modules/processes/index.d.ts',
   ])
     assert.ok(paths.includes(required), `缺少发布文件：${required}`);
   for (const path of paths) {
@@ -121,14 +123,31 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
   const storageUrl = pathToFileURL(
     join(directory, 'package/dist/modules/storage/index.js'),
   ).href;
+  const processesUrl = pathToFileURL(
+    join(directory, 'package/dist/modules/processes/index.js'),
+  ).href;
   successfulNode(
     [
       '--input-type=module',
       '-e',
       `
+    import assert from 'node:assert/strict';
     import { openDatabase } from ${JSON.stringify(storageUrl)};
+    import { createProcessScope } from ${JSON.stringify(processesUrl)};
     for (const scope of ['global', 'project']) {
       const database = openDatabase({ scope, path: ${JSON.stringify(directory)} + '/' + scope + '.db' });
+      database.close();
+    }
+    const database = openDatabase({ scope: 'global', path: ${JSON.stringify(directory)} + '/global.db' });
+    const scope = createProcessScope({ database, runId: '发布包验证' });
+    try {
+      const child = await scope.start({ file: process.execPath, args: ['-e', 'process.exit(0)'], cwd: ${JSON.stringify(directory)}, timeoutMs: 5000 });
+      const result = await child.wait();
+      assert.equal(result.status, 'exited');
+      assert.equal(result.exitCode, 0);
+      assert.equal((await scope.close()).childrenExited, true);
+    } finally {
+      await scope.close({ force: true });
       database.close();
     }
   `,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -73,7 +73,9 @@ for (const scope of ['global', 'project'] as const) {
     try {
       assert.equal(
         database.db.all(sql`SELECT * FROM __drizzle_migrations`).length,
-        1,
+        readdirSync(
+          join(repositoryPath, 'src/modules/storage/migrations', scope),
+        ).length,
       );
     } finally {
       database.close();

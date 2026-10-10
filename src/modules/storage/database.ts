@@ -156,8 +156,12 @@ function inspect(
   } catch (cause) {
     return fail('unrecognized', cause);
   }
-  if (history.length > migrations.length) return fail('newer');
-  for (let index = 0; index < history.length; index++) {
+  // 先核对共同前缀，避免错用库类型被更多迁移误判为更新版本。
+  for (
+    let index = 0;
+    index < Math.min(history.length, migrations.length);
+    index++
+  ) {
     const entry = history[index];
     const migration = migrations[index];
     if (
@@ -171,6 +175,7 @@ function inspect(
       return fail('history-mismatch');
     }
   }
+  if (history.length > migrations.length) return fail('newer');
   const expected = expectedCatalog(migrations.slice(0, history.length));
   if (JSON.stringify(catalog(client)) !== JSON.stringify(expected)) {
     return fail('schema-mismatch');

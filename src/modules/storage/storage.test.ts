@@ -112,7 +112,7 @@ for (const scope of scopes) {
     seed(database);
     const before = data(database);
     const migrations = history(database);
-    assert.equal(migrations.length, 1);
+    assert.equal(migrations.length, readdirSync(join(released, scope)).length);
     assert.deepEqual(database.db.all(sql`PRAGMA foreign_keys`), [
       { foreign_keys: 1 },
     ]);
@@ -287,7 +287,7 @@ for (const scope of scopes) {
         return { ...row, note: '迁移默认值' };
       }),
     );
-    assert.equal(history(upgraded).length, 2);
+    assert.equal(history(upgraded).length, oldHistory.length + 1);
     const currentHistory = history(upgraded);
     next.migrateDatabase(options);
     assert.deepEqual(history(upgraded), currentHistory);
@@ -332,7 +332,7 @@ for (const scope of scopes) {
     writeFileSync(migration, good);
     next.migrateDatabase(options);
     const upgraded = env.track(next.openDatabase(options));
-    assert.equal(history(upgraded).length, 2);
+    assert.equal(history(upgraded).length, oldHistory.length + 1);
     assert.deepEqual(
       upgraded.db.all(sql.raw(`SELECT project_id, note FROM ${table(scope)}`)),
       [{ project_id: '失败后可写', note: '保留' }],
@@ -369,7 +369,10 @@ for (const scope of scopes) {
     writeFileSync(initial, good);
     const recovered = env.track(storage.openDatabase(options));
     seed(recovered);
-    assert.equal(history(recovered).length, 1);
+    assert.equal(
+      history(recovered).length,
+      readdirSync(join(released, scope)).length,
+    );
   });
 
   await test(`${scope} 未识别数据库被拒绝，用户表和原始文件不变`, (t) => {
@@ -546,3 +549,30 @@ export async function assertSynchronousTransaction(
   // @ts-expect-error 短事务不能在 Promise 完成之前提交。
   await database.transaction(() => Promise.resolve(1));
 }
+
+await test('global 1.1 旧库拒绝普通打开，显式新增进程表迁移保留项目身份', (t) => {
+  const env = environment(t);
+  const options = env.options('global');
+  const directories = migrationFixture(join(env.directory, 'previous'));
+  const migrations = readdirSync(directories.global).sort();
+  for (const name of migrations.slice(1))
+    rmSync(join(directories.global, name), { recursive: true });
+  const previous = createStorage(directories);
+  const database = env.track(previous.openDatabase(options));
+  seed(database);
+  const before = data(database);
+  const oldHistory = history(database);
+  assert.throws(() => database.db.all(sql`SELECT * FROM processes`));
+  assert.throws(
+    () => openDatabase(options),
+    compatibleReason('upgrade-required'),
+  );
+  assert.deepEqual(data(database), before);
+  assert.deepEqual(history(database), oldHistory);
+  database.close();
+  migrateDatabase(options);
+  const current = env.track(openDatabase(options));
+  assert.deepEqual(data(current), before);
+  assert.deepEqual(current.db.all(sql`SELECT * FROM processes`), []);
+  assert.equal(history(current).length, oldHistory.length + 1);
+});
