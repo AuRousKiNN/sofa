@@ -1,5 +1,6 @@
 import type { StorageDatabase } from '../storage/index.js';
 import { initialConfiguration } from './initial.js';
+import { validateQualityConfiguration } from './quality.js';
 import {
   initializeConfiguration,
   mutateConfiguration,
@@ -20,7 +21,6 @@ import type {
   ConfigurationSnapshot,
   ConfigurationSource,
   ConfigurationValue,
-  EffectiveConfiguration,
 } from './types.js';
 
 export interface ConfigurationOptions {
@@ -169,38 +169,6 @@ function validatePolicy(
         '该角色禁止委派',
       );
 }
-function validateQuality(config: EffectiveConfiguration): void {
-  const checks = config.quality.checks;
-  const excluded = config.quality.not_applicable;
-  if (Object.hasOwn(excluded, 'test'))
-    throw new ConfigurationError(
-      'quality.not_applicable.test',
-      'test 为必跑检查，不能声明不适用',
-    );
-  for (const name of Object.keys(excluded))
-    if (!Object.hasOwn(checks, name))
-      throw new ConfigurationError(
-        `quality.not_applicable.${name}`,
-        '必须引用已登记检查',
-      );
-  for (const name of ['test', 'lint', 'typecheck', 'build'])
-    if (!Object.hasOwn(checks, name))
-      throw new ConfigurationError(
-        `quality.checks.${name}`,
-        '缺少必需检查；不适用须保留登记并填写理由',
-      );
-  for (const [name, spec] of Object.entries(checks)) {
-    if (Object.hasOwn(excluded, name)) continue;
-    if (
-      spec.argv[0]?.split('/').at(-1) === 'echo' &&
-      spec.argv.slice(1).some((arg) => /^\s*placeholder\b/i.test(arg))
-    )
-      throw new ConfigurationError(
-        `quality.checks.${name}.argv`,
-        '仍为占位命令，必须配置真实检查',
-      );
-  }
-}
 function query(resolved: Resolved, key = ''): ConfigurationQuery {
   const entries = new Map(
     [...resolved.entries].filter(
@@ -326,7 +294,8 @@ export function createConfiguration(
       );
       validateComplete(complete);
       const config = complete;
-      if (snapshotOptions.requireQuality !== false) validateQuality(config);
+      if (snapshotOptions.requireQuality !== false)
+        validateQualityConfiguration(config.quality);
       return freeze({
         values: config,
         sources: Object.fromEntries(resolved.sources),

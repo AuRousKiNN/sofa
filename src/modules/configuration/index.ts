@@ -19,3 +19,5 @@ export type {
   QualityCheckConfiguration,
   ReasoningEffort,
 } from './types.js';
+
+export { validateQualityConfiguration } from './quality.js';

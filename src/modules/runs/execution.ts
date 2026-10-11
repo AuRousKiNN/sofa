@@ -5,10 +5,13 @@ import type {
   FinishOptions,
   PhaseContext,
   PhaseInfo,
+  QualityResult,
   RunContext,
   WorkflowValue,
 } from '../../workflow-contract.js';
 import { createProcessScope } from '../processes/index.js';
+import { CheckOperationError } from '../checks/index.js';
+import type { Checks } from '../checks/index.js';
 import type { ProcessClosure, ProcessScope } from '../processes/index.js';
 import type { StorageDatabase } from '../storage/index.js';
 import { parseWorkflowPublicOptions } from '../workflows/index.js';
@@ -50,6 +53,7 @@ export interface RunExecutionDependencies {
     'projects'
   > & {
     readonly workspaces: Workspaces;
+    readonly checks: Checks;
   };
 }
 export type RunExecutionResult =
@@ -93,6 +97,7 @@ class Execution {
     private readonly controller: AbortController,
     environment: RunEnvironment,
     private readonly saved: RunSavedContext,
+    private readonly checks: Checks,
   ) {
     this.context = Object.freeze({
       runId: scope.host.runId,
@@ -240,8 +245,46 @@ class Execution {
         );
         this.active = phase.id;
         let available = true;
+        const checkTasks = new Set<Promise<QualityResult>>();
         const handle: PhaseContext = Object.freeze({
           signal: this.controller.signal,
+          checks: (names?: readonly string[]) => {
+            try {
+              this.guard();
+              if (!available) this.misuse('阶段结束后不能继续使用该阶段能力');
+              if (checkTasks.size) this.misuse('同一阶段不能并发执行检查批次');
+              const task = this.checks.run(
+                {
+                  configuration: this.context.configuration.quality,
+                  workspacePath: this.saved.workspacePath,
+                  dataPath: this.saved.dataPath,
+                  workspaceAccess: this.saved.workspaceAccess,
+                  signal: this.controller.signal,
+                  onRecord: (record, db) =>
+                    factsRepository(db).check(
+                      this.scope.host,
+                      phase.id,
+                      record,
+                    ),
+                },
+                names,
+              );
+              checkTasks.add(task);
+              task.then(
+                () => checkTasks.delete(task),
+                (cause: unknown) => {
+                  this.fail(cause, 'checks', phase.id);
+                  if (cause instanceof CheckOperationError)
+                    for (const error of cause.cleanupErrors)
+                      this.cleanup(error, 'check-evidence', phase.id);
+                  checkTasks.delete(task);
+                },
+              );
+              return task;
+            } catch (cause) {
+              return this.rejected<QualityResult>(cause, 'checks');
+            }
+          },
           log: (payload: WorkflowValue) => {
             this.guard();
             if (!available) this.misuse('阶段结束后不能继续使用该阶段能力');
@@ -251,6 +294,7 @@ class Execution {
         try {
           this.guard();
           const result = await execute(handle);
+          if (checkTasks.size) this.misuse('阶段返回时仍有未等待的检查');
           this.guard();
           const json = encode(result === undefined ? null : result);
           this.database.transaction((db) =>
@@ -264,13 +308,21 @@ class Execution {
           );
           return result;
         } catch (cause) {
+          const phaseStatus = this.controller.signal.aborted
+            ? 'cancelled'
+            : 'fail';
           this.fail(cause, 'phase', phase.id);
+          if (checkTasks.size && !this.controller.signal.aborted)
+            this.controller.abort(
+              new RunUsageError('阶段已结束，取消尚未完成的检查'),
+            );
+          await Promise.allSettled([...checkTasks]);
           try {
             this.database.transaction((db) =>
               factsRepository(db).endPhase(
                 this.scope.host,
                 phase.id,
-                this.controller.signal.aborted ? 'cancelled' : 'fail',
+                phaseStatus,
                 null,
                 encode(errorValue(cause)),
               ),
@@ -496,6 +548,7 @@ export async function executeRun(
         controller,
         environment,
         saved,
+        services.checks,
       );
       location = 'run-data';
       mkdirSync(join(saved.dataPath, 'logs'), { recursive: true, mode: 0o700 });

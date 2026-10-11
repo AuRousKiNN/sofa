@@ -1,4 +1,6 @@
 import type { StorageDatabase } from '../storage/index.js';
+import { getCheckRecord } from '../checks/index.js';
+import type { RunCheckRecord } from './records.js';
 import { factsRepository } from './facts-repository.js';
 function repository(database: StorageDatabase) {
   if (database.scope !== 'global')
@@ -30,4 +32,23 @@ export function listRunWorkspaceCommands(
 }
 export function listRunDiagnostics(database: StorageDatabase, runId: string) {
   return repository(database).diagnostics(runId);
+}
+
+export function listRunChecks(
+  database: StorageDatabase,
+  runId: string,
+  hostProcessId?: number,
+): readonly RunCheckRecord[] {
+  return repository(database)
+    .checks(runId, hostProcessId)
+    .map((link) => {
+      const check = getCheckRecord(database, link.checkId);
+      if (
+        !check ||
+        check.hostProcessId !== link.hostProcessId ||
+        check.runId !== link.runId
+      )
+        throw new Error('运行检查关联损坏');
+      return { ...link, check };
+    });
 }

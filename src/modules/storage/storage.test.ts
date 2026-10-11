@@ -904,3 +904,62 @@ await test('global 阶段 2 旧库显式追加 3.1 迁移，保留运行、事�
   assert.deepEqual(history(current).slice(0, oldHistory.length), oldHistory);
   assert.equal(history(current).length, names.length);
 });
+
+await test('global 3.1 旧库显式追加检查迁移，保留阶段、日志、诊断和运行历史', (t) => {
+  const env = environment(t),
+    options = env.options('global');
+  const directories = migrationFixture(
+    join(env.directory, 'previous-stage-3.1'),
+  );
+  const names = readdirSync(directories.global).sort();
+  const next = names.findIndex((name) => name.endsWith('_quality_checks'));
+  assert.ok(next >= 0);
+  for (const name of names.slice(next))
+    rmSync(join(directories.global, name), { recursive: true });
+  const previous = createStorage(directories),
+    database = env.track(previous.openDatabase(options));
+  seedLegacy(database);
+  database.db.run(
+    sql`INSERT INTO processes (run_id, kind, pid, command, started_at) VALUES ('旧运行', 'host', 100, '旧宿主', '旧时间')`,
+  );
+  database.db.run(
+    sql`INSERT INTO runs (run_id, project_id, workspace_path, host_process_id, workflow, status, created_at, started_at, ended_at) VALUES ('旧运行', '项目一', '/工作区', 1, 'project:prompt', 'success', '旧时间', '旧时间', '旧结束')`,
+  );
+  database.db.run(
+    sql`INSERT INTO run_phases (run_id, host_process_id, sequence, info, status, started_at, ended_at, result) VALUES ('旧运行', 1, 1, '{}', 'success', '旧时间', '旧结束', '{"既有结果":true}')`,
+  );
+  database.db.run(
+    sql`INSERT INTO run_logs (run_id, host_process_id, phase_id, payload, path, recorded_at) VALUES ('旧运行', 1, 1, '"既有日志"', '/本机资料/日志', '旧时间')`,
+  );
+  database.db.run(
+    sql`INSERT INTO run_diagnostics (run_id, host_process_id, kind, location, error, recorded_at) VALUES ('旧运行', 1, 'cleanup', '结束', '"历史错误"', '旧时间')`,
+  );
+  const tables = [
+    'projects',
+    'processes',
+    'runs',
+    'run_phases',
+    'run_logs',
+    'run_diagnostics',
+  ];
+  const before = tables.map((table) =>
+      database.db.all(sql.raw(`SELECT * FROM ${table}`)),
+    ),
+    oldHistory = history(database);
+  assert.throws(
+    () => openDatabase(options),
+    compatibleReason('upgrade-required'),
+  );
+  assert.deepEqual(history(database), oldHistory);
+  database.close();
+  migrateDatabase(options);
+  const current = env.track(openDatabase(options));
+  assert.deepEqual(
+    tables.map((table) => current.db.all(sql.raw(`SELECT * FROM ${table}`))),
+    before,
+  );
+  assert.deepEqual(current.db.all(sql`SELECT * FROM quality_checks`), []);
+  assert.deepEqual(current.db.all(sql`SELECT * FROM run_checks`), []);
+  assert.deepEqual(history(current).slice(0, oldHistory.length), oldHistory);
+  assert.equal(history(current).length, names.length);
+});

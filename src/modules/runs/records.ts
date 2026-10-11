@@ -72,3 +72,10 @@ export interface RunContextRecord {
   readonly snapshot: RunSavedContext;
   readonly recordedAt: string;
 }
+
+export interface RunCheckRecord extends FactIdentity {
+  readonly phaseId: number;
+  readonly checkId: number;
+  readonly recordedAt: string;
+  readonly check: import('../checks/index.js').CheckRecord;
+}

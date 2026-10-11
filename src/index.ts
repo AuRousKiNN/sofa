@@ -1,4 +1,8 @@
 export type {
+  QualityConfiguration,
+  QualityCheckStatus,
+  QualityCheckResult,
+  QualityResult,
   WorkflowValue,
   WorkflowConfiguration,
   PhaseInfo,

@@ -6,6 +6,7 @@ import {
   runLogs,
   runWorkspaceCommands,
   runDiagnostics,
+  runChecks,
 } from '../storage/index.js';
 import type { StorageExecutor } from '../storage/index.js';
 import type { ProcessRecord } from '../processes/index.js';
@@ -18,6 +19,7 @@ import type {
   RunWorkspaceCommandRecord,
   RunDiagnostic,
 } from './records.js';
+import type { CheckRecord } from '../checks/index.js';
 import { decode, encode, object, phaseInfo, string } from './values.js';
 
 function savedContext(json: string): RunSavedContext {
@@ -237,6 +239,50 @@ export function factsRepository(db: StorageExecutor) {
         .orderBy(runWorkspaceCommands.id)
         .all()
         .map((row) => ({ ...row, details: decode(row.details) }));
+    },
+    check(host: ProcessRecord, phaseId: number, record: CheckRecord): void {
+      owner(host);
+      const phase = db
+        .select()
+        .from(runPhases)
+        .where(
+          and(
+            eq(runPhases.id, phaseId),
+            eq(runPhases.hostProcessId, host.id),
+            eq(runPhases.status, 'running'),
+          ),
+        )
+        .get();
+      if (
+        !phase ||
+        phase.runId !== host.runId ||
+        record.hostProcessId !== host.id ||
+        record.runId !== host.runId
+      )
+        throw new Error('检查与阶段或宿主归属不匹配');
+      db.insert(runChecks)
+        .values({
+          ...identity(host),
+          phaseId,
+          checkId: record.id,
+          recordedAt: new Date().toISOString(),
+        })
+        .run();
+    },
+    checks(runId: string, hostProcessId?: number) {
+      return db
+        .select()
+        .from(runChecks)
+        .where(
+          hostProcessId === undefined
+            ? eq(runChecks.runId, runId)
+            : and(
+                eq(runChecks.runId, runId),
+                eq(runChecks.hostProcessId, hostProcessId),
+              ),
+        )
+        .orderBy(runChecks.id)
+        .all();
     },
     diagnostic(
       host: ProcessRecord,

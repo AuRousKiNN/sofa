@@ -4,6 +4,7 @@ import {
   foreignKey,
   index,
   integer,
+  real,
   sqliteTable,
   text,
   uniqueIndex,
@@ -252,5 +253,92 @@ export const runDiagnostics = sqliteTable(
   },
   (table) => [
     check('run_diagnostic_kind', sql`${table.kind} IN ('failure', 'cleanup')`),
+  ],
+);
+
+// checks 管理命令与证据；运行/阶段关联由 runs 另存。
+export const qualityChecks = sqliteTable(
+  'quality_checks',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    runId: text('run_id').notNull(),
+    hostProcessId: integer('host_process_id')
+      .notNull()
+      .references(() => processRecords.id),
+    name: text('name').notNull(),
+    area: text('area', { enum: ['frontend', 'backend'] }).notNull(),
+    operation: text('operation', {
+      enum: ['lint', 'typecheck', 'build'],
+    }).notNull(),
+    argv: text('argv').notNull(),
+    cwd: text('cwd').notNull(),
+    timeoutSeconds: integer('timeout_seconds').notNull(),
+    startedAt: text('started_at').notNull(),
+    endedAt: text('ended_at'),
+    durationSeconds: real('duration_seconds'),
+    status: text('status', {
+      enum: [
+        'running',
+        'passed',
+        'failed',
+        'not-started',
+        'timed-out',
+        'cancelled',
+        'unknown',
+        'evidence-failed',
+      ],
+    }).notNull(),
+    processRecordId: integer('process_record_id').references(
+      () => processRecords.id,
+    ),
+    exitCode: integer('exit_code'),
+    signal: text('signal'),
+    stdoutPath: text('stdout_path').notNull(),
+    stderrPath: text('stderr_path').notNull(),
+    logsComplete: integer('logs_complete', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    outputTail: text('output_tail').notNull().default(''),
+    processResult: text('process_result'),
+    error: text('error'),
+    cleanupErrors: text('cleanup_errors').notNull().default('[]'),
+  },
+  (table) => [
+    index('quality_checks_host_idx').on(table.hostProcessId, table.id),
+    check(
+      'quality_check_metadata',
+      sql`length(${table.name}) > 0 AND ${table.timeoutSeconds} > 0 AND ${table.area} IN ('frontend', 'backend') AND ${table.operation} IN ('lint', 'typecheck', 'build')`,
+    ),
+    check(
+      'quality_check_state',
+      sql`(${table.status} = 'running' AND ${table.endedAt} IS NULL AND ${table.durationSeconds} IS NULL AND ${table.logsComplete} = 0) OR (${table.status} IN ('passed', 'failed', 'not-started', 'timed-out', 'cancelled', 'unknown', 'evidence-failed') AND ${table.endedAt} IS NOT NULL AND ${table.durationSeconds} IS NOT NULL)`,
+    ),
+    check(
+      'quality_check_passed',
+      sql`${table.status} <> 'passed' OR (${table.logsComplete} = 1 AND ${table.exitCode} = 0 AND ${table.signal} IS NULL AND ${table.error} IS NULL)`,
+    ),
+  ],
+);
+export const runChecks = sqliteTable(
+  'run_checks',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.runId),
+    hostProcessId: integer('host_process_id')
+      .notNull()
+      .references(() => processRecords.id),
+    phaseId: integer('phase_id')
+      .notNull()
+      .references(() => runPhases.id),
+    checkId: integer('check_id')
+      .notNull()
+      .references(() => qualityChecks.id),
+    recordedAt: text('recorded_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('run_checks_check_idx').on(table.checkId),
+    index('run_checks_host_idx').on(table.hostProcessId, table.id),
   ],
 );

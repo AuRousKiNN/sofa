@@ -26,6 +26,7 @@ export {
   listRunLogs,
   listRunWorkspaceCommands,
   listRunDiagnostics,
+  listRunChecks,
 } from './facts.js';
 export type {
   RunSavedContext,
@@ -34,4 +35,5 @@ export type {
   RunLogRecord,
   RunWorkspaceCommandRecord,
   RunDiagnostic,
+  RunCheckRecord,
 } from './records.js';

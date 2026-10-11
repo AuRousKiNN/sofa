@@ -42,6 +42,34 @@ export interface EffectiveConfiguration {
   readonly workspace: { readonly prepare: readonly (readonly string[])[] };
 }
 
+export type QualityConfiguration = EffectiveConfiguration['quality'];
+export type QualityCheckStatus =
+  'passed' | 'failed' | 'not-started' | 'timed-out' | 'cancelled' | 'unknown';
+/** 纯业务结果；内部检查记录及阶段关联由宿主管理。 */
+export interface QualityCheckResult {
+  readonly name: string;
+  readonly area: QualityCheckConfiguration['area'];
+  readonly operation: QualityCheckConfiguration['operation'];
+  readonly argv: readonly string[];
+  readonly cwd: string;
+  readonly status: QualityCheckStatus;
+  readonly passed: boolean;
+  /** 实际 OS 退出码；启动失败、信号退出及未知结果不虚构退出码。 */
+  readonly exitCode: number | null;
+  readonly signal: string | null;
+  readonly durationSeconds: number;
+  readonly stdoutPath: string;
+  readonly stderrPath: string;
+  readonly outputTail: string;
+  readonly error: string | null;
+}
+export interface QualityResult {
+  readonly passed: boolean;
+  readonly checks: readonly QualityCheckResult[];
+  readonly failures: readonly string[];
+  readonly artifacts: readonly string[];
+}
+
 export interface ArtifactRef {
   readonly path: string;
 }
@@ -91,6 +119,8 @@ export interface PhaseInfo {
 }
 export interface PhaseContext {
   readonly signal: AbortSignal;
+  /** 默认执行全部适用登记；显式选择也须包含全部必跑项，禁止自由文本命令。 */
+  checks(names?: readonly string[]): Promise<QualityResult>;
   log(payload: WorkflowValue): void;
 }
 export interface FinishOptions {

@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { createConfiguration } from './modules/configuration/index.js';
+import {
+  createConfiguration,
+  validateQualityConfiguration,
+} from './modules/configuration/index.js';
+import { createChecks } from './modules/checks/index.js';
 import type { Configuration } from './modules/configuration/index.js';
 import { createProcessScope } from './modules/processes/index.js';
 import { createProjects } from './modules/projects/index.js';
@@ -175,6 +179,11 @@ export async function executeWorkflow(
       createServices(scope) {
         const workspaces = createWorkspaces({ processes: scope });
         return {
+          checks: createChecks({
+            database,
+            processes: scope,
+            validateConfiguration: validateQualityConfiguration,
+          }),
           workspaces,
           projects: createProjects({ globalDatabase: database, workspaces }),
         };

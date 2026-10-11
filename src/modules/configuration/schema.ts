@@ -240,29 +240,34 @@ export function flatten(
   visit(nodeFor(key), value, key);
   return result;
 }
+function validateStructure(node: Schema, value: unknown, key: string): void {
+  if (node.kind === 'leaf') {
+    node.parse(value, key);
+    return;
+  }
+  if (!isObject(value)) return fail(key, '缺少必需配置对象');
+  if (node.kind === 'object') {
+    for (const part of Object.keys(node.fields)) {
+      if (!Object.hasOwn(value, part))
+        return fail(key ? `${key}.${part}` : part, '缺少必需配置');
+    }
+  }
+  for (const [part, field] of Object.entries(value))
+    validateStructure(
+      child(node, part, key ? `${key}.${part}` : part),
+      field,
+      key ? `${key}.${part}` : part,
+    );
+}
 export function validateComplete(
   value: unknown,
 ): asserts value is EffectiveConfiguration {
-  function visit(node: Schema, value: unknown, key: string) {
-    if (node.kind === 'leaf') {
-      node.parse(value, key);
-      return;
-    }
-    if (!isObject(value)) return fail(key, '缺少必需配置对象');
-    if (node.kind === 'object') {
-      for (const part of Object.keys(node.fields)) {
-        if (!Object.hasOwn(value, part))
-          return fail(key ? `${key}.${part}` : part, '缺少必需配置');
-      }
-    }
-    for (const [part, field] of Object.entries(value))
-      visit(
-        child(node, part, key ? `${key}.${part}` : part),
-        field,
-        key ? `${key}.${part}` : part,
-      );
-  }
-  visit(schema, value, '');
+  validateStructure(schema, value, '');
+}
+export function validateQualityStructure(
+  value: unknown,
+): asserts value is EffectiveConfiguration['quality'] {
+  validateStructure(child(schema, 'quality', 'quality'), value, 'quality');
 }
 export function nest(
   entries: ReadonlyMap<string, ConfigurationValue>,

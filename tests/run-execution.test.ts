@@ -5,8 +5,11 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { sql } from 'drizzle-orm';
 import { listResourceOccupancies } from '../src/modules/coordination/index.js';
+import { createChecks } from '../src/modules/checks/index.js';
+import { validateQualityConfiguration } from '../src/modules/configuration/index.js';
 import { createProjects } from '../src/modules/projects/index.js';
 import { listProcessRecords } from '../src/modules/processes/index.js';
+import type { ProcessScope } from '../src/modules/processes/index.js';
 import {
   executeRun,
   getRun,
@@ -45,10 +48,15 @@ async function environment(
     database: env.database,
     dataRoot,
     globalWorkflowsDirectory: join(env.directory, 'global-workflows'),
-    createServices(scope: Parameters<typeof createWorkspaces>[0]['processes']) {
+    createServices(scope: ProcessScope) {
       const actual = createWorkspaces({ processes: scope });
       const workspaces = transform ? transform(actual) : actual;
       return {
+        checks: createChecks({
+          database: env.database,
+          processes: scope,
+          validateConfiguration: validateQualityConfiguration,
+        }),
         workspaces,
         projects: createProjects({ globalDatabase: env.database, workspaces }),
       };

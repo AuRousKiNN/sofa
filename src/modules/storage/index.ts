@@ -26,5 +26,7 @@ export {
   runLogs,
   runWorkspaceCommands,
   runDiagnostics,
+  qualityChecks,
+  runChecks,
 } from './schema/global.js';
 export { projectIdentity, projectConfiguration } from './schema/project.js';
