@@ -7,8 +7,14 @@ import type {
 } from '../configuration/index.js';
 import { ProjectError } from '../projects/index.js';
 import type { Projects } from '../projects/index.js';
+import { WorkflowError } from '../workflows/index.js';
+import type { WorkflowDescriptor } from '../workflows/index.js';
 
 export interface CliServices {
+  listWorkflows(
+    directory: string,
+    requiredProject: boolean,
+  ): Promise<readonly WorkflowDescriptor[]>;
   withGlobalConfiguration<T>(action: (configuration: Configuration) => T): T;
   withConfiguration<T>(
     directory: string,
@@ -83,6 +89,22 @@ export async function runCli(
     .allowExcessArguments(false)
     .showHelpAfterError()
     .exitOverride();
+  program
+    .command('workflow')
+    .description('发现独立维护的工作流源码')
+    .command('list')
+    .description('列出全局和项目工作流及其来源')
+    .option('--cwd <目录>', '选择项目或关联工作树')
+    .action(async (flags: { cwd?: string }) => {
+      const entries = await services.listWorkflows(
+        directory(flags.cwd),
+        flags.cwd !== undefined,
+      );
+      if (entries.length === 0) console.log('未发现工作流');
+      else
+        for (const entry of entries)
+          console.log(`${entry.reference}\t${entry.path}`);
+    });
   const project = program
     .command('project')
     .description('显式初始化或重新关联项目共享安装');
@@ -173,7 +195,11 @@ export async function runCli(
     return 0;
   } catch (error: unknown) {
     if (error instanceof CommanderError) return error.exitCode === 0 ? 0 : 2;
-    if (error instanceof ConfigurationError || error instanceof ProjectError) {
+    if (
+      error instanceof ConfigurationError ||
+      error instanceof ProjectError ||
+      error instanceof WorkflowError
+    ) {
       console.error(error.message);
       return 2;
     }

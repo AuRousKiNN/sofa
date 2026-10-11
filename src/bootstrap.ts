@@ -7,6 +7,14 @@ import { createProcessScope } from './modules/processes/index.js';
 import { createProjects } from './modules/projects/index.js';
 import { ProjectError } from './modules/projects/index.js';
 import type { Projects } from './modules/projects/index.js';
+import { prepareRunEnvironment } from './modules/runs/index.js';
+import type {
+  RunEnvironment,
+  RunEnvironmentOptions,
+} from './modules/runs/index.js';
+import { createWorkflows } from './modules/workflows/index.js';
+import type { WorkflowDescriptor } from './modules/workflows/index.js';
+import type { Workspaces } from './modules/workspaces/index.js';
 import { openDatabase } from './modules/storage/index.js';
 import {
   createWorkspaces,
@@ -32,8 +40,8 @@ export function withGlobalConfiguration<T>(
   }
 }
 /** 项目命令也管理自己的 Git 进程范围；不创建工作流运行记录。 */
-export async function withProjects<T>(
-  action: (projects: Projects) => T | Promise<T>,
+async function withProjectServices<T>(
+  action: (projects: Projects, workspaces: Workspaces) => T | Promise<T>,
 ): Promise<T> {
   const database = globalDatabase();
   const errors: unknown[] = [];
@@ -44,11 +52,10 @@ export async function withProjects<T>(
       database,
       runId: `project-command-${randomUUID()}`,
     });
+    const workspaces = createWorkspaces({ processes: scope });
     value = await action(
-      createProjects({
-        globalDatabase: database,
-        workspaces: createWorkspaces({ processes: scope }),
-      }),
+      createProjects({ globalDatabase: database, workspaces }),
+      workspaces,
     );
   } catch (error) {
     errors.push(error);
@@ -76,6 +83,21 @@ export async function withProjects<T>(
   // action 已成功完成；value 的类型取决于调用者的回调返回类型。
   return value as T;
 }
+export function withProjects<T>(
+  action: (projects: Projects) => T | Promise<T>,
+): Promise<T> {
+  return withProjectServices(action);
+}
+function outsideProject(error: unknown): boolean {
+  const cause = error instanceof ProjectError ? error.cause : error;
+  return (
+    cause instanceof WorkspaceError &&
+    cause.operation === 'inspect' &&
+    cause.command?.result?.status === 'exited' &&
+    cause.command.result.exitCode === 128 &&
+    /not a git repository/i.test(cause.command.stderr)
+  );
+}
 export async function withConfiguration<T>(
   directory: string,
   requiredProject: boolean,
@@ -86,24 +108,10 @@ export async function withConfiguration<T>(
       projects.withConfiguration(directory, action),
     );
   } catch (error) {
-    const workspaceError = error instanceof ProjectError ? error.cause : error;
     // 默认查询在项目外保留全局能力；已识别仓库但未初始化必须明确拒绝。
-    if (
-      !requiredProject &&
-      workspaceError instanceof WorkspaceError &&
-      workspaceError.operation === 'inspect' &&
-      workspaceError.command?.result?.status === 'exited' &&
-      workspaceError.command.result.exitCode === 128 &&
-      /not a git repository/i.test(workspaceError.command.stderr)
-    )
+    if (!requiredProject && outsideProject(error))
       return withGlobalConfiguration(action);
-    if (
-      workspaceError instanceof WorkspaceError &&
-      workspaceError.operation === 'inspect' &&
-      workspaceError.command?.result?.status === 'exited' &&
-      workspaceError.command.result.exitCode === 128 &&
-      /not a git repository/i.test(workspaceError.command.stderr)
-    )
+    if (outsideProject(error))
       throw new ProjectError(
         'not-initialized',
         [directory],
@@ -112,4 +120,39 @@ export async function withConfiguration<T>(
       );
     throw error;
   }
+}
+/** 列表只发现源码，不执行入口、选项声明或访问声明。 */
+export async function listWorkflows(
+  directory: string,
+  requiredProject: boolean,
+): Promise<readonly WorkflowDescriptor[]> {
+  const globalDirectory = join(homedir(), '.sofa', 'workflow');
+  try {
+    return await withProjects(async (projects) => {
+      const project = await projects.locate(directory);
+      return createWorkflows({
+        globalDirectory,
+        projectDirectory: project.workflowsPath,
+      }).list();
+    });
+  } catch (error) {
+    if (!requiredProject && outsideProject(error))
+      return createWorkflows({ globalDirectory }).list();
+    throw error;
+  }
+}
+/** 后续运行入口可在回调内使用解析结果；这里仅组装环境能力。 */
+export function withRunEnvironment<T>(
+  options: RunEnvironmentOptions,
+  action: (environment: RunEnvironment) => T | Promise<T>,
+): Promise<T> {
+  return withProjectServices(async (projects, workspaces) =>
+    action(
+      await prepareRunEnvironment(options, {
+        projects,
+        workspaces,
+        globalWorkflowsDirectory: join(homedir(), '.sofa', 'workflow'),
+      }),
+    ),
+  );
 }

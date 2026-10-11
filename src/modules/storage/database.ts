@@ -232,6 +232,36 @@ function apply(
   }
 }
 
+/** WAL 转换的锁升级可能跳过 SQLite busy handler；仅重试此幂等操作。
+ * 每次原生等待使用剩余预算，最终恢复连接设置，不重放 schema 或业务事务。 */
+function enableWal(client: DatabaseSync, busyTimeout: number): void {
+  const deadline = performance.now() + busyTimeout;
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
+    const remaining = Math.max(0, Math.ceil(deadline - performance.now()));
+    client.exec(`PRAGMA busy_timeout = ${remaining}`);
+    try {
+      client.exec('PRAGMA journal_mode = WAL');
+    } catch (cause) {
+      if (
+        !(
+          cause instanceof Error &&
+          'errcode' in cause &&
+          typeof cause.errcode === 'number' &&
+          (cause.errcode & 0xff) === 5
+        ) ||
+        performance.now() >= deadline
+      )
+        throw cause;
+      Atomics.wait(pause, 0, 0, Math.min(10, deadline - performance.now()));
+      continue;
+    }
+    // 失败由 openDatabase 关闭连接；成功时恢复调用者的后续事务等待配置。
+    client.exec(`PRAGMA busy_timeout = ${busyTimeout}`);
+    return;
+  }
+}
+
 function closeAfterFailure(client: DatabaseSync, cause: unknown): never {
   try {
     client.close();
@@ -286,7 +316,7 @@ export function createStorage(
           );
         }
       });
-      connection.exec('PRAGMA journal_mode = WAL');
+      enableWal(connection, busyTimeout);
       const db: StorageExecutor = drizzle({ client: connection });
       return {
         path: options.path,

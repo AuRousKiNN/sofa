@@ -778,3 +778,71 @@ for (const scope of scopes) {
     );
   });
 }
+
+await test('WAL 切换的即时 SQLITE_BUSY 可恢复，迁移不重放且连接等待配置保留', (t) => {
+  const env = environment(t);
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- 注入时通过 call 明确绑定实际连接。
+  const originalExec = DatabaseSync.prototype.exec;
+  const busy = Object.assign(new Error('database is locked'), { errcode: 5 });
+  let failures = 2;
+  t.mock.method(
+    DatabaseSync.prototype,
+    'exec',
+    function (this: DatabaseSync, source: string) {
+      if (source === 'PRAGMA journal_mode = WAL' && failures-- > 0) throw busy;
+      originalExec.call(this, source);
+    },
+  );
+  const database = env.track(
+    openDatabase({ ...env.options('global'), busyTimeoutMs: 100 }),
+  );
+  assert.deepEqual(database.db.all(sql`PRAGMA journal_mode`), [
+    { journal_mode: 'wal' },
+  ]);
+  assert.deepEqual(database.db.all(sql`PRAGMA busy_timeout`), [
+    { timeout: 100 },
+  ]);
+  assert.equal(
+    history(database).length,
+    readdirSync(join(released, 'global')).length,
+  );
+});
+for (const scenario of [
+  { name: '持续 busy 到期限', errcode: 5, timeout: 30 },
+  { name: '零等待 busy', errcode: 5, timeout: 0 },
+  { name: '非 busy 原始错误', errcode: 10, timeout: 100 },
+]) {
+  await test(`WAL 切换失败有界并保留原始原因：${scenario.name}`, (t) => {
+    const env = environment(t);
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- 注入时通过 call 明确绑定实际连接。
+    const originalExec = DatabaseSync.prototype.exec;
+    const failure = Object.assign(new Error(scenario.name), {
+      errcode: scenario.errcode,
+    });
+    let attempts = 0;
+    t.mock.method(
+      DatabaseSync.prototype,
+      'exec',
+      function (this: DatabaseSync, source: string) {
+        if (source === 'PRAGMA journal_mode = WAL') {
+          attempts++;
+          throw failure;
+        }
+        originalExec.call(this, source);
+      },
+    );
+    const began = performance.now();
+    assert.throws(
+      () =>
+        openDatabase({
+          ...env.options('global'),
+          busyTimeoutMs: scenario.timeout,
+        }),
+      (error: unknown) =>
+        error instanceof StorageOperationError && error.cause === failure,
+    );
+    assert.ok(performance.now() - began < 500);
+    if (scenario.errcode !== 5 || scenario.timeout === 0)
+      assert.equal(attempts, 1);
+  });
+}

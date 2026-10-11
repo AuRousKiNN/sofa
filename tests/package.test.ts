@@ -57,6 +57,9 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
     'dist/modules/projects/index.d.ts',
     'dist/modules/workspaces/index.js',
     'dist/modules/workspaces/index.d.ts',
+    'dist/modules/workflows/index.js',
+    'dist/modules/workflows/index.d.ts',
+    'dist/modules/runs/environment.js',
   ])
     assert.ok(paths.includes(required), `缺少发布文件：${required}`);
   for (const path of paths) {

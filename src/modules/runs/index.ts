@@ -8,3 +8,9 @@ export type {
   FinishRunOptions,
   FinishRunResult,
 } from './types.js';
+export { prepareRunEnvironment } from './environment.js';
+export type {
+  RunEnvironmentOptions,
+  RunEnvironment,
+  RunEnvironmentDependencies,
+} from './environment.js';

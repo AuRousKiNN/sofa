@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import {
+  listWorkflows,
   withConfiguration,
   withGlobalConfiguration,
   withProjects,
@@ -7,6 +8,7 @@ import {
 import { runCli } from './modules/cli/index.js';
 
 process.exitCode = await runCli(process.argv.slice(2), {
+  listWorkflows,
   withConfiguration,
   withGlobalConfiguration,
   withProjects,
