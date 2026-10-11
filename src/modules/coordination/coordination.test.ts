@@ -423,7 +423,9 @@ await test('登记与释放可共用调用者短事务，其他写入失败一�
           ).status,
           'acquired',
         );
-        db.run(sql`INSERT INTO projects VALUES ('项目一', '/workspace')`);
+        db.run(
+          sql`INSERT INTO projects (project_id, main_workspace_path) VALUES ('项目一', '/workspace')`,
+        );
         throw new Error('调用者失败');
       }),
     /调用者失败/,

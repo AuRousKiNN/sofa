@@ -7,6 +7,7 @@ export const projectIdentity = sqliteTable(
   {
     singleton: integer('singleton').primaryKey().default(1),
     projectId: text('project_id').notNull().unique(),
+    commonDirectory: text('common_directory'),
   },
   (table) => [check('project_identity_singleton', sql`${table.singleton} = 1`)],
 );

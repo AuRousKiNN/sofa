@@ -7,10 +7,11 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -78,8 +79,24 @@ function seed(database: StorageDatabase): void {
   }
 }
 
+// 历史库按当时已有列写入，不能使用当前 Drizzle 表声明新增的字段。
+function seedLegacy(database: StorageDatabase): void {
+  if (database.scope === 'global')
+    database.db.run(
+      sql`INSERT INTO projects (project_id, main_workspace_path) VALUES ('项目一', '/工作区')`,
+    );
+  else
+    database.db.run(
+      sql`INSERT INTO project_identity (project_id) VALUES ('项目一')`,
+    );
+}
+
 function data(database: StorageDatabase) {
-  return database.db.all(sql.raw(`SELECT * FROM ${table(database.scope)}`));
+  return database.db
+    .all<Record<string, unknown>>(
+      sql.raw(`SELECT * FROM ${table(database.scope)}`),
+    )
+    .map((row) => ({ common_directory: null, ...row }));
 }
 
 function history(database: StorageDatabase) {
@@ -560,7 +577,7 @@ await test('global 1.1 旧库拒绝普通打开，显式新增进程表迁移保
     rmSync(join(directories.global, name), { recursive: true });
   const previous = createStorage(directories);
   const database = env.track(previous.openDatabase(options));
-  seed(database);
+  seedLegacy(database);
   const before = data(database);
   const oldHistory = history(database);
   assert.throws(() => database.db.all(sql`SELECT * FROM processes`));
@@ -587,7 +604,7 @@ await test('global 1.2 旧库升级保留宿主及子进程历史，新增占用
     rmSync(join(directories.global, name), { recursive: true });
   const previous = createStorage(directories);
   const database = env.track(previous.openDatabase(options));
-  seed(database);
+  seedLegacy(database);
   database.db.run(
     sql`INSERT INTO processes (run_id, kind, pid, start_marker, command, started_at) VALUES ('旧运行', 'host', 100, '旧启动标记', '旧宿主命令', '旧时间')`,
   );
@@ -625,7 +642,7 @@ await test('global 1.3 旧库升级保留进程、占用和项目登记，不推
     rmSync(join(directories.global, name), { recursive: true });
   const previous = createStorage(directories);
   const database = env.track(previous.openDatabase(options));
-  seed(database);
+  seedLegacy(database);
   database.db.run(
     sql`INSERT INTO processes (run_id, kind, pid, start_marker, command, started_at) VALUES ('旧运行', 'host', 100, '启动标记', '宿主命令', '旧时间')`,
   );
@@ -674,13 +691,15 @@ for (const scope of scopes) {
       join(env.directory, 'previous-configuration'),
     );
     const names = readdirSync(directories[scope]).sort();
-    const latest = names.at(-1);
-    assert.ok(latest);
-    assert.ok(latest.endsWith('_configuration'));
-    rmSync(join(directories[scope], latest), { recursive: true });
+    const configurationIndex = names.findIndex((name) =>
+      name.endsWith('_configuration'),
+    );
+    assert.ok(configurationIndex >= 0);
+    for (const name of names.slice(configurationIndex))
+      rmSync(join(directories[scope], name), { recursive: true });
     const previous = createStorage(directories);
     const database = env.track(previous.openDatabase(options));
-    seed(database);
+    seedLegacy(database);
     const before = data(database);
     const oldHistory = history(database);
     assert.throws(
@@ -696,5 +715,66 @@ for (const scope of scopes) {
     assert.deepEqual(current.db.all(sql`SELECT * FROM configuration`), []);
     assert.deepEqual(history(current).slice(0, oldHistory.length), oldHistory);
     assert.equal(history(current).length, names.length);
+  });
+}
+
+await test('仅打开已有库不创建路径或初始化未知空库', (t) => {
+  const env = environment(t);
+  const missing = join(env.directory, 'missing', 'project.db');
+  assert.throws(() =>
+    openDatabase({ scope: 'project', path: missing, create: false }),
+  );
+  assert.equal(existsSync(dirname(missing)), false);
+  const empty = join(env.directory, 'empty.db');
+  writeFileSync(empty, '');
+  assert.throws(
+    () => openDatabase({ scope: 'project', path: empty, create: false }),
+    compatibleReason('unrecognized'),
+  );
+  assert.equal(statSync(empty).size, 0);
+});
+
+for (const scope of scopes) {
+  await test(`${scope} 2.2 旧库显式追加项目绑定，保留身份与已有配置`, (t) => {
+    const env = environment(t);
+    const options = env.options(scope);
+    const directories = migrationFixture(
+      join(env.directory, 'previous-projects'),
+    );
+    const names = readdirSync(directories[scope]).sort();
+    const latest = names.at(-1);
+    assert.ok(latest);
+    assert.ok(
+      latest.endsWith(
+        scope === 'global' ? '_project_registration' : '_project_binding',
+      ),
+    );
+    rmSync(join(directories[scope], latest), { recursive: true });
+    const previous = createStorage(directories);
+    const database = env.track(previous.openDatabase(options));
+    seedLegacy(database);
+    database.db.run(
+      sql`INSERT INTO configuration (key, value) VALUES ('defaults.model', '"已有模型"')`,
+    );
+    const before = data(database);
+    const configuration = database.db.all(sql`SELECT * FROM configuration`);
+    assert.throws(
+      () => openDatabase(options),
+      compatibleReason('upgrade-required'),
+    );
+    database.close();
+    migrateDatabase(options);
+    const current = env.track(openDatabase(options));
+    assert.deepEqual(data(current), before);
+    assert.deepEqual(
+      current.db.all(sql`SELECT * FROM configuration`),
+      configuration,
+    );
+    assert.equal(
+      current.db.all<Record<string, unknown>>(
+        sql.raw(`SELECT * FROM ${table(scope)}`),
+      )[0]?.common_directory,
+      null,
+    );
   });
 }

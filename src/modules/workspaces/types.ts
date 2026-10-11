@@ -7,6 +7,15 @@ export interface WorkspaceIdentity {
   readonly commonDirectory: string;
 }
 
+export interface ProjectWorkspace extends WorkspaceIdentity {
+  /** Git worktree list 的主工作树；初始化始终落在该位置。 */
+  readonly mainWorkspacePath: string;
+  readonly excludePath: string;
+  readonly installationIgnored: boolean;
+  /** 主工作树与所选工作树中已跟踪的共享安装路径。 */
+  readonly trackedInstallationPaths: readonly string[];
+}
+
 export interface WorkspaceExecutionOptions {
   readonly signal?: AbortSignal;
   /** 每条命令的超时；默认 Git 30 秒，准备命令 10 分钟。 */
@@ -92,6 +101,11 @@ export interface Workspaces {
     directory: string,
     options?: WorkspaceExecutionOptions,
   ): Promise<WorkspaceIdentity>;
+  /** 只读定位主工作树、公共排除文件及共享安装的 Git 跟踪冲突。 */
+  inspectProject(
+    directory: string,
+    options?: WorkspaceExecutionOptions,
+  ): Promise<ProjectWorkspace>;
   /** 只读规划；不创建分支、目录、工作树或执行准备。 */
   plan(options: WorkspacePlanOptions): Promise<WorkspacePlan>;
   /** 运行组织须先保存运行与占用。失败保留现场；已有工作树跳过 prepare。 */

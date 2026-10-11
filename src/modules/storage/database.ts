@@ -22,6 +22,8 @@ export interface DatabaseOptions {
   readonly path: string;
   /** SQLite 取得写锁的有界等待，默认 1000ms。 */
   readonly busyTimeoutMs?: number;
+  /** false 只打开已有 SOFA 库；不创建路径或初始化未知空库。 */
+  readonly create?: boolean;
 }
 
 // 所属 Module 的 repository 共用此执行器；不暴露连接生命周期或嵌套事务。
@@ -259,13 +261,20 @@ export function createStorage(
     let client: DatabaseSync | undefined;
     try {
       const migrations = migrationsFor(options.scope);
-      mkdirSync(dirname(options.path), { recursive: true });
+      if (options.create === false) statSync(options.path);
+      else mkdirSync(dirname(options.path), { recursive: true });
       client = new DatabaseSync(options.path, { timeout: busyTimeout });
       client.exec('PRAGMA foreign_keys = ON');
       const connection = client;
       // 写锁内重新核对，两个首次打开者不能重复初始化或看到半份 schema。
       immediate(connection, () => {
         if (catalog(connection).length === 0) {
+          if (options.create === false)
+            throw new SchemaCompatibilityError(
+              options.path,
+              options.scope,
+              'unrecognized',
+            );
           connection.exec(historySql);
           apply(connection, migrations, 0);
         }

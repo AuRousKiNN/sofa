@@ -13,6 +13,7 @@ import {
 export const projects = sqliteTable('projects', {
   projectId: text('project_id').notNull().primaryKey(),
   mainWorkspacePath: text('main_workspace_path').notNull().unique(),
+  commonDirectory: text('common_directory').unique(),
 });
 
 // processes 的 repository 管理；宿主登记先于 runs 准入，不要求已有运行。

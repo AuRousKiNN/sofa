@@ -9,6 +9,7 @@ import type {
   WorkspaceCommand,
   WorkspaceExecutionOptions,
   WorkspaceIdentity,
+  ProjectWorkspace,
   WorkspacePlan,
   WorkspacePlanOptions,
 } from './types.js';
@@ -128,6 +129,92 @@ export function createWorkspaces(options: WorkspacesOptions): Workspaces {
         { cause },
       );
     }
+  }
+
+  async function inspectProject(
+    directory: string,
+    execution: WorkspaceExecutionOptions = {},
+  ): Promise<ProjectWorkspace> {
+    const selected = await inspect(directory, execution);
+    const list = await git(
+      ['worktree', 'list', '--porcelain', '-z'],
+      selected.workspacePath,
+      'inspect',
+      execution,
+    );
+    const mainField = list.stdout.split('\0')[0];
+    if (!mainField?.startsWith('worktree '))
+      throw new WorkspaceError('inspect', directory, '缺少主工作树');
+    const main = await inspect(mainField.slice(9), execution);
+    if (main.commonDirectory !== selected.commonDirectory)
+      throw new WorkspaceError('inspect', directory, '主工作树的仓库身份不符');
+    const tracked: string[] = [];
+    for (const root of new Set([main.workspacePath, selected.workspacePath])) {
+      const files = await git(
+        ['ls-files', '--cached', '-z', '--', '.sofa'],
+        root,
+        'inspect',
+        execution,
+      );
+      for (const path of files.stdout.split('\0'))
+        if (path) tracked.push(join(root, path));
+    }
+    let installation;
+    try {
+      installation = await lstat(join(main.workspacePath, '.sofa'));
+    } catch (error) {
+      if (!absent(error)) throw error;
+    }
+    // 文件/符号链接冲突由 projects 列出；Git 不能穿过它们检查子路径。
+    if (
+      installation &&
+      (!installation.isDirectory() || installation.isSymbolicLink())
+    )
+      return Object.freeze({
+        ...selected,
+        mainWorkspacePath: main.workspacePath,
+        excludePath: join(selected.commonDirectory, 'info', 'exclude'),
+        installationIgnored: false,
+        trackedInstallationPaths: Object.freeze(tracked),
+      });
+    const ignored = await execute(
+      'git',
+      [
+        'check-ignore',
+        '--no-index',
+        '--',
+        '.sofa/project.db',
+        '.sofa/workflows',
+        '.sofa/indexes',
+      ],
+      main.workspacePath,
+      'workspace-git',
+      execution,
+    );
+    if (
+      !successful(ignored) &&
+      !(
+        ignored.cause === null &&
+        ignored.result?.status === 'exited' &&
+        ignored.result.exitCode === 1 &&
+        ignored.result.stopReason === null &&
+        ignored.result.errors.length === 0
+      )
+    )
+      throw new WorkspaceError(
+        'inspect',
+        directory,
+        '无法核查共享安装的 Git 排除规则',
+        ignored,
+      );
+    return Object.freeze({
+      ...selected,
+      installationIgnored:
+        ignored.stdout.split('\n').filter(Boolean).length === 3,
+      mainWorkspacePath: main.workspacePath,
+      excludePath: join(selected.commonDirectory, 'info', 'exclude'),
+      trackedInstallationPaths: Object.freeze(tracked),
+    });
   }
 
   async function branchConflicts(
@@ -401,5 +488,5 @@ export function createWorkspaces(options: WorkspacesOptions): Workspaces {
     }
   }
 
-  return { inspect, plan, materialize };
+  return { inspect, inspectProject, plan, materialize };
 }

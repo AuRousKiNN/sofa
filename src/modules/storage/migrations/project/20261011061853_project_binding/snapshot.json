@@ -1,0 +1,94 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "id": "c82cc28d-e06c-45db-aeef-0d95984eda74",
+  "prevIds": ["5f396770-2ea2-4715-a2a4-377277f2597f"],
+  "ddl": [
+    {
+      "name": "configuration",
+      "entityType": "tables"
+    },
+    {
+      "name": "project_identity",
+      "entityType": "tables"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "key",
+      "entityType": "columns",
+      "table": "configuration"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "value",
+      "entityType": "columns",
+      "table": "configuration"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": "1",
+      "generated": null,
+      "name": "singleton",
+      "entityType": "columns",
+      "table": "project_identity"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "project_id",
+      "entityType": "columns",
+      "table": "project_identity"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "common_directory",
+      "entityType": "columns",
+      "table": "project_identity"
+    },
+    {
+      "columns": ["key"],
+      "nameExplicit": false,
+      "name": "configuration_pk",
+      "table": "configuration",
+      "entityType": "pks"
+    },
+    {
+      "columns": ["singleton"],
+      "nameExplicit": false,
+      "name": "project_identity_pk",
+      "table": "project_identity",
+      "entityType": "pks"
+    },
+    {
+      "columns": ["project_id"],
+      "nameExplicit": false,
+      "name": "project_identity_project_id_unique",
+      "entityType": "uniques",
+      "table": "project_identity"
+    },
+    {
+      "value": "\"singleton\" = 1",
+      "name": "project_identity_singleton",
+      "entityType": "checks",
+      "table": "project_identity"
+    }
+  ],
+  "renames": []
+}
