@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { resolve } from 'node:path';
 import { Command, CommanderError } from 'commander';
 import { ConfigurationError } from '../configuration/index.js';
@@ -9,8 +10,34 @@ import { ProjectError } from '../projects/index.js';
 import type { Projects } from '../projects/index.js';
 import { WorkflowError } from '../workflows/index.js';
 import type { WorkflowDescriptor } from '../workflows/index.js';
+import { RunUsageError, runLogFiles } from '../runs/index.js';
+import type {
+  ExecuteRunOptions,
+  RunDetails,
+  RunExecutionResult,
+  RunRecord,
+} from '../runs/index.js';
+import {
+  presentDetails,
+  presentEvents,
+  presentProgress,
+  presentResult,
+} from './presentation.js';
 
 export interface CliServices {
+  executeWorkflow(options: ExecuteRunOptions): Promise<RunExecutionResult>;
+  workflowHelp(
+    startupDirectory: string,
+    workflow: string,
+    args: readonly string[],
+  ): Promise<string>;
+  queryRuns(
+    directory: string,
+    all: boolean,
+    requiredProject: boolean,
+  ): Promise<readonly RunRecord[]>;
+  queryRun(runId: string): RunDetails | undefined;
+  readRunLogFile(path: string): AsyncIterable<string>;
   listWorkflows(
     directory: string,
     requiredProject: boolean,
@@ -66,6 +93,7 @@ export async function runCli(
   services: CliServices,
 ): Promise<number> {
   const startupDirectory = process.cwd();
+  let exitCode = 0;
   function directory(cwd?: string): string {
     if (cwd !== undefined && (!cwd.trim() || cwd.includes('\0')))
       throw new ConfigurationError('', '--cwd 必须是有效目录路径');
@@ -85,10 +113,117 @@ export async function runCli(
   const program = new Command()
     .name('sofa')
     .description('SOFA：面向个人开发的软件工厂工具')
+    .enablePositionalOptions()
     .helpOption('-h, --help', '显示帮助')
     .allowExcessArguments(false)
     .showHelpAfterError()
     .exitOverride();
+  program
+    .command('run <workflow> [args...]')
+    .description('前台执行来源限定的工作流；参数与业务选项放在同一层')
+    .passThroughOptions()
+    .addHelpText(
+      'after',
+      '\n公共选项：--cwd、--new-worktree、--base、--branch、--worktree-dir、--run-id。\n使用 sofa run <来源:工作流> --help 查看所选源码的选项。',
+    )
+    .action(async (workflow: string, args: string[]) => {
+      const helpArgs = args.slice(
+        0,
+        args.indexOf('--') < 0 ? args.length : args.indexOf('--'),
+      );
+      if (helpArgs.includes('--help') || helpArgs.includes('-h')) {
+        console.log(
+          await services.workflowHelp(startupDirectory, workflow, args),
+        );
+        return;
+      }
+      const pinned =
+        helpArgs.includes('--run-id') ||
+        helpArgs.some((arg) => arg.startsWith('--run-id='));
+      const result = await services.executeWorkflow({
+        startupDirectory,
+        workflow,
+        args,
+        ...(pinned && /^(global|project):quality$/.test(workflow)
+          ? { mode: 'create-or-reuse' as const }
+          : {}),
+        onProgress: presentProgress,
+      });
+      let details: RunDetails | undefined;
+      let queryFailed = false;
+      if (result.status === 'executed') {
+        try {
+          details = services.queryRun(result.runId);
+        } catch (cause) {
+          queryFailed = true;
+          console.error('运行详情查询失败：', cause);
+        }
+      }
+      const executionCode = presentResult(result, details);
+      exitCode = queryFailed ? 1 : executionCode;
+    });
+  const history = program
+    .command('runs')
+    .description('查询本机保存的运行、阶段、进程和日志');
+  history
+    .command('list')
+    .description('项目内默认当前项目，项目外默认本机全部')
+    .option('--all', '查询本机全部项目')
+    .option('--cwd <目录>', '选择查询项目或关联工作树')
+    .action(async (flags: { all?: boolean; cwd?: string }) => {
+      if (flags.all && flags.cwd !== undefined)
+        throw new RunUsageError('--all 与 --cwd 不能同时使用');
+      const runs = await services.queryRuns(
+        directory(flags.cwd),
+        flags.all ?? false,
+        flags.cwd !== undefined,
+      );
+      if (!runs.length) console.log('未发现运行');
+      else {
+        console.log(
+          '运行 ID\t状态（持久记录）\t项目\t工作流\t开始\t执行工作树',
+        );
+        for (const run of runs)
+          console.log(
+            `${run.runId}\t${run.status}\t${run.projectId}\t${run.workflow}\t${run.startedAt}\t${run.workspacePath}`,
+          );
+      }
+    });
+  function findRun(runId: string): RunDetails {
+    if (!runId.trim() || runId.includes('\0'))
+      throw new RunUsageError('运行 ID 不能为空或含 NUL');
+    const details = services.queryRun(runId);
+    if (!details) throw new RunUsageError(`未找到运行：${runId}`);
+    return details;
+  }
+  history
+    .command('show <run-id>')
+    .description('按 ID 查看持久化详情，不要求切换项目')
+    .action((runId: string) => presentDetails(findRun(runId)));
+  history
+    .command('logs <run-id>')
+    .description('按 ID 读取事件、诊断和完整 stdout/stderr；运行中显示可见内容')
+    .action(async (runId: string) => {
+      const details = findRun(runId);
+      presentEvents(details);
+      for (const file of runLogFiles(details)) {
+        console.log(
+          `\n--- ${file.source}（宿主 #${file.hostProcessId}）${file.path} ---`,
+        );
+        let last = '';
+        try {
+          for await (const chunk of services.readRunLogFile(file.path)) {
+            if (!process.stdout.write(chunk))
+              await once(process.stdout, 'drain');
+            last = chunk.slice(-1);
+          }
+          if (last !== '\n') console.log();
+        } catch (cause) {
+          console.error(`日志不可读取：${file.path}`, cause);
+          exitCode = 1;
+        }
+      }
+    });
   program
     .command('workflow')
     .description('发现独立维护的工作流源码')
@@ -192,13 +327,14 @@ export async function runCli(
       return 0;
     }
     await program.parseAsync([...args], { from: 'user' });
-    return 0;
+    return exitCode;
   } catch (error: unknown) {
     if (error instanceof CommanderError) return error.exitCode === 0 ? 0 : 2;
     if (
       error instanceof ConfigurationError ||
       error instanceof ProjectError ||
-      error instanceof WorkflowError
+      error instanceof WorkflowError ||
+      error instanceof RunUsageError
     ) {
       console.error(error.message);
       return 2;

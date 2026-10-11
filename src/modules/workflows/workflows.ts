@@ -195,6 +195,7 @@ export function createWorkflows(directories: WorkflowDirectories): Workflows {
       return Object.freeze({
         ...entry,
         entry: run,
+        help: () => command.name(`sofa run ${reference}`).helpInformation(),
         async parse(args: readonly string[]) {
           let parsed;
           try {

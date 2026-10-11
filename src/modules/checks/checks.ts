@@ -153,6 +153,7 @@ export function createChecks(options: ChecksOptions): Checks {
     let cause: unknown = null;
     let logsOpened = false;
     try {
+      context.onProgress?.(saved);
       mkdirSync(join(context.dataPath, 'logs'), {
         recursive: true,
         mode: 0o700,
@@ -272,6 +273,9 @@ export function createChecks(options: ChecksOptions): Checks {
         primary === null ? cleanupErrors : [...cleanupErrors, error],
       );
     }
+    const completed = checkRepository(database.db).get(saved.id);
+    if (!completed) throw new Error('已保存检查记录缺失');
+    context.onProgress?.(completed);
     if (infrastructure || !logsComplete)
       throw new CheckOperationError(
         saved.id,

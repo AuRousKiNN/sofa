@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   createConfiguration,
   validateQualityConfiguration,
@@ -11,14 +11,23 @@ import { createProcessScope } from './modules/processes/index.js';
 import { createProjects } from './modules/projects/index.js';
 import { ProjectError } from './modules/projects/index.js';
 import type { Projects } from './modules/projects/index.js';
-import { executeRun, prepareRunEnvironment } from './modules/runs/index.js';
+import {
+  executeRun,
+  prepareRunEnvironment,
+  listRuns,
+  getRunDetails,
+} from './modules/runs/index.js';
+export { readRunLogFile } from './modules/runs/index.js';
 import type {
   ExecuteRunOptions,
   RunExecutionResult,
   RunEnvironment,
   RunEnvironmentOptions,
 } from './modules/runs/index.js';
-import { createWorkflows } from './modules/workflows/index.js';
+import {
+  createWorkflows,
+  parseWorkflowPublicOptions,
+} from './modules/workflows/index.js';
 import type { WorkflowDescriptor } from './modules/workflows/index.js';
 import type { Workspaces } from './modules/workspaces/index.js';
 import { openDatabase } from './modules/storage/index.js';
@@ -212,4 +221,62 @@ export async function executeWorkflow(
     ...result,
     cleanupErrors: [...result.cleanupErrors, ...cleanupErrors],
   };
+}
+
+/** 查询范围由启动位置决定；--all 绕过项目定位，不改变或清理历史。 */
+export async function queryRuns(
+  directory: string,
+  all: boolean,
+  requiredProject: boolean,
+) {
+  let projectId: string | undefined;
+  if (!all) {
+    try {
+      projectId = await withProjects(
+        async (projects) => (await projects.locate(directory)).projectId,
+      );
+    } catch (cause) {
+      if (requiredProject || !outsideProject(cause)) throw cause;
+    }
+  }
+  const database = globalDatabase();
+  try {
+    return listRuns(database, projectId);
+  } finally {
+    database.close();
+  }
+}
+/** 按运行 ID 查询，不依赖当前项目；返回值是同一短事务中的持久化快照。 */
+export function queryRun(runId: string) {
+  const database = globalDatabase();
+  try {
+    return getRunDetails(database, runId);
+  } finally {
+    database.close();
+  }
+}
+/** 所选源码的帮助只加载声明，不检查质量配置或执行工作流。 */
+export async function workflowHelp(
+  startupDirectory: string,
+  workflow: string,
+  args: readonly string[],
+): Promise<string> {
+  const flags = parseWorkflowPublicOptions(args);
+  const directory = resolve(startupDirectory, flags.cwd ?? '.');
+  const globalDirectory = join(homedir(), '.sofa', 'workflow');
+  try {
+    return await withProjects(async (projects) => {
+      const project = await projects.locate(directory);
+      return (
+        await createWorkflows({
+          globalDirectory,
+          projectDirectory: project.workflowsPath,
+        }).load(workflow)
+      ).help();
+    });
+  } catch (cause) {
+    if (flags.cwd === undefined && outsideProject(cause))
+      return (await createWorkflows({ globalDirectory }).load(workflow)).help();
+    throw cause;
+  }
 }

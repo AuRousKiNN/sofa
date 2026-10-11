@@ -13,6 +13,7 @@ import { createProjects } from '../src/modules/projects/index.js';
 import {
   executeRun,
   getRun,
+  getRunDetails,
   listRunPhases,
   listRunChecks,
   listRunDiagnostics,
@@ -352,4 +353,73 @@ await test('3.2 非零检查仍返回正常业务结果，工作流可以保留�
   assert.equal(result.error, null);
   assert.equal(listRunPhases(env.database, result.runId)[0]?.status, 'success');
   assert.equal(listRunChecks(env.database, result.runId)[0]?.check.exitCode, 3);
+});
+
+await test('3.3 进展回调在事务外读取已保存事实，呈现异常沿既有失败收尾', async (t) => {
+  await t.test('已保存进展可以同步查询', async (t) => {
+    const env = await environment(t);
+    const kinds: string[] = [];
+    const result = executed(
+      await env.run([], {
+        onProgress(progress) {
+          assert.equal(env.database.inTransaction, false);
+          kinds.push(progress.kind);
+          const details = getRunDetails(env.database, '关联运行');
+          assert.ok(details);
+          if (progress.kind === 'phase')
+            assert.ok(
+              details.phases.some(
+                (phase) =>
+                  phase.id === progress.phase.id &&
+                  phase.status === progress.phase.status,
+              ),
+            );
+          if (progress.kind === 'check')
+            assert.ok(
+              details.checks.some(
+                (link) =>
+                  link.checkId === progress.check.id &&
+                  link.check.status === progress.check.status,
+              ),
+            );
+        },
+      }),
+    );
+    assert.equal(result.outcome.status, 'success');
+    assert.equal(result.finish?.status, 'finished');
+    assert.ok(kinds.includes('started'));
+    assert.equal(kinds.filter((kind) => kind === 'phase').length, 2);
+    assert.equal(kinds.filter((kind) => kind === 'check').length, 2);
+    assert.deepEqual(listResourceOccupancies(env.database), []);
+  });
+  await t.test('呈现失败不启动检查命令并保留独立证据错误', async (t) => {
+    const env = await environment(t);
+    const result = executed(
+      await env.run([], {
+        onProgress(progress) {
+          assert.equal(env.database.inTransaction, false);
+          if (progress.kind === 'check' && progress.check.status === 'running')
+            throw new Error('终端呈现测试失败');
+        },
+      }),
+    );
+    assert.equal(result.outcome.status, 'fail');
+    assert.equal(result.finish?.status, 'finished');
+    assert.equal(result.closure?.childrenExited, true);
+    assert.match(
+      JSON.stringify(listRunDiagnostics(env.database, result.runId)),
+      /终端呈现测试失败/,
+    );
+    assert.equal(
+      listRunChecks(env.database, result.runId)[0]?.check.status,
+      'evidence-failed',
+    );
+    assert.equal(
+      listProcessRecords(env.database, result.runId).some(
+        (record) => record.kind === 'quality:test',
+      ),
+      false,
+    );
+    assert.deepEqual(listResourceOccupancies(env.database), []);
+  });
 });

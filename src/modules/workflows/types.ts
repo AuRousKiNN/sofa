@@ -36,6 +36,8 @@ export interface LoadedWorkflow extends WorkflowDescriptor {
   readonly entry: (context: unknown, input: WorkflowInput) => unknown;
   /** 拒绝未知/冲突选项，返回固定的业务输入和访问方式。 */
   parse(args: readonly string[]): Promise<ParsedWorkflow>;
+  /** 公共与工作流选项的帮助；不执行入口或访问声明。 */
+  help(): string;
 }
 export interface Workflows {
   /** 只发现顶层 .ts 文件（排除 .d.ts），不执行源码。 */

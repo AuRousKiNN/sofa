@@ -10,6 +10,7 @@ import {
   WorkflowError,
 } from '../workflows/index.js';
 import type { LoadedWorkflow, ParsedWorkflow } from '../workflows/index.js';
+import { WorkspaceError } from '../workspaces/index.js';
 import type { WorkspacePlan, Workspaces } from '../workspaces/index.js';
 
 export interface RunEnvironmentOptions {
@@ -83,19 +84,31 @@ export async function prepareRunEnvironment(
           : {}),
       };
       const flags = parsed.publicOptions;
-      const workspace = await dependencies.workspaces.plan(
-        flags.newWorktree
-          ? {
-              ...common,
-              mode: 'new',
-              ...(flags.base !== undefined ? { base: flags.base } : {}),
-              ...(flags.branch !== undefined ? { branch: flags.branch } : {}),
-              ...(flags.worktreeDir !== undefined
-                ? { directory: flags.worktreeDir }
-                : {}),
-            }
-          : { ...common, mode: 'existing' },
-      );
+      const workspace = await dependencies.workspaces
+        .plan(
+          flags.newWorktree
+            ? {
+                ...common,
+                mode: 'new',
+                ...(flags.base !== undefined ? { base: flags.base } : {}),
+                ...(flags.branch !== undefined ? { branch: flags.branch } : {}),
+                ...(flags.worktreeDir !== undefined
+                  ? { directory: flags.worktreeDir }
+                  : {}),
+              }
+            : { ...common, mode: 'existing' },
+        )
+        .catch((cause: unknown) => {
+          if (cause instanceof WorkspaceError)
+            throw new WorkflowError(
+              'options',
+              options.workflow,
+              null,
+              cause.message,
+              { cause },
+            );
+          throw cause;
+        });
       return Object.freeze({
         project,
         configuration: snapshot,

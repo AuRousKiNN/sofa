@@ -28,8 +28,8 @@ for (const args of [[], ['--help'], ['-h']]) {
   });
 }
 
-for (const args of [['--unknown'], ['unexpected'], ['run', 'global:quality']]) {
-  await test(`CLI 拒绝尚不支持的参数：${args.join(' ')}`, () => {
+for (const args of [['--unknown'], ['unexpected'], ['run']]) {
+  await test(`CLI 拒绝非法或缺少的参数：${args.join(' ')}`, () => {
     const result = invokeCli(args);
     assert.equal(result.status, 2);
     assert.equal(result.stdout, '');

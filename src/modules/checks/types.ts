@@ -57,6 +57,8 @@ export interface CheckContext {
   readonly dataPath: string;
   readonly workspaceAccess: WorkspaceAccess;
   readonly signal: AbortSignal;
+  /** 短事务外呈现已保存的进展；异常沿检查调用传播。 */
+  readonly onProgress?: (record: CheckRecord) => void;
   /** 在首次记录的短事务内同步关联；失败整体回滚，不启动命令。 */
   readonly onRecord: (
     record: CheckRecord,

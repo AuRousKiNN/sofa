@@ -1,5 +1,5 @@
 import { factsRepository } from './facts-repository.js';
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { runs, runEvents } from '../storage/index.js';
 import type { StorageExecutor } from '../storage/index.js';
 import type {
@@ -53,6 +53,17 @@ export function runRepository(db: StorageExecutor) {
     get(runId: string): RunRecord | undefined {
       const row = db.select().from(runs).where(eq(runs.runId, runId)).get();
       return row && runRecord(row);
+    },
+    list(projectId?: string): readonly RunRecord[] {
+      return db
+        .select()
+        .from(runs)
+        .where(
+          projectId === undefined ? undefined : eq(runs.projectId, projectId),
+        )
+        .orderBy(desc(runs.startedAt), runs.runId)
+        .all()
+        .map(runRecord);
     },
     hostUsed(hostProcessId: number): boolean {
       return (

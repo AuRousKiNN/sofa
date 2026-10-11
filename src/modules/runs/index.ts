@@ -1,3 +1,10 @@
+export {
+  listRuns,
+  getRunDetails,
+  runLogFiles,
+  readRunLogFile,
+} from './query.js';
+export type { RunDetails, RunLogFile } from './query.js';
 export { startRun, finishRun, getRun, listRunEvents } from './runs.js';
 export type {
   RunOutcome,
@@ -19,6 +26,7 @@ export type {
   ExecuteRunOptions,
   RunExecutionDependencies,
   RunExecutionResult,
+  RunProgress,
 } from './execution.js';
 export {
   listRunPhases,

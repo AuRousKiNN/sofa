@@ -11,7 +11,7 @@ import type {
 } from '../../workflow-contract.js';
 import { createProcessScope } from '../processes/index.js';
 import { CheckOperationError } from '../checks/index.js';
-import type { Checks } from '../checks/index.js';
+import type { CheckRecord, Checks } from '../checks/index.js';
 import type { ProcessClosure, ProcessScope } from '../processes/index.js';
 import type { StorageDatabase } from '../storage/index.js';
 import { parseWorkflowPublicOptions } from '../workflows/index.js';
@@ -26,8 +26,12 @@ import type {
   RunEnvironmentOptions,
 } from './environment.js';
 import { factsRepository } from './facts-repository.js';
-import type { RunSavedContext } from './records.js';
-import { startRun, finishRun } from './runs.js';
+import type {
+  RunPhaseRecord,
+  RunSavedContext,
+  RunWorkspaceCommandRecord,
+} from './records.js';
+import { startRun, finishRun, getRun } from './runs.js';
 import type { FinishRunResult, RunOutcome, StartRunResult } from './types.js';
 import {
   encode,
@@ -39,9 +43,29 @@ import {
 
 export interface ExecuteRunOptions extends RunEnvironmentOptions {
   /** 只由确认允许复用该入口的调用方提供；默认新建。 */
-  readonly mode?: 'create' | 'reuse';
+  readonly mode?: 'create' | 'reuse' | 'create-or-reuse';
+  /** 只负责呈现；全部通知位于数据库短事务外，异常按执行失败收尾。 */
+  readonly onProgress?: (progress: RunProgress) => void;
   readonly signal?: AbortSignal;
 }
+export type RunProgress =
+  | {
+      readonly kind: 'started';
+      readonly runId: string;
+      readonly hostProcessId: number;
+      readonly context: RunSavedContext;
+    }
+  | { readonly kind: 'phase'; readonly phase: RunPhaseRecord }
+  | { readonly kind: 'check'; readonly check: CheckRecord }
+  | {
+      readonly kind: 'log';
+      readonly phaseId: number | null;
+      readonly payload: WorkflowValue;
+    }
+  | {
+      readonly kind: 'workspace-command';
+      readonly command: RunWorkspaceCommandRecord;
+    };
 export interface RunExecutionDependencies {
   readonly database: StorageDatabase;
   /** ~/.sofa/projects，由组装方定位；业务代码不使用隐式 cwd。 */
@@ -68,6 +92,7 @@ export type RunExecutionResult =
       readonly hostProcessId: number;
       /** 提议结果与实际结束提交分别表达；finish=null/retained 不代表已经结束。 */
       readonly outcome: RunOutcome;
+      readonly exitCode: 0 | 1 | 2;
       readonly finish: FinishRunResult | null;
       readonly closure: ProcessClosure | null;
       readonly error: unknown;
@@ -90,6 +115,16 @@ class Execution {
     { readonly cause: unknown; readonly outcome: RunOutcome } | undefined;
   private intent: RunOutcome | undefined;
   private code: 0 | 1 | undefined;
+  private inputRejected = false;
+  get exitCode(): 0 | 1 | 2 {
+    return this.cleanupErrors.length
+      ? 1
+      : this.inputRejected
+        ? 2
+        : this.outcome.status === 'success'
+          ? 0
+          : 1;
+  }
   readonly context: RunContext;
   constructor(
     private readonly database: StorageDatabase,
@@ -98,6 +133,7 @@ class Execution {
     environment: RunEnvironment,
     private readonly saved: RunSavedContext,
     private readonly checks: Checks,
+    private readonly progress: (progress: RunProgress) => void,
   ) {
     this.context = Object.freeze({
       runId: scope.host.runId,
@@ -125,6 +161,9 @@ class Execution {
         }
       },
     });
+  }
+  notify(progress: RunProgress): void {
+    this.progress(progress);
   }
   cleanup(
     cause: unknown,
@@ -222,6 +261,7 @@ class Execution {
       this.database.transaction((db) =>
         factsRepository(db).log(this.scope.host, phaseId, json, path),
       );
+      this.progress({ kind: 'log', phaseId, payload });
     } catch (cause) {
       this.fail(cause, 'log', phaseId);
       throw cause;
@@ -260,6 +300,8 @@ class Execution {
                   dataPath: this.saved.dataPath,
                   workspaceAccess: this.saved.workspaceAccess,
                   signal: this.controller.signal,
+                  onProgress: (check) =>
+                    this.progress({ kind: 'check', check }),
                   onRecord: (record, db) =>
                     factsRepository(db).check(
                       this.scope.host,
@@ -292,6 +334,7 @@ class Execution {
           },
         });
         try {
+          this.progress({ kind: 'phase', phase });
           this.guard();
           const result = await execute(handle);
           if (checkTasks.size) this.misuse('阶段返回时仍有未等待的检查');
@@ -306,6 +349,7 @@ class Execution {
               null,
             ),
           );
+          this.phaseProgress(phase.id);
           return result;
         } catch (cause) {
           const phaseStatus = this.controller.signal.aborted
@@ -327,6 +371,7 @@ class Execution {
                 encode(errorValue(cause)),
               ),
             );
+            this.phaseProgress(phase.id);
           } catch (error) {
             this.cleanup(error, 'phase-end', phase.id);
           }
@@ -349,6 +394,12 @@ class Execution {
       },
     );
     return task;
+  }
+  private phaseProgress(id: number): void {
+    const phase = factsRepository(this.database.db)
+      .phases(this.scope.host.runId, this.scope.host.id)
+      .find((phase) => phase.id === id);
+    if (phase) this.progress({ kind: 'phase', phase });
   }
   private seal(options: FinishOptions): 0 | 1 {
     this.guard();
@@ -384,6 +435,22 @@ class Execution {
     return this.code;
   }
   async returned(result: unknown): Promise<void> {
+    if (
+      result === 2 &&
+      this.state === 'open' &&
+      !this.pending.size &&
+      !this.failure &&
+      !this.controller.signal.aborted &&
+      !factsRepository(this.database.db).phases(
+        this.scope.host.runId,
+        this.scope.host.id,
+      ).length
+    ) {
+      this.inputRejected = true;
+      this.state = 'sealed';
+      this.fail(new Error('工作流输入被拒绝，详见宿主日志'), 'input');
+      return;
+    }
     if (this.pending.size) {
       this.fail(new RunUsageError('工作流返回时仍有未等待的阶段'), 'interface');
       this.controller.abort(
@@ -478,6 +545,11 @@ function saveCommands(
           stderrPath,
         ),
       );
+      const record = factsRepository(database.db)
+        .commands(execution.scope.host.runId)
+        .at(-1);
+      if (record)
+        execution.notify({ kind: 'workspace-command', command: record });
     } catch (cause) {
       execution.cleanup(cause, 'workspace-logs');
     }
@@ -497,11 +569,14 @@ export async function executeRun(
   )
     throw new TypeError('运行资料根目录必须是绝对路径');
   const flags = parseWorkflowPublicOptions(options.args);
-  if (options.mode === 'reuse' && flags.runId === undefined)
+  if (
+    (options.mode === 'reuse' || options.mode === 'create-or-reuse') &&
+    flags.runId === undefined
+  )
     throw new RunUsageError('复用必须提供 --run-id');
   const runId = flags.runId ?? randomUUID();
   if (runId === '.' || runId === '..')
-    throw new TypeError('运行 ID 不能为 . 或 ..');
+    throw new RunUsageError('运行 ID 不能为 . 或 ..');
   const controller = new AbortController();
   const abort = () =>
     controller.abort(options.signal?.reason ?? new Error('运行已取消'));
@@ -535,7 +610,12 @@ export async function executeRun(
       projectId: environment.project.projectId,
       workspacePath: saved.workspacePath,
       workflow: environment.workflow.reference,
-      mode: options.mode ?? 'create',
+      mode:
+        options.mode === 'create-or-reuse'
+          ? getRun(dependencies.database, runId)
+            ? 'reuse'
+            : 'create'
+          : (options.mode ?? 'create'),
       workspaceAccess: saved.workspaceAccess,
       context: saved,
     });
@@ -549,7 +629,14 @@ export async function executeRun(
         environment,
         saved,
         services.checks,
+        options.onProgress ?? (() => {}),
       );
+      execution.notify({
+        kind: 'started',
+        runId,
+        hostProcessId: scope.host.id,
+        context: saved,
+      });
       location = 'run-data';
       mkdirSync(join(saved.dataPath, 'logs'), { recursive: true, mode: 0o700 });
       location = 'workspace';
@@ -631,6 +718,7 @@ export async function executeRun(
     runId,
     hostProcessId: scope.host.id,
     outcome: execution.outcome,
+    exitCode: execution.exitCode,
     finish,
     closure,
     error: execution.error,
