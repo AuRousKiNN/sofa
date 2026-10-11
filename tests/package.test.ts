@@ -38,6 +38,9 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
   for (const required of [
     'package.json',
     'dist/main.js',
+    'dist/bootstrap.js',
+    'dist/modules/configuration/index.js',
+    'dist/modules/configuration/index.d.ts',
     'dist/index.js',
     'dist/index.d.ts',
     'dist/workflow-contract.d.ts',
@@ -124,6 +127,9 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
     join(directory, 'package/node_modules'),
     'dir',
   );
+  const configurationUrl = pathToFileURL(
+    join(directory, 'package/dist/modules/configuration/index.js'),
+  ).href;
   const storageUrl = pathToFileURL(
     join(directory, 'package/dist/modules/storage/index.js'),
   ).href;
@@ -143,6 +149,7 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
       `
     import assert from 'node:assert/strict';
     import { openDatabase } from ${JSON.stringify(storageUrl)};
+    import { createConfiguration } from ${JSON.stringify(configurationUrl)};
     import { createProcessScope } from ${JSON.stringify(processesUrl)};
     import { listResourceOccupancies } from ${JSON.stringify(coordinationUrl)};
     import { startRun, finishRun, getRun, listRunEvents } from ${JSON.stringify(runsUrl)};
@@ -151,6 +158,9 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
       database.close();
     }
     const database = openDatabase({ scope: 'global', path: ${JSON.stringify(directory)} + '/global.db' });
+    const configuration = createConfiguration({ globalDatabase: database });
+    configuration.set('global', 'codex.fast_mode', true);
+    assert.equal(configuration.snapshot({}, { requireQuality: false }).values.codex.fast_mode, true);
     const scope = createProcessScope({ database, runId: '发布包验证' });
     try {
       const started = startRun(database, { host: scope.host, projectId: '发布项目', workspacePath: ${JSON.stringify(directory)}, workflow: 'global:quality', mode: 'create' });

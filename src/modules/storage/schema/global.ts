@@ -149,3 +149,19 @@ export const runEvents = sqliteTable(
     uniqueIndex('run_events_host_kind_idx').on(table.hostProcessId, table.kind),
   ],
 );
+
+// configuration 管理显式叶字段；首次初始值与初始化标记同事务提交。
+export const globalConfiguration = sqliteTable('configuration', {
+  key: text('key').notNull().primaryKey(),
+  value: text('value').notNull(),
+});
+export const configurationInitialization = sqliteTable(
+  'configuration_initialization',
+  { singleton: integer('singleton').primaryKey() },
+  (table) => [
+    check(
+      'configuration_initialization_singleton',
+      sql`${table.singleton} = 1`,
+    ),
+  ],
+);

@@ -14,10 +14,12 @@ export type {
   StorageExecutor,
 } from './database.js';
 export {
+  globalConfiguration,
+  configurationInitialization,
   projects,
   processRecords,
   resourceOccupancies,
   runs,
   runEvents,
 } from './schema/global.js';
-export { projectIdentity } from './schema/project.js';
+export { projectIdentity, projectConfiguration } from './schema/project.js';

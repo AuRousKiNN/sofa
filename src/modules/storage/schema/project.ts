@@ -10,3 +10,9 @@ export const projectIdentity = sqliteTable(
   },
   (table) => [check('project_identity_singleton', sql`${table.singleton} = 1`)],
 );
+
+// configuration 管理；项目只保存显式叶字段，不复制全局配置。
+export const projectConfiguration = sqliteTable('configuration', {
+  key: text('key').notNull().primaryKey(),
+  value: text('value').notNull(),
+});

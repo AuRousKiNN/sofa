@@ -97,7 +97,8 @@ function migrationFixture(directory: string) {
 }
 
 function upgradePath(directory: string): string {
-  const upgrade = join(directory, '20261011000000_add_note');
+  // 测试升级始终排在已发布迁移之后，避免真实追加迁移改变测试前缀。
+  const upgrade = join(directory, '20990101000000_add_note');
   mkdirSync(upgrade, { recursive: true });
   return join(upgrade, 'migration.sql');
 }
@@ -664,3 +665,36 @@ await test('global 1.3 旧库升级保留进程、占用和项目登记，不推
   assert.deepEqual(history(current).slice(0, oldHistory.length), oldHistory);
   assert.equal(history(current).length, migrations.length);
 });
+
+for (const scope of scopes) {
+  await test(`${scope} 阶段 1 旧库拒绝自动升级，配置追加迁移保留已有事实`, (t) => {
+    const env = environment(t);
+    const options = env.options(scope);
+    const directories = migrationFixture(
+      join(env.directory, 'previous-configuration'),
+    );
+    const names = readdirSync(directories[scope]).sort();
+    const latest = names.at(-1);
+    assert.ok(latest);
+    assert.ok(latest.endsWith('_configuration'));
+    rmSync(join(directories[scope], latest), { recursive: true });
+    const previous = createStorage(directories);
+    const database = env.track(previous.openDatabase(options));
+    seed(database);
+    const before = data(database);
+    const oldHistory = history(database);
+    assert.throws(
+      () => openDatabase(options),
+      compatibleReason('upgrade-required'),
+    );
+    assert.deepEqual(data(database), before);
+    assert.deepEqual(history(database), oldHistory);
+    database.close();
+    migrateDatabase(options);
+    const current = env.track(openDatabase(options));
+    assert.deepEqual(data(current), before);
+    assert.deepEqual(current.db.all(sql`SELECT * FROM configuration`), []);
+    assert.deepEqual(history(current).slice(0, oldHistory.length), oldHistory);
+    assert.equal(history(current).length, names.length);
+  });
+}
