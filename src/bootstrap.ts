@@ -7,8 +7,10 @@ import { createProcessScope } from './modules/processes/index.js';
 import { createProjects } from './modules/projects/index.js';
 import { ProjectError } from './modules/projects/index.js';
 import type { Projects } from './modules/projects/index.js';
-import { prepareRunEnvironment } from './modules/runs/index.js';
+import { executeRun, prepareRunEnvironment } from './modules/runs/index.js';
 import type {
+  ExecuteRunOptions,
+  RunExecutionResult,
   RunEnvironment,
   RunEnvironmentOptions,
 } from './modules/runs/index.js';
@@ -155,4 +157,50 @@ export function withRunEnvironment<T>(
       }),
     ),
   );
+}
+
+/** 执行入口独立组装运行范围；全部收尾结束后关闭全局连接。 */
+export async function executeWorkflow(
+  options: ExecuteRunOptions,
+): Promise<RunExecutionResult> {
+  const database = globalDatabase();
+  let result: RunExecutionResult | undefined;
+  let failure: { readonly cause: unknown } | undefined;
+  const cleanupErrors: unknown[] = [];
+  try {
+    result = await executeRun(options, {
+      database,
+      dataRoot: join(homedir(), '.sofa', 'projects'),
+      globalWorkflowsDirectory: join(homedir(), '.sofa', 'workflow'),
+      createServices(scope) {
+        const workspaces = createWorkspaces({ processes: scope });
+        return {
+          workspaces,
+          projects: createProjects({ globalDatabase: database, workspaces }),
+        };
+      },
+    });
+  } catch (cause) {
+    failure = { cause };
+  } finally {
+    try {
+      database.close();
+    } catch (cause) {
+      cleanupErrors.push(cause);
+    }
+  }
+  if (failure) {
+    if (cleanupErrors.length)
+      throw new AggregateError(
+        [failure.cause, ...cleanupErrors],
+        '运行及连接收尾失败',
+        { cause: failure.cause },
+      );
+    throw failure.cause;
+  }
+  if (!result) throw new Error('执行入口未取得运行结果');
+  return {
+    ...result,
+    cleanupErrors: [...result.cleanupErrors, ...cleanupErrors],
+  };
 }

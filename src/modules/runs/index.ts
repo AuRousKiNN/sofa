@@ -14,3 +14,24 @@ export type {
   RunEnvironment,
   RunEnvironmentDependencies,
 } from './environment.js';
+export { executeRun, RunUsageError } from './execution.js';
+export type {
+  ExecuteRunOptions,
+  RunExecutionDependencies,
+  RunExecutionResult,
+} from './execution.js';
+export {
+  listRunPhases,
+  getRunContext,
+  listRunLogs,
+  listRunWorkspaceCommands,
+  listRunDiagnostics,
+} from './facts.js';
+export type {
+  RunSavedContext,
+  RunContextRecord,
+  RunPhaseRecord,
+  RunLogRecord,
+  RunWorkspaceCommandRecord,
+  RunDiagnostic,
+} from './records.js';

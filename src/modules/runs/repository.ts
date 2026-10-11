@@ -1,3 +1,4 @@
+import { factsRepository } from './facts-repository.js';
 import { and, eq } from 'drizzle-orm';
 import { runs, runEvents } from '../storage/index.js';
 import type { StorageExecutor } from '../storage/index.js';
@@ -107,6 +108,8 @@ export function runRepository(db: StorageExecutor) {
           recordedAt: now,
         })
         .run();
+      if (options.context)
+        factsRepository(db).saveContext(options.host, options.context);
       return current;
     },
     finish(current: RunRecord, outcome: RunOutcome): RunRecord {

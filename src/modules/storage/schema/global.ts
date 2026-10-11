@@ -166,3 +166,91 @@ export const configurationInitialization = sqliteTable(
     ),
   ],
 );
+
+// 本次上下文和历史事实均按真实宿主归属，不增加另一层运行实体。
+export const runContexts = sqliteTable('run_contexts', {
+  hostProcessId: integer('host_process_id')
+    .primaryKey()
+    .references(() => processRecords.id),
+  runId: text('run_id')
+    .notNull()
+    .references(() => runs.runId),
+  snapshot: text('snapshot').notNull(),
+  recordedAt: text('recorded_at').notNull(),
+});
+export const runPhases = sqliteTable(
+  'run_phases',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.runId),
+    hostProcessId: integer('host_process_id')
+      .notNull()
+      .references(() => processRecords.id),
+    sequence: integer('sequence').notNull(),
+    info: text('info').notNull(),
+    status: text('status', {
+      enum: ['running', 'success', 'fail', 'cancelled'],
+    }).notNull(),
+    startedAt: text('started_at').notNull(),
+    endedAt: text('ended_at'),
+    result: text('result'),
+    error: text('error'),
+  },
+  (table) => [
+    uniqueIndex('run_phases_sequence_idx').on(table.runId, table.sequence),
+    index('run_phases_host_idx').on(table.hostProcessId),
+    check(
+      'run_phase_state',
+      sql`(${table.status} = 'running' AND ${table.endedAt} IS NULL AND ${table.result} IS NULL AND ${table.error} IS NULL) OR (${table.status} = 'success' AND ${table.endedAt} IS NOT NULL AND ${table.result} IS NOT NULL AND ${table.error} IS NULL) OR (${table.status} IN ('fail', 'cancelled') AND ${table.endedAt} IS NOT NULL AND ${table.result} IS NULL AND ${table.error} IS NOT NULL)`,
+    ),
+    check('run_phase_sequence', sql`${table.sequence} > 0`),
+  ],
+);
+export const runLogs = sqliteTable('run_logs', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  runId: text('run_id')
+    .notNull()
+    .references(() => runs.runId),
+  hostProcessId: integer('host_process_id')
+    .notNull()
+    .references(() => processRecords.id),
+  phaseId: integer('phase_id').references(() => runPhases.id),
+  payload: text('payload').notNull(),
+  path: text('path').notNull(),
+  recordedAt: text('recorded_at').notNull(),
+});
+export const runWorkspaceCommands = sqliteTable('run_workspace_commands', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  runId: text('run_id')
+    .notNull()
+    .references(() => runs.runId),
+  hostProcessId: integer('host_process_id')
+    .notNull()
+    .references(() => processRecords.id),
+  details: text('details').notNull(),
+  stdoutPath: text('stdout_path').notNull(),
+  stderrPath: text('stderr_path').notNull(),
+  recordedAt: text('recorded_at').notNull(),
+});
+export const runDiagnostics = sqliteTable(
+  'run_diagnostics',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.runId),
+    hostProcessId: integer('host_process_id')
+      .notNull()
+      .references(() => processRecords.id),
+    phaseId: integer('phase_id').references(() => runPhases.id),
+    kind: text('kind', { enum: ['failure', 'cleanup'] }).notNull(),
+    location: text('location').notNull(),
+    error: text('error').notNull(),
+    recordedAt: text('recorded_at').notNull(),
+  },
+  (table) => [
+    check('run_diagnostic_kind', sql`${table.kind} IN ('failure', 'cleanup')`),
+  ],
+);

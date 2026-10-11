@@ -31,6 +31,13 @@ for (const source of ['global', 'project']) {
     });
     const modulesPath = join(workflowPath, 'node_modules');
     mkdirSync(modulesPath);
+    // 独立源码现已声明 Node 类型开发依赖，模拟安装该依赖后的类型环境。
+    mkdirSync(join(modulesPath, '@types'));
+    symlinkSync(
+      join(repositoryPath, 'node_modules/@types/node'),
+      join(modulesPath, '@types/node'),
+      'dir',
+    );
     // 仅复制发布目录和包元数据，确保类型解析不借用 src 或 tsconfig paths。
     const packagePath = join(modulesPath, 'sofa');
     mkdirSync(packagePath);

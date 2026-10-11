@@ -19,7 +19,7 @@
     "lint": "eslint . --max-warnings 0 && pnpm run check:architecture",
     "format": "prettier --write src tests scripts workflows package.json \"tsconfig*.json\" eslint.config.js .prettierrc.json README.md pnpm-workspace.yaml",
     "format:check": "prettier --check src tests scripts workflows package.json \"tsconfig*.json\" eslint.config.js .prettierrc.json README.md pnpm-workspace.yaml",
-    "test": "pnpm run build && tsx --test \"src/**/*.test.ts\" \"tests/**/*.test.ts\"",
+    "test": "pnpm run build && tsx --test --test-concurrency=4 \"src/**/*.test.ts\" \"tests/**/*.test.ts\"",
     "check": "pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm run test",
     "dev": "tsx src/main.ts",
     "start": "node dist/main.js",

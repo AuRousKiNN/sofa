@@ -1,0 +1,586 @@
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import type {
+  FinishOptions,
+  PhaseContext,
+  PhaseInfo,
+  RunContext,
+  WorkflowValue,
+} from '../../workflow-contract.js';
+import { createProcessScope } from '../processes/index.js';
+import type { ProcessClosure, ProcessScope } from '../processes/index.js';
+import type { StorageDatabase } from '../storage/index.js';
+import { parseWorkflowPublicOptions } from '../workflows/index.js';
+import type {
+  Workspaces,
+  WorkspaceMaterialization,
+} from '../workspaces/index.js';
+import { prepareRunEnvironment } from './environment.js';
+import type {
+  RunEnvironment,
+  RunEnvironmentDependencies,
+  RunEnvironmentOptions,
+} from './environment.js';
+import { factsRepository } from './facts-repository.js';
+import type { RunSavedContext } from './records.js';
+import { startRun, finishRun } from './runs.js';
+import type { FinishRunResult, RunOutcome, StartRunResult } from './types.js';
+import {
+  encode,
+  errorMessage,
+  errorValue,
+  phaseInfo,
+  value,
+} from './values.js';
+
+export interface ExecuteRunOptions extends RunEnvironmentOptions {
+  /** 只由确认允许复用该入口的调用方提供；默认新建。 */
+  readonly mode?: 'create' | 'reuse';
+  readonly signal?: AbortSignal;
+}
+export interface RunExecutionDependencies {
+  readonly database: StorageDatabase;
+  /** ~/.sofa/projects，由组装方定位；业务代码不使用隐式 cwd。 */
+  readonly dataRoot: string;
+  readonly globalWorkflowsDirectory: string;
+  /** 同一个能力规划并创建工作树，所有命令归本次独立执行范围。 */
+  readonly createServices: (scope: ProcessScope) => Pick<
+    RunEnvironmentDependencies,
+    'projects'
+  > & {
+    readonly workspaces: Workspaces;
+  };
+}
+export type RunExecutionResult =
+  | {
+      readonly status: 'not-started';
+      readonly admission: Exclude<StartRunResult, { status: 'started' }>;
+      readonly cleanupErrors: readonly unknown[];
+    }
+  | {
+      readonly status: 'executed';
+      readonly runId: string;
+      readonly hostProcessId: number;
+      /** 提议结果与实际结束提交分别表达；finish=null/retained 不代表已经结束。 */
+      readonly outcome: RunOutcome;
+      readonly finish: FinishRunResult | null;
+      readonly closure: ProcessClosure | null;
+      readonly error: unknown;
+      readonly cleanupErrors: readonly unknown[];
+    };
+export class RunUsageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RunUsageError';
+  }
+}
+
+/** 独立于终端信号：传播取消、拥有全部阶段 Promise，并集中保留原始及收尾错误。 */
+class Execution {
+  readonly pending = new Set<Promise<unknown>>();
+  readonly cleanupErrors: unknown[] = [];
+  private state: 'open' | 'sealed' | 'closed' = 'open';
+  private active: number | null = null;
+  private failure:
+    { readonly cause: unknown; readonly outcome: RunOutcome } | undefined;
+  private intent: RunOutcome | undefined;
+  private code: 0 | 1 | undefined;
+  readonly context: RunContext;
+  constructor(
+    private readonly database: StorageDatabase,
+    readonly scope: ProcessScope,
+    private readonly controller: AbortController,
+    environment: RunEnvironment,
+    private readonly saved: RunSavedContext,
+  ) {
+    this.context = Object.freeze({
+      runId: scope.host.runId,
+      signal: controller.signal,
+      startupDirectory: saved.startupDirectory,
+      mainWorkspacePath: saved.mainWorkspacePath,
+      installationPath: saved.installationPath,
+      workspacePath: saved.workspacePath,
+      dataPath: saved.dataPath,
+      workspaceAccess: saved.workspaceAccess,
+      configuration: environment.configuration.values,
+      log: (payload: WorkflowValue) => {
+        this.guard();
+        this.log(payload, this.active);
+      },
+      phase: <T>(
+        info: PhaseInfo,
+        execute: (phase: PhaseContext) => Promise<T>,
+      ) => this.phase(info, execute),
+      finish: (options: FinishOptions = {}) => {
+        try {
+          return Promise.resolve(this.seal(options));
+        } catch (cause) {
+          return this.rejected<0 | 1>(cause, 'interface');
+        }
+      },
+    });
+  }
+  cleanup(
+    cause: unknown,
+    location: string,
+    phaseId: number | null = null,
+  ): void {
+    this.cleanupErrors.push(cause);
+    try {
+      this.database.transaction((db) =>
+        factsRepository(db).diagnostic(
+          this.scope.host,
+          'cleanup',
+          location,
+          encode(errorValue(cause)),
+          phaseId,
+        ),
+      );
+    } catch (error) {
+      this.cleanupErrors.push(error);
+    }
+  }
+  fail(cause: unknown, location: string, phaseId: number | null = null): void {
+    if (this.failure && Object.is(this.failure.cause, cause)) return;
+    this.failure ??= {
+      cause,
+      outcome: {
+        status: this.controller.signal.aborted ? 'cancelled' : 'fail',
+        reason: errorMessage(cause),
+      },
+    };
+    try {
+      this.database.transaction((db) =>
+        factsRepository(db).diagnostic(
+          this.scope.host,
+          'failure',
+          location,
+          encode(errorValue(cause)),
+          phaseId,
+        ),
+      );
+    } catch (error) {
+      this.cleanupErrors.push(error);
+    }
+  }
+  get error(): unknown {
+    return this.failure?.cause ?? null;
+  }
+  get outcome(): RunOutcome {
+    if (this.failure) return this.failure.outcome;
+    if (this.cleanupErrors.length)
+      return {
+        status: 'fail',
+        reason: `必要收尾失败：${errorMessage(this.cleanupErrors[0])}`,
+      };
+    return this.intent ?? { status: 'fail', reason: '工作流未调用 finish' };
+  }
+  private rejected<T>(cause: unknown, location: string): Promise<T> {
+    this.fail(cause, location, this.active);
+    const task = Promise.reject<T>(
+      cause instanceof Error
+        ? cause
+        : new Error('工作流接口调用失败', { cause }),
+    );
+    // 已保存失败；即使调用方漏 await，宿主也消费拒绝，原 Promise 仍向调用者传播。
+    task.catch(() => undefined);
+    return task;
+  }
+  private misuse(message: string): never {
+    const error = new RunUsageError(message);
+    if (this.state !== 'closed') this.fail(error, 'interface', this.active);
+    throw error;
+  }
+  private guard(): void {
+    if (this.state !== 'open')
+      this.misuse('finish 后或运行收尾后不能继续使用执行能力');
+    if (this.controller.signal.aborted) throw this.controller.signal.reason;
+  }
+  private log(payload: WorkflowValue, phaseId: number | null): void {
+    try {
+      const json = encode(payload);
+      const path = join(
+        this.saved.dataPath,
+        'logs',
+        `host-${this.scope.host.id}.jsonl`,
+      );
+      appendFileSync(
+        path,
+        JSON.stringify({
+          recordedAt: new Date().toISOString(),
+          phaseId,
+          payload: value(payload),
+        }) + '\n',
+        { encoding: 'utf8', mode: 0o600 },
+      );
+      this.database.transaction((db) =>
+        factsRepository(db).log(this.scope.host, phaseId, json, path),
+      );
+    } catch (cause) {
+      this.fail(cause, 'log', phaseId);
+      throw cause;
+    }
+  }
+  private phase<T>(
+    info: PhaseInfo,
+    execute: (phase: PhaseContext) => Promise<T>,
+  ): Promise<T> {
+    let task: Promise<T>;
+    try {
+      this.guard();
+      if (this.active !== null || this.pending.size)
+        this.misuse('阶段不能嵌套或并发执行');
+      if (typeof execute !== 'function') this.misuse('阶段执行体必须是函数');
+      const validated = phaseInfo(info);
+      // 在回调运行前登记 pending；即使调用方漏 await，也能统一等待和失败收尾。
+      task = Promise.resolve().then(async () => {
+        const phase = this.database.transaction((db) =>
+          factsRepository(db).beginPhase(this.scope.host, validated),
+        );
+        this.active = phase.id;
+        let available = true;
+        const handle: PhaseContext = Object.freeze({
+          signal: this.controller.signal,
+          log: (payload: WorkflowValue) => {
+            this.guard();
+            if (!available) this.misuse('阶段结束后不能继续使用该阶段能力');
+            this.log(payload, phase.id);
+          },
+        });
+        try {
+          this.guard();
+          const result = await execute(handle);
+          this.guard();
+          const json = encode(result === undefined ? null : result);
+          this.database.transaction((db) =>
+            factsRepository(db).endPhase(
+              this.scope.host,
+              phase.id,
+              'success',
+              json,
+              null,
+            ),
+          );
+          return result;
+        } catch (cause) {
+          this.fail(cause, 'phase', phase.id);
+          try {
+            this.database.transaction((db) =>
+              factsRepository(db).endPhase(
+                this.scope.host,
+                phase.id,
+                this.controller.signal.aborted ? 'cancelled' : 'fail',
+                null,
+                encode(errorValue(cause)),
+              ),
+            );
+          } catch (error) {
+            this.cleanup(error, 'phase-end', phase.id);
+          }
+          throw cause;
+        } finally {
+          available = false;
+          this.active = null;
+        }
+      });
+    } catch (cause) {
+      return this.rejected<T>(cause, 'phase');
+    }
+    this.pending.add(task);
+    // 两条分支均消费异常；原始 Promise 仍向工作流传播。
+    task.then(
+      () => this.pending.delete(task),
+      (cause: unknown) => {
+        this.fail(cause, 'phase');
+        this.pending.delete(task);
+      },
+    );
+    return task;
+  }
+  private seal(options: FinishOptions): 0 | 1 {
+    this.guard();
+    if (this.pending.size || this.active !== null)
+      this.misuse('阶段尚未结束，不能调用 finish');
+    const fields = value(options);
+    if (fields === null || typeof fields !== 'object' || Array.isArray(fields))
+      this.misuse('finish 参数必须是对象');
+    if (options.accepted !== undefined && typeof options.accepted !== 'boolean')
+      this.misuse('accepted 必须是布尔值');
+    if (options.reason !== undefined && typeof options.reason !== 'string')
+      this.misuse('reason 必须是字符串');
+    const phases = factsRepository(this.database.db).phases(
+      this.scope.host.runId,
+      this.scope.host.id,
+    );
+    const accepted = options.accepted ?? true;
+    this.intent =
+      phases.length &&
+      phases.every((phase) => phase.status === 'success') &&
+      accepted
+        ? { status: 'success', reason: null }
+        : {
+            status: 'fail',
+            reason:
+              options.reason?.trim() ||
+              (phases.length
+                ? '本次阶段未全部成功或业务条件未满足'
+                : '运行至少需要一个阶段'),
+          };
+    this.state = 'sealed';
+    this.code = this.outcome.status === 'success' ? 0 : 1;
+    return this.code;
+  }
+  async returned(result: unknown): Promise<void> {
+    if (this.pending.size) {
+      this.fail(new RunUsageError('工作流返回时仍有未等待的阶段'), 'interface');
+      this.controller.abort(
+        new RunUsageError('工作流已经返回，取消尚未完成的阶段'),
+      );
+    }
+    await Promise.allSettled([...this.pending]);
+    if (this.state === 'open')
+      this.fail(new RunUsageError('工作流未调用 finish'), 'interface');
+    else if (result !== this.code)
+      this.fail(
+        new RunUsageError('工作流返回值必须与 finish 结果一致'),
+        'interface',
+      );
+    if (this.controller.signal.aborted && !this.failure)
+      this.fail(this.controller.signal.reason, 'cancel');
+  }
+  async stop(): Promise<void> {
+    this.state = 'closed';
+    if (this.pending.size && !this.controller.signal.aborted)
+      this.controller.abort(new Error('运行失败，取消尚未结束的阶段'));
+    await Promise.allSettled([...this.pending]);
+  }
+}
+
+function context(
+  environment: RunEnvironment,
+  runId: string,
+  dataRoot: string,
+): RunSavedContext {
+  return Object.freeze({
+    startupDirectory: environment.workspace.startupDirectory,
+    mainWorkspacePath: environment.project.mainWorkspacePath,
+    installationPath: environment.project.installationPath,
+    workspacePath: environment.workspace.workspacePath,
+    dataPath: join(
+      dataRoot,
+      encodeURIComponent(environment.project.projectId),
+      'runs',
+      encodeURIComponent(runId),
+    ),
+    workflowPath: environment.workflow.path,
+    workspaceAccess: environment.parsed.workspaceAccess,
+    configuration: value(environment.configuration),
+    input: value(environment.parsed.input),
+    workspacePlan: value(environment.workspace),
+  });
+}
+function saveCommands(
+  database: StorageDatabase,
+  execution: Execution,
+  saved: RunSavedContext,
+  materialized: WorkspaceMaterialization,
+): void {
+  for (const [index, command] of materialized.commands.entries()) {
+    try {
+      const base = join(
+        saved.dataPath,
+        'logs',
+        `host-${execution.scope.host.id}-command-${index + 1}`,
+      );
+      const stdoutPath = `${base}.stdout.log`,
+        stderrPath = `${base}.stderr.log`;
+      writeFileSync(stdoutPath, command.stdout, {
+        encoding: 'utf8',
+        flag: 'wx',
+        mode: 0o600,
+      });
+      writeFileSync(stderrPath, command.stderr, {
+        encoding: 'utf8',
+        flag: 'wx',
+        mode: 0o600,
+      });
+      const details = encode({
+        file: command.file,
+        args: command.args,
+        cwd: command.cwd,
+        cause: command.cause === null ? null : errorValue(command.cause),
+        result:
+          command.result === null
+            ? null
+            : {
+                ...command.result,
+                errors: command.result.errors.map((error) => errorValue(error)),
+              },
+      });
+      database.transaction((db) =>
+        factsRepository(db).command(
+          execution.scope.host,
+          details,
+          stdoutPath,
+          stderrPath,
+        ),
+      );
+    } catch (cause) {
+      execution.cleanup(cause, 'workspace-logs');
+    }
+  }
+}
+/** 解析拒绝抛异常；准入拒绝返回 not-started；准入后失败返回原始错误及独立收尾错误。
+ * 不在进程/文件操作中持有事务。关闭证明和最终结果提交分别返回，未知退出保留占用。
+ * 数据库及项目连接由组装方管理；本方法始终拥有并关闭本次进程范围。
+ */
+export async function executeRun(
+  options: ExecuteRunOptions,
+  dependencies: RunExecutionDependencies,
+): Promise<RunExecutionResult> {
+  if (
+    !isAbsolute(dependencies.dataRoot) ||
+    dependencies.dataRoot.includes('\0')
+  )
+    throw new TypeError('运行资料根目录必须是绝对路径');
+  const flags = parseWorkflowPublicOptions(options.args);
+  if (options.mode === 'reuse' && flags.runId === undefined)
+    throw new RunUsageError('复用必须提供 --run-id');
+  const runId = flags.runId ?? randomUUID();
+  if (runId === '.' || runId === '..')
+    throw new TypeError('运行 ID 不能为 . 或 ..');
+  const controller = new AbortController();
+  const abort = () =>
+    controller.abort(options.signal?.reason ?? new Error('运行已取消'));
+  if (options.signal?.aborted) abort();
+  else options.signal?.addEventListener('abort', abort, { once: true });
+  let scope: ProcessScope | undefined, execution: Execution | undefined;
+  let admission: Exclude<StartRunResult, { status: 'started' }> | undefined;
+  let beforeAdmissionError: { cause: unknown } | undefined;
+  const earlyCleanup: unknown[] = [];
+  let closure: ProcessClosure | null = null,
+    finish: FinishRunResult | null = null;
+  let admitted = false;
+  let location = 'environment';
+  try {
+    controller.signal.throwIfAborted();
+    scope = createProcessScope({ database: dependencies.database, runId });
+    const services = dependencies.createServices(scope);
+    const environment = await prepareRunEnvironment(
+      { ...options, signal: controller.signal },
+      {
+        ...services,
+        globalWorkflowsDirectory: dependencies.globalWorkflowsDirectory,
+      },
+    );
+    if (environment.parsed.publicOptions.help)
+      throw new RunUsageError('帮助请求不能执行工作流');
+    controller.signal.throwIfAborted();
+    const saved = context(environment, runId, dependencies.dataRoot);
+    const started = startRun(dependencies.database, {
+      host: scope.host,
+      projectId: environment.project.projectId,
+      workspacePath: saved.workspacePath,
+      workflow: environment.workflow.reference,
+      mode: options.mode ?? 'create',
+      workspaceAccess: saved.workspaceAccess,
+      context: saved,
+    });
+    if (started.status !== 'started') admission = started;
+    else {
+      admitted = true;
+      execution = new Execution(
+        dependencies.database,
+        scope,
+        controller,
+        environment,
+        saved,
+      );
+      location = 'run-data';
+      mkdirSync(join(saved.dataPath, 'logs'), { recursive: true, mode: 0o700 });
+      location = 'workspace';
+      const materialized = await services.workspaces.materialize(
+        environment.workspace,
+        {
+          prepare: environment.configuration.values.workspace.prepare,
+          signal: controller.signal,
+        },
+      );
+      if (materialized.status === 'failed')
+        execution.fail(materialized.error, materialized.stage);
+      saveCommands(dependencies.database, execution, saved, materialized);
+      if (
+        materialized.status === 'ready' &&
+        execution.cleanupErrors.length === 0
+      ) {
+        controller.signal.throwIfAborted();
+        location = 'workflow';
+        await execution.returned(
+          await environment.workflow.entry(
+            execution.context,
+            environment.parsed.input,
+          ),
+        );
+      }
+    }
+  } catch (cause) {
+    if (execution) execution.fail(cause, location);
+    else beforeAdmissionError = { cause };
+  } finally {
+    if (execution) await execution.stop();
+    if (scope) {
+      try {
+        closure = await scope.close();
+        for (const result of closure.results)
+          for (const error of result.errors) {
+            if (execution) execution.cleanup(error, 'scope-close');
+            else earlyCleanup.push(error);
+          }
+        if (!closure.childrenExited) {
+          const error = new Error('本次受管进程退出未确认，保留运行占用');
+          if (execution) execution.cleanup(error, 'scope-close');
+          else earlyCleanup.push(error);
+        }
+      } catch (cause) {
+        if (execution) execution.cleanup(cause, 'scope-close');
+        else earlyCleanup.push(cause);
+      }
+    }
+    if (execution && scope && closure) {
+      try {
+        finish = finishRun(dependencies.database, {
+          host: scope.host,
+          closure,
+          outcome: execution.outcome,
+        });
+      } catch (cause) {
+        execution.cleanup(cause, 'finish-transaction');
+      }
+    }
+    options.signal?.removeEventListener('abort', abort);
+  }
+  if (beforeAdmissionError) {
+    if (earlyCleanup.length)
+      throw new AggregateError(
+        [beforeAdmissionError.cause, ...earlyCleanup],
+        '运行准入前失败及收尾失败',
+        { cause: beforeAdmissionError.cause },
+      );
+    throw beforeAdmissionError.cause;
+  }
+  if (admission)
+    return { status: 'not-started', admission, cleanupErrors: earlyCleanup };
+  if (!admitted || !execution || !scope)
+    throw new Error('运行组织未取得准入结果');
+  return {
+    status: 'executed',
+    runId,
+    hostProcessId: scope.host.id,
+    outcome: execution.outcome,
+    finish,
+    closure,
+    error: execution.error,
+    cleanupErrors: execution.cleanupErrors,
+  };
+}

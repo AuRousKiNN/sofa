@@ -31,6 +31,12 @@ for (const source of ['global', 'project'] as const) {
     const modulesPath = join(workflowPath, 'node_modules');
     const packagePath = join(modulesPath, 'sofa');
     mkdirSync(packagePath, { recursive: true });
+    mkdirSync(join(modulesPath, '@types'));
+    symlinkSync(
+      join(repositoryPath, 'node_modules/@types/node'),
+      join(modulesPath, '@types/node'),
+      'dir',
+    );
     cpSync(join(repositoryPath, 'dist'), join(packagePath, 'dist'), {
       recursive: true,
     });

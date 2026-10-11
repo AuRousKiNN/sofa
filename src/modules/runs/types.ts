@@ -1,3 +1,4 @@
+import type { RunSavedContext } from './records.js';
 import type {
   ResourceAccess,
   ResourceConflict,
@@ -58,6 +59,8 @@ export interface StartRunOptions {
   /** 默认 write；自动申请本工作树和运行 ID，额外资源仍由业务调用方声明。 */
   readonly workspaceAccess?: ResourceAccess;
   readonly resources?: readonly ResourceRequest[];
+  /** 执行入口在启动事务内固定配置和路径，低层事务调用可省略。 */
+  readonly context?: RunSavedContext;
 }
 
 export type StartRunResult =

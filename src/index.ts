@@ -1,4 +1,11 @@
 export type {
+  WorkflowValue,
+  WorkflowConfiguration,
+  PhaseInfo,
+  PhaseContext,
+  FinishOptions,
+  RunContext,
+  Workflow,
   ArtifactRef,
   WorkflowInput,
   WorkflowOptionRegistrar,

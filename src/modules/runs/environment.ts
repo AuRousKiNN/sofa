@@ -19,6 +19,7 @@ export interface RunEnvironmentOptions {
   readonly configurationParameters?: ConfigurationObject;
   /** 纯角色工作流可关闭质量预检；默认按配置合同检查质量命令。 */
   readonly requireQuality?: boolean;
+  readonly signal?: AbortSignal;
 }
 export interface RunEnvironment {
   readonly project: Project;
@@ -75,6 +76,7 @@ export async function prepareRunEnvironment(
       );
       const common = {
         startupDirectory: options.startupDirectory,
+        ...(options.signal ? { signal: options.signal } : {}),
         mainWorkspacePath: project.mainWorkspacePath,
         ...(parsed.publicOptions.cwd !== undefined
           ? { cwd: parsed.publicOptions.cwd }

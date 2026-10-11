@@ -21,5 +21,10 @@ export {
   resourceOccupancies,
   runs,
   runEvents,
+  runContexts,
+  runPhases,
+  runLogs,
+  runWorkspaceCommands,
+  runDiagnostics,
 } from './schema/global.js';
 export { projectIdentity, projectConfiguration } from './schema/project.js';

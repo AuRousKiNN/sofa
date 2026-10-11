@@ -742,14 +742,14 @@ for (const scope of scopes) {
       join(env.directory, 'previous-projects'),
     );
     const names = readdirSync(directories[scope]).sort();
-    const latest = names.at(-1);
-    assert.ok(latest);
-    assert.ok(
-      latest.endsWith(
+    const projectIndex = names.findIndex((name) =>
+      name.endsWith(
         scope === 'global' ? '_project_registration' : '_project_binding',
       ),
     );
-    rmSync(join(directories[scope], latest), { recursive: true });
+    assert.ok(projectIndex >= 0);
+    for (const name of names.slice(projectIndex))
+      rmSync(join(directories[scope], name), { recursive: true });
     const previous = createStorage(directories);
     const database = env.track(previous.openDatabase(options));
     seedLegacy(database);
@@ -846,3 +846,61 @@ for (const scenario of [
       assert.equal(attempts, 1);
   });
 }
+
+await test('global 阶段 2 旧库显式追加 3.1 迁移，保留运行、事件、配置和归属历史', (t) => {
+  const env = environment(t);
+  const options = env.options('global');
+  const directories = migrationFixture(join(env.directory, 'previous-stage-2'));
+  const names = readdirSync(directories.global).sort();
+  const next = names.findIndex((name) => name.endsWith('_run_phases_context'));
+  assert.ok(next >= 0);
+  for (const name of names.slice(next))
+    rmSync(join(directories.global, name), { recursive: true });
+  const previous = createStorage(directories);
+  const database = env.track(previous.openDatabase(options));
+  seedLegacy(database);
+  database.db.run(
+    sql`INSERT INTO processes (run_id, kind, pid, start_marker, command, started_at) VALUES ('旧运行', 'host', 100, '旧标记', '旧宿主', '旧时间')`,
+  );
+  database.db.run(
+    sql`INSERT INTO runs (run_id, project_id, workspace_path, host_process_id, workflow, status, created_at, started_at, ended_at) VALUES ('旧运行', '项目一', '/工作区', 1, 'project:prompt', 'success', '旧时间', '旧时间', '旧结束')`,
+  );
+  database.db.run(
+    sql`INSERT INTO run_events (run_id, host_process_id, kind, workflow, status, recorded_at) VALUES ('旧运行', 1, 'finished', 'project:prompt', 'success', '旧结束')`,
+  );
+  database.db.run(
+    sql`INSERT INTO configuration (key, value) VALUES ('defaults.model', '"旧配置"')`,
+  );
+  const tables = [
+    'projects',
+    'processes',
+    'runs',
+    'run_events',
+    'configuration',
+  ];
+  const rows = tables.map((table) =>
+    database.db.all(sql.raw(`SELECT * FROM ${table}`)),
+  );
+  const oldHistory = history(database);
+  assert.throws(
+    () => openDatabase(options),
+    compatibleReason('upgrade-required'),
+  );
+  database.close();
+  migrateDatabase(options);
+  const current = env.track(openDatabase(options));
+  assert.deepEqual(
+    tables.map((table) => current.db.all(sql.raw(`SELECT * FROM ${table}`))),
+    rows,
+  );
+  for (const table of [
+    'run_contexts',
+    'run_phases',
+    'run_logs',
+    'run_workspace_commands',
+    'run_diagnostics',
+  ])
+    assert.deepEqual(current.db.all(sql.raw(`SELECT * FROM ${table}`)), []);
+  assert.deepEqual(history(current).slice(0, oldHistory.length), oldHistory);
+  assert.equal(history(current).length, names.length);
+});

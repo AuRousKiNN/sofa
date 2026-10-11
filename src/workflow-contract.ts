@@ -1,3 +1,47 @@
+export type ReasoningEffort =
+  'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+export type AgentRole =
+  'planner' | 'decomposer' | 'builder' | 'scout' | 'reviewer' | 'documenter';
+export interface SubagentConfiguration {
+  readonly enabled: boolean;
+  readonly max_concurrent: number;
+  readonly role: string;
+  readonly config_file: string;
+}
+export interface AgentConfiguration {
+  readonly model: string;
+  readonly thinking: ReasoningEffort;
+  readonly subagents: SubagentConfiguration;
+  /** null 为不限制业务写入；[] 为业务只读。保护路径另行约束。 */
+  readonly writes: readonly string[] | null;
+}
+export interface QualityCheckConfiguration {
+  readonly argv: readonly string[];
+  readonly area: 'frontend' | 'backend';
+  readonly operation: 'lint' | 'typecheck' | 'build';
+  readonly timeout_seconds: number;
+}
+export interface EffectiveConfiguration {
+  readonly defaults: AgentConfiguration & {
+    readonly protected_files: readonly string[];
+  };
+  readonly agents: Readonly<Record<AgentRole, AgentConfiguration>>;
+  readonly codex: {
+    readonly fast_mode: boolean;
+    readonly auth: 'cli' | 'api_key';
+    readonly approval_mode: 'auto_review';
+    readonly turn_timeout_s: number;
+    readonly startup_timeout_s: number;
+    readonly shutdown_grace_s: number;
+    readonly command_network_access: false;
+  };
+  readonly quality: {
+    readonly checks: Readonly<Record<string, QualityCheckConfiguration>>;
+    readonly not_applicable: Readonly<Record<string, string>>;
+  };
+  readonly workspace: { readonly prepare: readonly (readonly string[])[] };
+}
+
 export interface ArtifactRef {
   readonly path: string;
 }
@@ -26,3 +70,52 @@ export type WorkspaceAccess = 'read' | 'write';
 export type WorkspaceAccessDeclaration = (
   input: WorkflowInput,
 ) => WorkspaceAccess | Promise<WorkspaceAccess>;
+
+/** 可保存的业务结果和日志；阶段返回 undefined 时保存为 null。 */
+export type WorkflowValue =
+  | null
+  | boolean
+  | number
+  | string
+  | readonly WorkflowValue[]
+  | { readonly [key: string]: WorkflowValue };
+export type WorkflowConfiguration = EffectiveConfiguration;
+
+export interface PhaseInfo {
+  readonly name: string;
+  readonly kind: 'engineer' | 'agent' | 'code';
+  readonly owner: string;
+  readonly description: string;
+  /** gate 修正预算；本步尚不提供角色调用能力。 */
+  readonly retries?: number;
+}
+export interface PhaseContext {
+  readonly signal: AbortSignal;
+  log(payload: WorkflowValue): void;
+}
+export interface FinishOptions {
+  readonly accepted?: boolean;
+  readonly reason?: string;
+}
+export interface RunContext {
+  readonly runId: string;
+  readonly signal: AbortSignal;
+  readonly startupDirectory: string;
+  readonly mainWorkspacePath: string;
+  readonly installationPath: string;
+  readonly workspacePath: string;
+  readonly dataPath: string;
+  readonly workspaceAccess: WorkspaceAccess;
+  readonly configuration: WorkflowConfiguration;
+  log(payload: WorkflowValue): void;
+  phase<T>(
+    info: PhaseInfo,
+    execute: (phase: PhaseContext) => Promise<T>,
+  ): Promise<T>;
+  /** 密封完成意图；入口返回后宿主完成统一收尾并提交终态。 */
+  finish(options?: FinishOptions): Promise<0 | 1>;
+}
+export type Workflow = (
+  context: RunContext,
+  input: WorkflowInput,
+) => Promise<0 | 1 | 2>;

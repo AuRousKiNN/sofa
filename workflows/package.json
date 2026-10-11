@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "devDependencies": {
-    "sofa": "link:.."
+    "sofa": "link:..",
+    "@types/node": "24.19.2"
   }
 }
