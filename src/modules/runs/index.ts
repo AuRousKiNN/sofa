@@ -21,7 +21,11 @@ export type {
   RunEnvironment,
   RunEnvironmentDependencies,
 } from './environment.js';
-export { executeRun, RunUsageError } from './execution.js';
+export {
+  executeRun,
+  RunUsageError,
+  RunCancellationError,
+} from './execution.js';
 export type {
   ExecuteRunOptions,
   RunExecutionDependencies,

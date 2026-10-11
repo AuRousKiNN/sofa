@@ -12,6 +12,7 @@ import { listProcessRecords } from '../src/modules/processes/index.js';
 import type { ProcessScope } from '../src/modules/processes/index.js';
 import {
   executeRun,
+  finishRun,
   getRun,
   getRunContext,
   listRunEvents,
@@ -655,4 +656,72 @@ await test('3.1 工作树占用冲突拒绝新运行，跨工作树复用拒绝�
     },
     before,
   );
+});
+
+await test('3.4 同 ID 后次执行不受前次取消源或陈旧结束事务影响', async (t) => {
+  const env = await environment(
+    t,
+    `await ctx.phase(${info}, async phase => { if(input.positionals[0] === 'wait') { phase.log({waiting:true}); await new Promise((resolve,reject)=>ctx.signal.addEventListener('abort',()=>reject(ctx.signal.reason),{once:true})); } });return ctx.finish();`,
+  );
+  const oldCancellation = new AbortController(),
+    oldEscalation = new AbortController();
+  const first = ended(
+    await env.run([], {
+      signal: oldCancellation.signal,
+      forceSignal: oldEscalation.signal,
+    }),
+    'success',
+  );
+  const previous = listRunPhases(env.database, '运行一');
+  const host = listProcessRecords(env.database, '运行一').find(
+    (record) => record.id === first.hostProcessId,
+  );
+  assert.ok(host);
+  assert.ok(first.closure);
+  const closure = first.closure;
+  const current = new AbortController();
+  let notified: () => void = () => {};
+  const waiting = new Promise<void>((resolve) => {
+    notified = resolve;
+  });
+  const active = env.run(['wait'], {
+    mode: 'reuse',
+    signal: current.signal,
+    onProgress(progress) {
+      if (progress.kind === 'log') notified();
+    },
+  });
+  const timeout = setTimeout(
+    () => current.abort(new Error('验收超时')),
+    15_000,
+  );
+  try {
+    await waiting;
+    const before = getRun(env.database, '运行一'),
+      occupied = listResourceOccupancies(env.database);
+    oldCancellation.abort(new Error('前次晚到取消'));
+    oldEscalation.abort(new Error('前次晚到升级'));
+    assert.deepEqual(
+      finishRun(env.database, {
+        host,
+        closure,
+        outcome: { status: 'cancelled', reason: '陈旧收尾' },
+      }),
+      { status: 'retained', reason: 'ownership-mismatch' },
+    );
+    assert.deepEqual(getRun(env.database, '运行一'), before);
+    assert.deepEqual(listResourceOccupancies(env.database), occupied);
+    assert.equal(current.signal.aborted, false);
+    assert.deepEqual(
+      listRunPhases(env.database, '运行一').slice(0, 1),
+      previous,
+    );
+    current.abort(new Error('本次取消'));
+    ended(await active, 'cancelled');
+    assert.deepEqual(listResourceOccupancies(env.database), []);
+  } finally {
+    clearTimeout(timeout);
+    current.abort(new Error('验收收尾'));
+    await active;
+  }
 });

@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { resolve } from 'node:path';
 import { Command, CommanderError } from 'commander';
+import { withTerminalInterrupts } from './interrupts.js';
 import { ConfigurationError } from '../configuration/index.js';
 import type {
   Configuration,
@@ -124,7 +125,7 @@ export async function runCli(
     .passThroughOptions()
     .addHelpText(
       'after',
-      '\n公共选项：--cwd、--new-worktree、--base、--branch、--worktree-dir、--run-id。\n使用 sofa run <来源:工作流> --help 查看所选源码的选项。',
+      '\n公共选项：--cwd、--new-worktree、--base、--branch、--worktree-dir、--run-id、--cancel-grace-ms。\n使用 sofa run <来源:工作流> --help 查看所选源码的选项。',
     )
     .action(async (workflow: string, args: string[]) => {
       const helpArgs = args.slice(
@@ -140,27 +141,38 @@ export async function runCli(
       const pinned =
         helpArgs.includes('--run-id') ||
         helpArgs.some((arg) => arg.startsWith('--run-id='));
-      const result = await services.executeWorkflow({
-        startupDirectory,
-        workflow,
-        args,
-        ...(pinned && /^(global|project):quality$/.test(workflow)
-          ? { mode: 'create-or-reuse' as const }
-          : {}),
-        onProgress: presentProgress,
-      });
-      let details: RunDetails | undefined;
-      let queryFailed = false;
-      if (result.status === 'executed') {
-        try {
-          details = services.queryRun(result.runId);
-        } catch (cause) {
-          queryFailed = true;
-          console.error('运行详情查询失败：', cause);
+      exitCode = await withTerminalInterrupts(async (interrupts) => {
+        const result = await services.executeWorkflow({
+          startupDirectory,
+          workflow,
+          args,
+          ...(pinned && /^(global|project):quality$/.test(workflow)
+            ? { mode: 'create-or-reuse' as const }
+            : {}),
+          onProgress: presentProgress,
+          signal: interrupts.signal,
+          forceSignal: interrupts.forceSignal,
+        });
+        let details: RunDetails | undefined;
+        let queryFailed = false;
+        if (result.status === 'executed') {
+          try {
+            details = services.queryRun(result.runId);
+          } catch (cause) {
+            queryFailed = true;
+            console.error('运行详情查询失败：', cause);
+          }
         }
-      }
-      const executionCode = presentResult(result, details);
-      exitCode = queryFailed ? 1 : executionCode;
+        const executionCode = presentResult(result, details);
+        if (queryFailed) return 1;
+        return result.status === 'executed' &&
+          result.outcome.status === 'cancelled' &&
+          result.finish?.status === 'finished' &&
+          result.closure?.childrenExited &&
+          !result.cleanupErrors.length
+          ? (interrupts.exitCode() ?? executionCode)
+          : executionCode;
+      });
     });
   const history = program
     .command('runs')

@@ -18,7 +18,16 @@ export function publicCommand(): Command {
     .option('--base <ref>', '新工作树起点')
     .option('--branch <name>', '新分支名')
     .option('--worktree-dir <directory>', '新工作树位置')
-    .option('--run-id <id>', '允许的入口复用运行 ID');
+    .option('--run-id <id>', '允许的入口复用运行 ID')
+    .option(
+      '--cancel-grace-ms <milliseconds>',
+      '取消时 TERM 到 KILL 的宽限毫秒数（0–60000，默认 1000）',
+      (text: string) => {
+        if (!/^\d+$/.test(text) || Number(text) > 60_000)
+          throw new Error('--cancel-grace-ms 必须是 0–60000 的整数');
+        return Number(text);
+      },
+    );
 }
 
 /** 首次只解析公共选项以定位项目；完整参数必须再由所选工作流解析。 */

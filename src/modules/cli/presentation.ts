@@ -68,7 +68,8 @@ export function presentProgress(progress: RunProgress): void {
     case 'started':
       console.log(`运行已开始：${progress.runId}（宿主 #${progress.hostProcessId}）
 执行工作树：${progress.context.workspacePath}
-本机资料：${progress.context.dataPath}`);
+本机资料：${progress.context.dataPath}
+取消宽限：${progress.context.cancelGraceMs ?? '未知'}ms`);
       break;
     case 'phase':
       phaseSummary(progress.phase);

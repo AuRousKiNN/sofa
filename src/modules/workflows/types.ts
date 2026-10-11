@@ -24,6 +24,7 @@ export interface WorkflowPublicOptions {
   readonly worktreeDir?: string;
   readonly runId?: string;
   readonly help?: boolean;
+  readonly cancelGraceMs?: number;
 }
 export interface ParsedWorkflow {
   readonly input: WorkflowInput;

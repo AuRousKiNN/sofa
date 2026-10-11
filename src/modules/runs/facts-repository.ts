@@ -33,7 +33,18 @@ function savedContext(json: string): RunSavedContext {
     row.workspacePlan === undefined
   )
     throw new TypeError('已保存上下文损坏');
+  if (
+    row.cancelGraceMs !== undefined &&
+    (typeof row.cancelGraceMs !== 'number' ||
+      !Number.isInteger(row.cancelGraceMs) ||
+      row.cancelGraceMs < 0 ||
+      row.cancelGraceMs > 60_000)
+  )
+    throw new TypeError('已保存取消宽限损坏');
   return Object.freeze({
+    ...(typeof row.cancelGraceMs === 'number'
+      ? { cancelGraceMs: row.cancelGraceMs }
+      : {}),
     startupDirectory: string(row.startupDirectory),
     mainWorkspacePath: string(row.mainWorkspacePath),
     installationPath: string(row.installationPath),

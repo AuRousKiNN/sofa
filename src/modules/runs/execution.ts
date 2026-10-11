@@ -47,6 +47,8 @@ export interface ExecuteRunOptions extends RunEnvironmentOptions {
   /** 只负责呈现；全部通知位于数据库短事务外，异常按执行失败收尾。 */
   readonly onProgress?: (progress: RunProgress) => void;
   readonly signal?: AbortSignal;
+  /** 第二次终端信号升级；只作用于本次独立执行范围。 */
+  readonly forceSignal?: AbortSignal;
 }
 export type RunProgress =
   | {
@@ -102,6 +104,14 @@ export class RunUsageError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'RunUsageError';
+  }
+}
+
+/** 准入前已取消且进程范围正常关闭；没有运行记录，保留实际中断起因。 */
+export class RunCancellationError extends Error {
+  constructor(reason: unknown, cause: unknown) {
+    super(`运行准入前已取消：${errorMessage(reason)}`, { cause });
+    this.name = 'RunCancellationError';
   }
 }
 
@@ -207,6 +217,9 @@ class Execution {
     } catch (error) {
       this.cleanupErrors.push(error);
     }
+  }
+  get completed(): boolean {
+    return this.state !== 'open' && this.intent !== undefined && !this.failure;
   }
   get error(): unknown {
     return this.failure?.cause ?? null;
@@ -494,6 +507,7 @@ function context(
     ),
     workflowPath: environment.workflow.path,
     workspaceAccess: environment.parsed.workspaceAccess,
+    cancelGraceMs: environment.parsed.publicOptions.cancelGraceMs ?? 1000,
     configuration: value(environment.configuration),
     input: value(environment.parsed.input),
     workspacePlan: value(environment.workspace),
@@ -578,11 +592,30 @@ export async function executeRun(
   if (runId === '.' || runId === '..')
     throw new RunUsageError('运行 ID 不能为 . 或 ..');
   const controller = new AbortController();
-  const abort = () =>
-    controller.abort(options.signal?.reason ?? new Error('运行已取消'));
+  let scope: ProcessScope | undefined, execution: Execution | undefined;
+  let closing: Promise<ProcessClosure> | undefined;
+  let forceRequested = false;
+  const close = (force = false) => {
+    forceRequested ||= force;
+    if (!scope) return;
+    closing = scope.close({ force: forceRequested });
+    // 信号回调不能等待；最终收尾统一等待并保存关闭失败。
+    closing.catch(() => undefined);
+  };
+  const abort = () => {
+    // finish 已核验完成条件，晚到的取消只参与进程收尾，不改写完成意图。
+    if (!execution?.completed)
+      controller.abort(options.signal?.reason ?? new Error('运行已取消'));
+    close();
+  };
+  const force = () => {
+    abort();
+    close(true);
+  };
   if (options.signal?.aborted) abort();
   else options.signal?.addEventListener('abort', abort, { once: true });
-  let scope: ProcessScope | undefined, execution: Execution | undefined;
+  if (options.forceSignal?.aborted) force();
+  else options.forceSignal?.addEventListener('abort', force, { once: true });
   let admission: Exclude<StartRunResult, { status: 'started' }> | undefined;
   let beforeAdmissionError: { cause: unknown } | undefined;
   const earlyCleanup: unknown[] = [];
@@ -592,7 +625,11 @@ export async function executeRun(
   let location = 'environment';
   try {
     controller.signal.throwIfAborted();
-    scope = createProcessScope({ database: dependencies.database, runId });
+    scope = createProcessScope({
+      database: dependencies.database,
+      runId,
+      graceMs: flags.cancelGraceMs ?? 1000,
+    });
     const services = dependencies.createServices(scope);
     const environment = await prepareRunEnvironment(
       { ...options, signal: controller.signal },
@@ -671,7 +708,8 @@ export async function executeRun(
     if (execution) await execution.stop();
     if (scope) {
       try {
-        closure = await scope.close();
+        closing = scope.close({ force: forceRequested });
+        closure = await closing;
         for (const result of closure.results)
           for (const error of result.errors) {
             if (execution) execution.cleanup(error, 'scope-close');
@@ -699,6 +737,7 @@ export async function executeRun(
       }
     }
     options.signal?.removeEventListener('abort', abort);
+    options.forceSignal?.removeEventListener('abort', force);
   }
   if (beforeAdmissionError) {
     if (earlyCleanup.length)
@@ -706,6 +745,11 @@ export async function executeRun(
         [beforeAdmissionError.cause, ...earlyCleanup],
         '运行准入前失败及收尾失败',
         { cause: beforeAdmissionError.cause },
+      );
+    if (controller.signal.aborted)
+      throw new RunCancellationError(
+        controller.signal.reason,
+        beforeAdmissionError.cause,
       );
     throw beforeAdmissionError.cause;
   }

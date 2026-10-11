@@ -13,6 +13,8 @@ export interface RunSavedContext {
   readonly dataPath: string;
   readonly workflowPath: string;
   readonly workspaceAccess: WorkspaceAccess;
+  /** 3.4 起保存；旧快照缺少该字段时保持未知。 */
+  readonly cancelGraceMs?: number;
   readonly configuration: WorkflowValue;
   readonly input: WorkflowValue;
   readonly workspacePlan: WorkflowValue;
