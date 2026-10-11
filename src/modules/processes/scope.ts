@@ -77,6 +77,7 @@ export function createScope(
     let reason: StopReason | null = null;
     let forced = false;
     let deadline: number | undefined;
+    let forceAt: number | undefined;
     const lifecycle: { record: ProcessRecord | null } = { record: null };
     let root: SystemProcess | null = null;
     let identityError: unknown;
@@ -266,8 +267,9 @@ export function createScope(
         }
         if (reason !== null) {
           const now = performance.now();
-          deadline ??= now + graceMs + killWaitMs;
-          const forceAt = deadline - killWaitMs;
+          // 分别保存升级时刻与退出期限；零宽限不通过浮点加减反推升级时刻。
+          forceAt ??= now + graceMs;
+          deadline ??= forceAt + killWaitMs;
           const kill = forced || now >= forceAt;
           if (
             members &&

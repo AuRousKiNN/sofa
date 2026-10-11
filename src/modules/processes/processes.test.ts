@@ -508,8 +508,15 @@ await test('实际启动后身份读取失败返回未知收尾，保留已启�
 });
 
 await test('终止信号被拒绝仍有界结束，不把请求成功或数据库标记当成实际退出', async (t) => {
-  const cause = new Error('发送信号被拒绝');
+  // 用可控采样时刻复现零宽限：先加再减 killWaitMs 会引入浮点误差。
   const signals: string[] = [];
+  let sampledAt = 1.1;
+  t.mock.method(performance, 'now', () => {
+    const value = sampledAt;
+    if (signals.length) sampledAt += 25;
+    return value;
+  });
+  const cause = new Error('发送信号被拒绝');
   const env = environment(t, {
     snapshot: () => processSystem.snapshot(),
     signal: (_group, signal) => {
