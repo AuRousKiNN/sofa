@@ -483,3 +483,67 @@ export const runAgentCalls = sqliteTable(
   },
   (table) => [uniqueIndex('run_agent_call_idx').on(table.callId)],
 );
+
+// delivery 管理规划绑定和逐步登记；机器索引按项目及执行工作树隔离。
+export const specificationBindings = sqliteTable('specification_bindings', {
+  original: text('original'),
+  runId: text('run_id')
+    .primaryKey()
+    .references(() => runs.runId),
+  projectId: text('project_id').notNull(),
+  workspacePath: text('workspace_path').notNull(),
+  specPath: text('spec_path').notNull(),
+  mode: text('mode', { enum: ['new', 'revise'] }).notNull(),
+});
+export const specificationPublications = sqliteTable(
+  'specification_publications',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.runId),
+    hostProcessId: integer('host_process_id')
+      .notNull()
+      .references(() => processRecords.id),
+    callId: integer('call_id')
+      .notNull()
+      .references(() => agentCalls.id),
+    projectId: text('project_id').notNull(),
+    workspacePath: text('workspace_path').notNull(),
+    specPath: text('spec_path').notNull(),
+    revision: integer('revision').notNull(),
+    sha256: text('sha256').notNull(),
+    plannerStatus: text('planner_status', {
+      enum: ['success', 'fail'],
+    }).notNull(),
+    state: text('state', {
+      enum: ['registered', 'overview-written', 'indexed'],
+    }).notNull(),
+    contents: text('contents').notNull(),
+    error: text('error'),
+    recordedAt: text('recorded_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('specification_publication_call_idx').on(table.callId),
+    index('specification_publication_run_idx').on(table.runId, table.id),
+  ],
+);
+export const specificationIndex = sqliteTable(
+  'specification_index',
+  {
+    projectId: text('project_id').notNull(),
+    workspacePath: text('workspace_path').notNull(),
+    specKey: text('spec_key').notNull(),
+    specPath: text('spec_path').notNull(),
+    revision: integer('revision').notNull(),
+    sha256: text('sha256').notNull(),
+    title: text('title').notNull(),
+  },
+  (table) => [
+    uniqueIndex('specification_index_workspace_idx').on(
+      table.projectId,
+      table.workspacePath,
+      table.specKey,
+    ),
+  ],
+);

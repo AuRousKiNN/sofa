@@ -148,6 +148,13 @@ export function presentDetails(details: RunDetails): void {
         `  输出校验 #${output.id}：${output.valid ? '结构有效' : '结构无效'}；错误=${json(output.error)}；gates=${json(output.gates)}`,
       );
   }
+  for (const spec of details.specifications) {
+    console.log(
+      `规格登记 #${spec.id}：${spec.specPath}；revision=${spec.revision}；planner=${spec.plannerStatus}；进度=${spec.state}；调用=#${spec.callId}；工作树=${spec.workspacePath}`,
+    );
+    console.log(`  内容 SHA-256：${spec.sha256}`);
+    if (spec.error !== null) console.log(`  登记错误：${spec.error}`);
+  }
   for (const thread of details.agentThreads)
     console.log(
       `thread 映射 #${thread.id} ${thread.role}：${thread.threadId ?? '未知'}；状态=${thread.state}；最近调用=#${thread.callId}；最近 turn=${thread.lastTurnId ?? '未知'}；runtime=${thread.executablePath ?? '未知'} ${thread.runtimeVersion ?? '未知'}`,

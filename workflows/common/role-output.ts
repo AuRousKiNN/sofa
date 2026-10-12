@@ -1,5 +1,9 @@
 import type { AgentOutput, WorkflowValue } from 'sofa';
 
+export interface PlanOutput extends AgentOutput {
+  readonly specPath: string;
+  readonly commitMessage: string;
+}
 export interface ScoutOutput extends AgentOutput {
   readonly findings: readonly {
     readonly file: string;
@@ -91,6 +95,7 @@ const blocker = object({
   invalidatedEvidence: strings,
 });
 const schemas = {
+  planner: object({ ...envelope, specPath: text, commitMessage: text }),
   scout: object({
     ...envelope,
     findings: array(object({ file: nonempty, note: text })),
@@ -170,11 +175,11 @@ export function roleOutput(role: keyof typeof schemas) {
     validate(
       this: void,
       input: unknown,
-    ): ScoutOutput | BuildOutput | ReviewOutput | DecomposeOutput {
+    ): PlanOutput | ScoutOutput | BuildOutput | ReviewOutput | DecomposeOutput {
       validate(input, schema);
       // 已按对应角色的完整 schema 校验每个字段及嵌套值。
       const output = input as
-        ScoutOutput | BuildOutput | ReviewOutput | DecomposeOutput;
+        PlanOutput | ScoutOutput | BuildOutput | ReviewOutput | DecomposeOutput;
       if (role === 'decomposer') {
         const decomposed = output as DecomposeOutput;
         if (

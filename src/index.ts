@@ -2,6 +2,7 @@ export type {
   AgentRole,
   AgentOutput,
   AgentCall,
+  PlanningTarget,
   AgentCallContext,
   AgentGateReport,
   QualityConfiguration,

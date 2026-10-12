@@ -146,9 +146,11 @@ export async function runCli(
           startupDirectory,
           workflow,
           args,
-          requireQuality: !/^(global|project):(scout|prompt)$/.test(workflow),
+          requireQuality: !/^(global|project):(scout|prompt|plan)$/.test(
+            workflow,
+          ),
           ...(pinned &&
-          /^(global|project):(quality|scout|prompt)$/.test(workflow)
+          /^(global|project):(quality|scout|prompt|plan)$/.test(workflow)
             ? { mode: 'create-or-reuse' as const }
             : {}),
           onProgress: presentProgress,

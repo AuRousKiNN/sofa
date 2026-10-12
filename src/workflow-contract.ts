@@ -134,7 +134,13 @@ export interface AgentCallContext {
   readonly workspacePath: string;
   readonly signal: AbortSignal;
 }
+/** 新建与修订互斥；目标固定为执行工作树 specs/<spec_key>/spec.md。 */
+export type PlanningTarget =
+  | { readonly specDir: string; readonly spec?: never }
+  | { readonly spec: string; readonly specDir?: never };
 export interface AgentCall<T extends AgentOutput> {
+  /** planner 的规格绑定、校验及登记由宿主完成，不返回机器事实包装。 */
+  readonly planningTarget?: PlanningTarget;
   readonly prompt: string;
   readonly developerInstructions: string;
   readonly outputSchema: WorkflowValue;

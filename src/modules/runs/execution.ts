@@ -16,6 +16,12 @@ import { createProcessScope } from '../processes/index.js';
 import { CheckOperationError } from '../checks/index.js';
 import type { CheckRecord, Checks } from '../checks/index.js';
 import { AgentCallError } from '../agents/index.js';
+import {
+  preparePlanning,
+  planningGate,
+  publishPlanning,
+} from '../delivery/index.js';
+import type { PlanningBinding, PlanningContext } from '../delivery/index.js';
 import type { Agents, AgentCallRecord } from '../agents/index.js';
 import type { ProcessClosure, ProcessScope } from '../processes/index.js';
 import type { StorageDatabase } from '../storage/index.js';
@@ -358,7 +364,7 @@ class Execution {
               if (!this.agents) this.misuse('本次运行未组装角色调用能力');
               if (callTasks.size || checkTasks.size)
                 this.misuse('同一阶段不能并发执行角色与检查');
-              const task = this.agents.call(
+              const task = this.agentCall(
                 {
                   projectId: this.projectId,
                   // 已检查六个合法角色。
@@ -524,6 +530,115 @@ class Execution {
       },
     );
     return task;
+  }
+  /** 注册在角色保护结束后执行；受阻规格登记不改变原角色失败。 */
+  private async agentCall<T extends AgentOutput>(
+    context: Parameters<Agents['call']>[0],
+    options: AgentCall<T>,
+  ): Promise<T> {
+    const agents = this.agents;
+    if (!agents) throw new RunUsageError('本次运行未组装角色调用能力');
+    let binding: PlanningBinding | undefined;
+    const planning: PlanningContext = {
+      database: this.database,
+      runId: this.scope.host.runId,
+      hostProcessId: this.scope.host.id,
+      projectId: this.projectId,
+      workspacePath: this.saved.workspacePath,
+      signal: this.controller.signal,
+    };
+    if (options.planningTarget) {
+      if (context.role !== 'planner' || options.target)
+        throw new RunUsageError(
+          'planningTarget 仅用于 planner，不能同时指定 target',
+        );
+      binding = await preparePlanning(planning, options.planningTarget);
+      this.log({ planningTarget: binding.specPath }, this.active);
+    }
+    const target = binding;
+    let callId: number | undefined;
+    let result: T;
+    try {
+      result = await agents.call(
+        {
+          ...context,
+          onRecord(record, db) {
+            context.onRecord(record, db);
+            callId = record.id;
+          },
+        },
+        {
+          ...options,
+          ...(target
+            ? {
+                target: { kind: 'file' as const, path: target.specPath },
+                gates: [
+                  ...(options.gates ?? []),
+                  (
+                    output: T,
+                    callContext: import('../../workflow-contract.js').AgentCallContext,
+                  ) => planningGate(target, output, callContext),
+                ],
+              }
+            : {}),
+        },
+      );
+    } catch (cause) {
+      if (
+        target &&
+        callId !== undefined &&
+        cause instanceof AgentCallError &&
+        cause.operation === 'role' &&
+        !cause.cleanupErrors.length &&
+        !this.controller.signal.aborted
+      ) {
+        const actualCall = cause.callId;
+        if (actualCall !== null) {
+          const directory = join(
+            this.saved.dataPath,
+            'agents',
+            `call-${actualCall}`,
+          );
+          const gate = await planningGate(target, cause.actualOutput, {
+            workspacePath: this.saved.workspacePath,
+            reportDirectory: join(directory, 'reports'),
+            handoffDirectory: join(directory, 'handoff'),
+            signal: this.controller.signal,
+          });
+          if (gate.violations.length)
+            this.log(
+              {
+                blockedSpecification: {
+                  registered: false,
+                  violations: gate.violations,
+                },
+              },
+              this.active,
+            );
+          else {
+            try {
+              await publishPlanning(planning, target, actualCall, true);
+            } catch (error) {
+              this.cleanup(
+                error,
+                'blocked-specification-publication',
+                this.active,
+              );
+            }
+          }
+        }
+      }
+      throw cause;
+    }
+    if (target) {
+      if (callId === undefined) throw new Error('planner 调用没有保存实际事实');
+      await publishPlanning(planning, target, callId);
+      this.log(
+        { specification: target.specPath, publication: 'indexed' },
+        this.active,
+      );
+    }
+    return result;
   }
   private phaseProgress(id: number): void {
     const phase = factsRepository(this.database.db)

@@ -33,5 +33,8 @@ export {
   agentOutputs,
   agentThreads,
   runAgentCalls,
+  specificationBindings,
+  specificationPublications,
+  specificationIndex,
 } from './schema/global.js';
 export { projectIdentity, projectConfiguration } from './schema/project.js';

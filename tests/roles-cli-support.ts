@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -20,7 +21,13 @@ export function roleEnvironment(t: TestContext) {
     join(env.directory, '.sofa/workflow'),
     join(env.main, '.sofa/workflows'),
   ]) {
-    for (const entry of ['scout.ts', 'prompt.ts', 'common', 'prompts'])
+    for (const entry of [
+      'scout.ts',
+      'prompt.ts',
+      'plan.ts',
+      'common',
+      'prompts',
+    ])
       cpSync(join(source, entry), join(path, entry), { recursive: true });
   }
   const bin = join(env.directory, 'bin');
@@ -45,14 +52,16 @@ export function roleEnvironment(t: TestContext) {
       'agents',
       JSON.stringify(
         Object.fromEntries(
-          ['scout', 'builder', 'reviewer', 'decomposer'].map((role) => [
-            role,
-            {
-              model: 'test-model',
-              thinking: 'high',
-              subagents: { enabled: false },
-            },
-          ]),
+          ['scout', 'builder', 'reviewer', 'decomposer', 'planner'].map(
+            (role) => [
+              role,
+              {
+                model: 'test-model',
+                thinking: 'high',
+                subagents: { enabled: false },
+              },
+            ],
+          ),
         ),
       ),
     ],
@@ -65,6 +74,7 @@ export function roleEnvironment(t: TestContext) {
   function plan(steps: readonly unknown[]) {
     writeFileSync(planPath, JSON.stringify(steps));
     writeFileSync(statePath, '[]');
+    rmSync(statePath + '.ready', { force: true });
   }
   function state(): unknown[] {
     const parsed: unknown = JSON.parse(readFileSync(statePath, 'utf8'));
@@ -91,26 +101,28 @@ export function roleEnvironment(t: TestContext) {
   return { ...env, plan, state, ready, waitFor, bounded };
 }
 export function roleStep(
-  role: 'scout' | 'builder' | 'reviewer' | 'decomposer',
+  role: 'scout' | 'builder' | 'reviewer' | 'decomposer' | 'planner',
   changes: Record<string, unknown> = {},
 ) {
   const extra =
-    role === 'scout'
-      ? { findings: [] }
-      : role === 'builder'
-        ? { commitMessage: '完成改动' }
-        : role === 'reviewer'
-          ? {
-              approved: false,
-              findings: [],
-              blocking: [],
-              requiredVerification: [],
-            }
-          : {
-              outcome: 'ready',
-              ticketSetPath: 'specs/spec.tickets/ticket-set.md',
-              commitMessage: '定义任务',
-            };
+    role === 'planner'
+      ? { specPath: 'specs/search/spec.md', commitMessage: '形成搜索规格' }
+      : role === 'scout'
+        ? { findings: [] }
+        : role === 'builder'
+          ? { commitMessage: '完成改动' }
+          : role === 'reviewer'
+            ? {
+                approved: false,
+                findings: [],
+                blocking: [],
+                requiredVerification: [],
+              }
+            : {
+                outcome: 'ready',
+                ticketSetPath: 'specs/spec.tickets/ticket-set.md',
+                commitMessage: '定义任务',
+              };
   return {
     role,
     output: {
