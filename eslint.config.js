@@ -1,10 +1,18 @@
 import js from '@eslint/js';
-import { defineConfig } from 'eslint/config';
+import { defineConfig, globalIgnores } from 'eslint/config';
 import tseslint from 'typescript-eslint';
 
 export default defineConfig(
-  { ignores: ['dist/**', 'node_modules/**'] },
+  globalIgnores(['**/dist/**', '**/node_modules/**']),
   {
+    name: 'sofa/linter',
+    linterOptions: {
+      reportUnusedDisableDirectives: 'error',
+      reportUnusedInlineConfigs: 'error',
+    },
+  },
+  {
+    name: 'sofa/typescript',
     files: [
       'src/**/*.ts',
       'tests/**/*.ts',
@@ -30,6 +38,7 @@ export default defineConfig(
     },
   },
   {
+    name: 'sofa/config',
     files: ['eslint.config.js'],
     extends: [js.configs.recommended],
   },
