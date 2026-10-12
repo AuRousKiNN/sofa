@@ -111,3 +111,25 @@ for (const source of ['global', 'project'] as const) {
     assert.match(missing.stderr, /Cannot find (package|module).*commander/);
   });
 }
+
+await test('安装的工作流入口或访问声明无效时明确拒绝运行', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'sofa-workflow-invalid-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const globalDirectory = join(directory, '.sofa/workflow');
+  const projectDirectory = join(directory, 'workspace/.sofa/workflows');
+  mkdirSync(globalDirectory, { recursive: true });
+  writeFileSync(join(globalDirectory, 'package.json'), '{"type":"module"}');
+  const entryPath = join(globalDirectory, 'select.ts');
+  const args = [hostPath, globalDirectory, projectDirectory, 'global:select'];
+  writeFileSync(entryPath, 'export const value = 1;');
+  const invalidEntry = runNode(args, directory);
+  assert.notEqual(invalidEntry.status, 0);
+  assert.match(invalidEntry.stderr, /entry/);
+  writeFileSync(
+    entryPath,
+    'export function workspaceAccess() { return "readonly"; } export default async function run() {}',
+  );
+  const invalidAccess = runNode(args, directory);
+  assert.notEqual(invalidAccess.status, 0);
+  assert.match(invalidAccess.stderr, /access/);
+});

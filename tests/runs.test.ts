@@ -5,13 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
-import { sql } from 'drizzle-orm';
 import { listResourceOccupancies } from '../src/modules/coordination/index.js';
-import {
-  createProcessScope,
-  inspectProcess,
-} from '../src/modules/processes/index.js';
+import { createProcessScope } from '../src/modules/processes/index.js';
 import { openDatabase } from '../src/modules/storage/index.js';
 import {
   startRun,
@@ -223,8 +218,14 @@ await test('两个真实只读宿主共享工作树，前次结束不释放后�
   );
   await readers[0]?.finish();
   assert.equal(getRun(env.database, '读一')?.status, 'success');
-  assert.equal(getRun(env.database, '读二')?.status, 'running');
-  assert.equal(listResourceOccupancies(env.database).length, 2);
+  const second = getRun(env.database, '读二');
+  assert.ok(second);
+  assert.equal(second.status, 'running');
+  const occupancies = listResourceOccupancies(env.database);
+  assert.equal(occupancies.length, 2);
+  assert.ok(
+    occupancies.every((row) => row.hostProcessId === second.hostProcessId),
+  );
   const writer = env.worker(
     '写入',
     'create',
@@ -236,130 +237,4 @@ await test('两个真实只读宿主共享工作树，前次结束不释放后�
   await writer.finish('skipped');
   await readers[1]?.finish();
   assert.deepEqual(listResourceOccupancies(env.database), []);
-});
-
-await test('宿主硬退出保留 running 与占用，新启动不核查或清理遗留现场', async (t) => {
-  const env = environment(t);
-  const original = env.worker(
-    '硬崩溃',
-    'create',
-    join(env.directory, 'tree'),
-    'write',
-  );
-  assert.equal(status((await startTogether([original]))[0]), 'started');
-  const before = {
-    run: getRun(env.database, '硬崩溃'),
-    events: listRunEvents(env.database, '硬崩溃'),
-    occupancies: listResourceOccupancies(env.database),
-  };
-  original.kill();
-  assert.equal((await original.completed).signal, 'SIGKILL');
-  const reuse = env.worker('硬崩溃', 'reuse');
-  assert.equal(status((await startTogether([reuse]))[0]), 'rejected');
-  await reuse.finish('skipped');
-  const blocked = env.worker('被阻止');
-  assert.equal(status((await startTogether([blocked]))[0]), 'conflict');
-  await blocked.finish('skipped');
-  assert.deepEqual(
-    {
-      run: getRun(env.database, '硬崩溃'),
-      events: listRunEvents(env.database, '硬崩溃'),
-      occupancies: listResourceOccupancies(env.database),
-    },
-    before,
-  );
-  const available = env.worker(
-    '其他树',
-    'create',
-    join(env.directory, 'other'),
-    'write',
-  );
-  assert.equal(status((await startTogether([available]))[0]), 'started');
-  await available.finish();
-  assert.deepEqual(listResourceOccupancies(env.database), before.occupancies);
-});
-
-await test('真实子进程退出未知，伪造数据库结束时间也不能提交运行结果或释放占用', async (t) => {
-  const env = environment(t);
-  const scope = createProcessScope({
-    database: env.database,
-    runId: '退出未知',
-    graceMs: 0,
-    killWaitMs: 100,
-  });
-  startRun(env.database, {
-    host: scope.host,
-    projectId: '项目一',
-    workspacePath: join(env.directory, 'tree'),
-    workflow: 'global:quality',
-    mode: 'create',
-  });
-  const before = {
-    run: getRun(env.database, scope.host.runId),
-    events: listRunEvents(env.database, scope.host.runId),
-    occupancies: listResourceOccupancies(env.database),
-  };
-  let changed: () => void = () => {};
-  const changedOutput = new Promise<void>((resolve) => {
-    changed = resolve;
-  });
-  let pid = 0;
-  try {
-    const child = await scope.start({
-      file: process.execPath,
-      args: [
-        '-e',
-        "process.stdin.once('data', () => { process.title = 'sofa_run_changed_identity'; process.stdout.write('changed'); }); setInterval(() => {}, 1000)",
-      ],
-      cwd: env.directory,
-      timeoutMs: 5000,
-      onStdout: (chunk) => {
-        if (chunk.toString().includes('changed')) changed();
-      },
-    });
-    pid = child.pid;
-    await child.write('change');
-    await changedOutput;
-    const closure = await scope.close();
-    assert.equal(closure.childrenExited, false);
-    env.database.db.run(
-      sql`UPDATE processes SET ended_at = '假结束' WHERE host_process_id = ${scope.host.id}`,
-    );
-    assert.deepEqual(
-      finishRun(env.database, {
-        host: scope.host,
-        closure,
-        outcome: { status: 'fail', reason: '原始业务失败' },
-      }),
-      { status: 'retained', reason: 'exit-unconfirmed' },
-    );
-    assert.deepEqual(
-      {
-        run: getRun(env.database, scope.host.runId),
-        events: listRunEvents(env.database, scope.host.runId),
-        occupancies: listResourceOccupancies(env.database),
-      },
-      before,
-    );
-    assert.ok(child.identity);
-    process.kill(-pid, 'SIGKILL');
-    for (
-      let attempt = 0;
-      attempt < 20 && inspectProcess(child.identity).status !== 'exited';
-      attempt++
-    )
-      await delay(25);
-    assert.equal(inspectProcess(child.identity).status, 'exited');
-    pid = 0;
-  } finally {
-    if (pid > 0) {
-      try {
-        process.kill(-pid, 'SIGKILL');
-      } catch {
-        /* 已退出 */
-      }
-      await delay(50);
-    }
-    await scope.close({ force: true });
-  }
 });

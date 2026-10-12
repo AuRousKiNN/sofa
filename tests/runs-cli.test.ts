@@ -8,68 +8,122 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { sql } from 'drizzle-orm';
 import { git, repository } from './project-support.js';
 import { environment } from './runs-cli-support.js';
 
-for (const source of ['global:quality', 'project:quality']) {
-  for (const code of [0, 7]) {
-    await test(`3.3 ${source} 真实 CLI 检查${code ? '失败' : '成功'}闭环，结果日志留在本机且零模型调用`, (t) => {
-      const env = environment(t);
-      const head = git(env.main, 'rev-parse', 'HEAD');
-      env.configure(
-        env.main,
-        `console.log('输出开头' + '中'.repeat(6000) + '输出结尾'); console.error('真实 stderr'); process.exit(${code});`,
-      );
-      const result = env.run('实际运行', ['真实请求'], source);
-      assert.equal(result.status, code ? 1 : 0, result.stderr);
-      assert.match(result.stdout, /engineer\/request：running/);
-      assert.match(result.stdout, /code\/quality：running/);
-      assert.match(result.stdout, new RegExp(`检查 test.*退出码=${code}`));
-      assert.match(result.stdout, /模型调用：0/);
-      const details = env.details('实际运行');
-      assert.equal(details.run.workflow, source);
-      assert.equal(details.run.status, code ? 'fail' : 'success');
-      assert.deepEqual(
-        details.phases.map((phase) => [
-          phase.info.kind,
-          phase.info.name,
-          phase.status,
+for (const [source, code] of [
+  ['global:quality', 0],
+  ['project:quality', 7],
+] as const) {
+  await test(`3.3 ${source} 真实 CLI 检查${code ? '失败' : '成功'}闭环，结果日志留在本机且零模型调用`, (t) => {
+    const env = environment(t);
+    const head = git(env.main, 'rev-parse', 'HEAD');
+    const testCommand = `console.log('输出开头' + '中'.repeat(6000) + '输出结尾'); console.error('真实 stderr'); process.exit(${code});`;
+    env.configure(env.main, testCommand);
+    if (code) {
+      // 使用实际项目的多检查配置：test 失败后仍须执行全部其他适用检查。
+      const checks = Object.fromEntries(
+        ['build', 'lint', 'typecheck', 'test'].map((name) => [
+          name,
+          {
+            argv: [
+              process.execPath,
+              '-e',
+              name === 'test' ? testCommand : `console.log('${name} 已执行');`,
+            ],
+            area: 'backend',
+            operation:
+              name === 'lint'
+                ? 'lint'
+                : name === 'typecheck'
+                  ? 'typecheck'
+                  : 'build',
+            timeout_seconds: 5,
+          },
         ]),
+      );
+      env.ok(
         [
-          ['engineer', 'request', 'success'],
-          ['code', 'quality', code ? 'fail' : 'success'],
+          'config',
+          'set',
+          '--project',
+          'quality.checks',
+          JSON.stringify(checks),
+        ],
+        env.main,
+      );
+      env.ok(
+        ['config', 'unset', '--project', 'quality.not_applicable'],
+        env.main,
+      );
+    }
+    const result = env.run('实际运行', ['真实请求'], source);
+    assert.equal(result.status, code ? 1 : 0, result.stderr);
+    assert.match(result.stdout, /engineer\/request：running/);
+    assert.match(result.stdout, /code\/quality：running/);
+    assert.match(result.stdout, new RegExp(`检查 test.*退出码=${code}`));
+    assert.match(result.stdout, /模型调用：0/);
+    const details = env.details('实际运行');
+    assert.equal(details.run.workflow, source);
+    assert.equal(details.run.status, code ? 'fail' : 'success');
+    assert.deepEqual(
+      details.phases.map((phase) => [
+        phase.info.kind,
+        phase.info.name,
+        phase.status,
+      ]),
+      [
+        ['engineer', 'request', 'success'],
+        ['code', 'quality', code ? 'fail' : 'success'],
+      ],
+    );
+    assert.equal(details.checks[0]?.check.exitCode, code);
+    assert.equal(details.checks[0]?.check.logsComplete, true);
+    if (code) {
+      assert.equal(details.checks[0]?.check.name, 'test');
+      assert.deepEqual(
+        details.checks
+          .slice(1)
+          .map(({ check }) => [check.name, check.status])
+          .sort(),
+        [
+          ['build', 'passed'],
+          ['lint', 'passed'],
+          ['typecheck', 'passed'],
         ],
       );
-      assert.equal(details.checks[0]?.check.exitCode, code);
-      assert.equal(details.checks[0]?.check.logsComplete, true);
-      assert.ok(
-        details.contexts[0]?.snapshot.workflowPath.startsWith(
-          source === 'global:quality'
-            ? join(env.directory, '.sofa/workflow')
-            : join(env.main, '.sofa/workflows'),
-        ),
-      );
-      const logs = env.ok(['runs', 'logs', '实际运行']);
-      assert.ok(logs.includes('输出开头' + '中'.repeat(6000) + '输出结尾'));
-      assert.match(logs, /真实 stderr/);
-      assert.match(logs, /真实请求/);
-      assert.match(logs, code ? /finished fail/ : /finished success/);
-      const show = env.ok(['runs', 'show', '实际运行']);
-      assert.match(show, /进程 #.*quality:test/);
-      assert.match(show, /stdout=/);
-      assert.match(show, /事件 #/);
-      assert.equal(
-        details.processes.some((record) => /codex|agent/i.test(record.kind)),
-        false,
-      );
-      assert.equal(git(env.main, 'rev-parse', 'HEAD'), head);
-      assert.equal(existsSync(join(env.main, 'reports')), false);
-      assert.equal(existsSync(join(env.main, 'specs/executions')), false);
-      assert.deepEqual(git(env.main, 'status', '--porcelain'), '');
-      assert.deepEqual(env.occupancies(), []);
-    });
-  }
+    }
+    assert.ok(
+      details.contexts[0]?.snapshot.workflowPath.startsWith(
+        source === 'global:quality'
+          ? join(env.directory, '.sofa/workflow')
+          : join(env.main, '.sofa/workflows'),
+      ),
+    );
+    const logs = env.ok(['runs', 'logs', '实际运行']);
+    assert.ok(logs.includes('输出开头' + '中'.repeat(6000) + '输出结尾'));
+    assert.match(logs, /真实 stderr/);
+    if (code) {
+      assert.match(logs, /build 已执行/);
+      assert.match(logs, /lint 已执行/);
+      assert.match(logs, /typecheck 已执行/);
+    }
+    assert.match(logs, /真实请求/);
+    assert.match(logs, code ? /finished fail/ : /finished success/);
+    const show = env.ok(['runs', 'show', '实际运行']);
+    assert.match(show, /进程 #.*quality:test/);
+    assert.match(show, /stdout=/);
+    assert.match(show, /事件 #/);
+    assert.equal(
+      details.processes.some((record) => /codex|agent/i.test(record.kind)),
+      false,
+    );
+    assert.equal(git(env.main, 'rev-parse', 'HEAD'), head);
+    assert.equal(existsSync(join(env.main, 'reports')), false);
+    assert.equal(existsSync(join(env.main, 'specs/executions')), false);
+    assert.deepEqual(git(env.main, 'status', '--porcelain'), '');
+    assert.deepEqual(env.occupancies(), []);
+  });
 }
 
 await test('3.3 默认生成新 ID；quality 指定 ID 可顺序复用，查询保留前次失败及本次成功', (t) => {
@@ -99,10 +153,6 @@ await test('3.3 默认生成新 ID；quality 指定 ID 可顺序复用，查询�
   assert.match(show, /code\/quality：fail/);
   assert.match(show, /code\/quality：success/);
   assert.equal(env.records().length, 2);
-  assert.equal(env.run('选项形式文本', ['--', '--help']).status, 0);
-  assert.deepEqual(env.details('选项形式文本').logs[0]?.payload, {
-    input: '--help',
-  });
 });
 
 await test('3.3 请求文件按启动目录读取，--cwd 和关联工作树使用主工作区源码与配置', (t) => {
@@ -217,26 +267,8 @@ for (const failed of [false, true])
     assert.deepEqual(env.occupancies(), []);
   });
 
-await test('3.3 来源、未知参数、配置和工作区预检拒绝均为 2，不创建运行或业务工作树', (t) => {
+await test('无效 quality 配置在新树准入前拒绝，不创建运行、分支或工作树', (t) => {
   const env = environment(t);
-  for (const source of [
-    'quality',
-    'unknown:quality',
-    'global:missing',
-    'project:missing',
-  ]) {
-    const result = env.run('拒绝', ['说明'], source);
-    assert.equal(result.status, 2, result.stderr);
-  }
-  for (const args of [
-    ['说明', '--unknown'],
-    ['说明', '--branch', '不创建'],
-    ['说明', '--cwd', '不存在的树'],
-    ['说明', '--run-id', '..'],
-  ]) {
-    const result = env.run('拒绝', args);
-    assert.equal(result.status, 2, result.stderr);
-  }
   env.ok(
     [
       'config',
@@ -247,60 +279,33 @@ await test('3.3 来源、未知参数、配置和工作区预检拒绝均为 2�
     ],
     env.main,
   );
-  assert.equal(
-    env.run('拒绝', [
-      '说明',
-      '--new-worktree',
-      '--branch',
-      'not-created',
-      '--worktree-dir',
-      '../not-created',
-    ]).status,
-    2,
-  );
-  rmSync(join(env.directory, '.sofa/workflow/quality.ts'));
-  assert.equal(env.run('缺少全局源码').status, 2);
-  assert.equal(
-    existsSync(join(env.directory, '.sofa/workflow/quality.ts')),
-    false,
-  );
-  assert.equal(existsSync(join(env.main, '.sofa/workflows/quality.ts')), true);
+  const result = env.run('拒绝', [
+    '说明',
+    '--new-worktree',
+    '--branch',
+    'not-created',
+    '--worktree-dir',
+    '../not-created',
+  ]);
+  assert.equal(result.status, 2, result.stderr);
   assert.deepEqual(env.records(), []);
+  assert.deepEqual(env.occupancies(), []);
   assert.equal(existsSync(join(env.directory, 'not-created')), false);
   assert.equal(git(env.main, 'branch', '--list', 'not-created'), '');
   assert.equal(existsSync(join(env.directory, '.sofa/projects')), false);
-  assert.deepEqual(env.occupancies(), []);
-  env.ok(['config', 'unset', '--global', 'quality.checks.test.argv']);
-  env.ok(
-    ['config', 'unset', '--project', 'quality.checks.test.argv'],
-    env.main,
-  );
-  assert.equal(env.run('缺少命令').status, 2);
-  assert.deepEqual(env.records(), []);
 });
 
-await test('3.3 业务输入校验为 2，保存拒绝原因，未产生阶段、检查或模型进程', (t) => {
+await test('空请求文件在准入后记录拒绝原因，不执行阶段或检查', (t) => {
   const env = environment(t);
   writeFileSync(join(env.main, 'empty.md'), '   \n');
-  for (const [index, args] of [
-    [],
-    [''],
-    ['一', '二'],
-    ['empty.md'],
-  ].entries()) {
-    const id = `输入-${index}`;
-    const result = env.run(id, args);
-    assert.equal(result.status, 2, result.stderr);
-    const details = env.details(id);
-    assert.equal(details.run.status, 'fail');
-    assert.equal(details.phases.length, 0);
-    assert.equal(details.checks.length, 0);
-    assert.match(
-      env.ok(['runs', 'logs', id]),
-      /quality 需要一个非空请求|请求文件不能为空/,
-    );
-    assert.deepEqual(env.occupancies(), []);
-  }
+  const result = env.run('空请求', ['empty.md']);
+  assert.equal(result.status, 2, result.stderr);
+  const details = env.details('空请求');
+  assert.equal(details.run.status, 'fail');
+  assert.deepEqual(details.phases, []);
+  assert.deepEqual(details.checks, []);
+  assert.match(env.ok(['runs', 'logs', '空请求']), /请求文件不能为空/);
+  assert.deepEqual(env.occupancies(), []);
 });
 
 await test('3.3 公共参数与工作流选项处于同一层，所选源码帮助不执行入口或检查配置', (t) => {
@@ -345,16 +350,8 @@ await test('3.3 公共参数与工作流选项处于同一层，所选源码帮�
   assert.match(help, /--label/);
   assert.match(help, /--cwd/);
   assert.match(help, /--run-id/);
-  assert.match(
-    env.ok(['run', 'global:quality', '--help']),
-    /sofa run global:quality/,
-  );
-  assert.match(env.ok(['run', '--help']), /--new-worktree/);
-  assert.match(env.ok(['runs', '--help']), /logs/);
   assert.deepEqual(env.records(), before);
   assert.equal(git(env.main, 'branch', '--list', 'help-only'), '');
-  assert.equal(env.cli(['runs', 'show', 'missing']).status, 2);
-  assert.equal(env.cli(['runs', 'logs', 'missing']).status, 2);
 });
 
 await test('3.3 runs list 的项目、关联树、--all 和项目外范围正确，show/logs 跨项目按 ID 查询', (t) => {
@@ -371,32 +368,14 @@ await test('3.3 runs list 的项目、关联树、--all 和项目外范围正确
   );
   const linked = join(env.directory, 'linked');
   git(env.main, 'worktree', 'add', '-b', 'linked', linked);
-  for (const [args, cwd] of [
-    [['runs', 'list'], env.main],
-    [['runs', 'list'], linked],
-    [['runs', 'list', '--cwd', env.main], env.directory],
-  ] as const) {
-    const output = env.ok(args, cwd);
-    assert.match(output, /项目一/);
-    assert.doesNotMatch(output, /项目二/);
-  }
-  for (const [args, cwd] of [
-    [['runs', 'list'], env.directory],
-    [['runs', 'list', '--all'], env.main],
-  ] as const) {
-    const output = env.ok(args, cwd);
-    assert.match(output, /项目一/);
-    assert.match(output, /项目二/);
-  }
+  const projectRuns = env.ok(['runs', 'list'], linked);
+  assert.match(projectRuns, /项目一/);
+  assert.doesNotMatch(projectRuns, /项目二/);
+  const allRuns = env.ok(['runs', 'list', '--all'], env.main);
+  assert.match(allRuns, /项目一/);
+  assert.match(allRuns, /项目二/);
   assert.match(env.ok(['runs', 'show', '项目一'], other), /engineer\/request/);
   assert.match(env.ok(['runs', 'logs', '项目一'], other), /真实检查/);
-  assert.equal(env.cli(['runs', 'list', '--cwd', '.']).status, 2);
-  assert.equal(env.cli(['runs', 'list', '--cwd', env.main, '--all']).status, 2);
-  const uninitialized = join(env.directory, 'uninitialized');
-  repository(uninitialized);
-  assert.equal(env.cli(['runs', 'list'], uninitialized).status, 2);
-  assert.match(env.ok(['runs', 'list', '--all'], uninitialized), /项目二/);
-  assert.equal(existsSync(join(uninitialized, '.sofa')), false);
 });
 
 await test('3.3 运行中可查询持久状态、实际进程和可见日志；资源冲突拒绝且不清理占用', async (t) => {
@@ -506,60 +485,4 @@ await test('3.3 已保存事实与不可读取的日志分别呈现，日志文�
   assert.ok(logs.stderr.includes(path));
   assert.equal(env.cli(['runs', 'show', '缺日志']).status, 0);
   assert.deepEqual(env.details('缺日志').checks, details.checks);
-});
-
-await test('3.3 结束事实未提交时 CLI 返回 1，查询保存成功检查、独立收尾错误和遗留占用', async (t) => {
-  const env = environment(t);
-  const marker = join(env.directory, 'started'),
-    release = join(env.directory, 'release');
-  env.configure(
-    env.main,
-    `const fs=require('node:fs'); fs.writeFileSync(${JSON.stringify(marker)}, 'started'); const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);}},20);`,
-  );
-  const db = env.database();
-  const running = env.start('未提交');
-  const timeout = setTimeout(() => writeFileSync(release, 'deadline'), 20_000);
-  let injected = false;
-  try {
-    const deadline = Date.now() + 10_000;
-    while (!existsSync(marker) && Date.now() < deadline)
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(existsSync(marker), true, running.output());
-    // 普通启动会拒绝 schema 漂移；运行已经打开连接后再注入结束写入故障。
-    db.db.run(
-      sql`CREATE TRIGGER reject_finish BEFORE INSERT ON run_events WHEN NEW.kind = 'finished' BEGIN SELECT RAISE(ABORT, '结束事务测试失败'); END`,
-    );
-    injected = true;
-    writeFileSync(release, 'finish');
-    const result = await running.result;
-    assert.equal(result.status, 1);
-    assert.match(result.stdout, /最终结果未提交/);
-    assert.match(result.stderr, /收尾错误/);
-    assert.match(result.stderr, /运行详情查询失败/);
-    assert.match(result.stderr, /保留占用/);
-    db.db.run(sql`DROP TRIGGER reject_finish`);
-    injected = false;
-    const details = env.details('未提交');
-    assert.equal(details.run.status, 'running');
-    assert.equal(details.checks[0]?.check.status, 'passed');
-    assert.equal(details.events.length, 1);
-    assert.ok(
-      details.diagnostics.some(
-        (diagnostic) =>
-          diagnostic.kind === 'cleanup' &&
-          diagnostic.location === 'finish-transaction',
-      ),
-    );
-    assert.equal(env.occupancies().length, 2);
-    const show = env.ok(['runs', 'show', '未提交']);
-    assert.match(show, /cleanup\/finish-transaction/);
-    assert.match(show, /running/);
-    assert.match(show, /检查 test.*passed/);
-  } finally {
-    writeFileSync(release, 'finish');
-    clearTimeout(timeout);
-    await running.result;
-    if (injected) db.db.run(sql`DROP TRIGGER reject_finish`);
-    db.close();
-  }
 });

@@ -1,0 +1,4 @@
+interface:
+  display_name: "测试价值准则"
+  short_description: "通用测试质量参考：有意义的行为、独立预期、可信证据与合理维护成本"
+  default_prompt: "使用 $test-value-maintainer 判断这些测试保护了哪些值得关心的行为，以及它们是否提供独立、可信且值得维护的回归证据。"

@@ -6,6 +6,7 @@ import {
   readdirSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -38,28 +39,8 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
   for (const required of [
     'package.json',
     'dist/main.js',
-    'dist/bootstrap.js',
-    'dist/modules/configuration/index.js',
-    'dist/modules/configuration/index.d.ts',
     'dist/index.js',
     'dist/index.d.ts',
-    'dist/workflow-contract.d.ts',
-    'dist/modules/cli/index.js',
-    'dist/modules/storage/index.js',
-    'dist/modules/storage/database.js',
-    'dist/modules/processes/index.js',
-    'dist/modules/processes/index.d.ts',
-    'dist/modules/coordination/index.js',
-    'dist/modules/coordination/index.d.ts',
-    'dist/modules/runs/index.js',
-    'dist/modules/runs/index.d.ts',
-    'dist/modules/projects/index.js',
-    'dist/modules/projects/index.d.ts',
-    'dist/modules/workspaces/index.js',
-    'dist/modules/workspaces/index.d.ts',
-    'dist/modules/workflows/index.js',
-    'dist/modules/workflows/index.d.ts',
-    'dist/modules/runs/environment.js',
   ])
     assert.ok(paths.includes(required), `缺少发布文件：${required}`);
   for (const path of paths) {
@@ -134,6 +115,34 @@ await test('实际主包 tarball 包含构建入口与类型，排除独立工�
     join(directory, 'package/node_modules'),
     'dir',
   );
+  assert.match(
+    successfulNode(
+      [join(directory, 'package/dist/main.js'), '--help'],
+      directory,
+    ),
+    /Usage: sofa/,
+  );
+  // 编译解包后的公开类型入口，验证声明依赖完整，不枚举内部声明文件。
+  const consumerPath = join(directory, 'consumer.mts');
+  writeFileSync(consumerPath, "export type * from './package/dist/index.js';");
+  successfulNode(
+    [
+      join(repositoryPath, 'node_modules/typescript/bin/tsc'),
+      '--noEmit',
+      '--strict',
+      '--target',
+      'ES2024',
+      '--module',
+      'NodeNext',
+      '--types',
+      'node',
+      '--typeRoots',
+      join(repositoryPath, 'node_modules/@types'),
+      consumerPath,
+    ],
+    directory,
+  );
+  // 以下内部 Module Interface 仅作为打包集成测试接缝，不属于 package exports。
   const configurationUrl = pathToFileURL(
     join(directory, 'package/dist/modules/configuration/index.js'),
   ).href;

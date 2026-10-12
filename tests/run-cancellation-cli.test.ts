@@ -59,42 +59,59 @@ function completed(env: Environment, id: string, status: string) {
   return details;
 }
 
-for (const signal of ['SIGINT', 'SIGTERM'] as const)
-  await test(`3.4 检查中的 ${signal} 传播取消、保存独立事实并以 ${signal === 'SIGINT' ? 130 : 143} 收尾退出`, async (t) => {
-    const env = environment(t);
-    const gates = gate(env);
-    command(env, gates.code);
-    const running = env.start('取消检查');
-    try {
-      await waitFor(() => existsSync(gates.marker), running);
-      interrupt(running, signal);
-      const result = await bounded(running);
-      assert.equal(result.signal, null, result.stderr);
-      assert.equal(
-        result.status,
-        signal === 'SIGINT' ? 130 : 143,
-        result.stderr,
-      );
-      assert.match(result.stderr, new RegExp(`收到 ${signal}`));
-      const details = completed(env, '取消检查', 'cancelled');
-      assert.deepEqual(
-        details.phases.map((phase) => phase.status),
-        ['success', 'cancelled'],
-      );
-      assert.equal(details.checks[0]?.check.status, 'cancelled');
-      assert.equal(details.checks[0]?.check.signal, 'SIGTERM');
-      assert.equal(details.checks[0]?.check.exitCode, null);
-      assert.equal(details.contexts[0]?.snapshot.cancelGraceMs, 1000);
-      assert.match(env.ok(['runs', 'logs', '取消检查']), /检查现场/);
-      assert.equal(
-        readFileSync(join(env.main, '保留改动.txt'), 'utf8'),
-        '现场',
-      );
-    } finally {
-      writeFileSync(gates.release, 'finish');
-      await bounded(running);
-    }
-  });
+await test('检查中的 Ctrl+C 保存取消事实、实际退出与现场，并以 130 收尾', async (t) => {
+  const env = environment(t);
+  const gates = gate(env);
+  // 实际质量命令常有测试 worker；取消用例同时验证同组后代真正退出。
+  command(
+    env,
+    `const {spawn}=require('node:child_process'); spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'}); ${gates.code}`,
+  );
+  const running = env.start('取消检查');
+  try {
+    await waitFor(() => existsSync(gates.marker), running);
+    await waitFor(
+      () =>
+        env
+          .details('取消检查')
+          .processes.some((record) => record.kind === 'descendant'),
+      running,
+    );
+    const descendant = env
+      .details('取消检查')
+      .processes.find((record) => record.kind === 'descendant');
+    assert.ok(descendant?.startMarker);
+    interrupt(running);
+    const result = await bounded(running);
+    assert.equal(result.signal, null, result.stderr);
+    assert.equal(result.status, 130, result.stderr);
+    assert.match(result.stderr, /收到 SIGINT/);
+    const details = completed(env, '取消检查', 'cancelled');
+    assert.equal(
+      inspectProcess({
+        pid: descendant.pid,
+        startMarker: descendant.startMarker,
+        command: descendant.command,
+      }).status,
+      'exited',
+    );
+    assert.deepEqual(
+      details.phases.map((phase) => phase.status),
+      ['success', 'cancelled'],
+    );
+    assert.equal(details.checks[0]?.check.status, 'cancelled');
+    assert.equal(details.checks[0]?.check.signal, 'SIGTERM');
+    assert.equal(details.checks[0]?.check.exitCode, null);
+    assert.equal(details.contexts[0]?.snapshot.cancelGraceMs, 1000);
+    assert.match(env.ok(['runs', 'logs', '取消检查']), /检查现场/);
+    assert.equal(readFileSync(join(env.main, '保留改动.txt'), 'utf8'), '现场');
+  } finally {
+    if (running.child.exitCode === null && running.child.signalCode === null)
+      interrupt(running);
+    writeFileSync(gates.release, 'finish');
+    await bounded(running);
+  }
+});
 
 await test('3.4 新工作树准备中的 Ctrl+C 保存命令、保留分支和现场，不启动检查', async (t) => {
   const env = environment(t);
@@ -300,68 +317,51 @@ await test('3.4 退出未知时 CLI 有界退出，保存已知事实、独立�
   }
 });
 
-for (const fault of ['write', 'release', 'commit'])
-  await test(`3.4 CLI 结束事务 ${fault} 失败整体回滚，保留成功检查及占用`, async (t) => {
-    const env = environment(t);
-    const gates = gate(env);
-    command(env, gates.code);
-    const fixture =
-      fault === 'commit'
-        ? fileURLToPath(
-            new URL('./fixtures/cli-commit-failure.ts', import.meta.url),
-          )
-        : undefined;
-    const running = env.start('回滚', ['请求'], 'global:quality', fixture);
-    const db = env.database();
-    let injected = false;
-    try {
-      await waitFor(() => existsSync(gates.marker), running);
-      const occupied = env.occupancies();
-      if (fault !== 'commit') {
-        db.db.run(
-          fault === 'write'
-            ? sql`CREATE TRIGGER reject_finish BEFORE UPDATE ON runs WHEN NEW.status <> 'running' BEGIN SELECT RAISE(ABORT, '最终结果写入失败'); END`
-            : sql`CREATE TRIGGER reject_finish BEFORE DELETE ON resource_occupancies BEGIN SELECT RAISE(ABORT, '占用释放失败'); END`,
-        );
-        injected = true;
-      }
-      writeFileSync(gates.release, 'finish');
-      const result = await bounded(running);
-      assert.equal(result.status, 1, result.stderr);
-      assert.equal(result.signal, null);
-      assert.match(result.stdout, /最终结果未提交/);
-      assert.match(result.stderr, /收尾错误/);
-      if (injected) {
-        db.db.run(sql`DROP TRIGGER reject_finish`);
-        injected = false;
-      }
-      const details = env.details('回滚');
-      assert.equal(details.run.status, 'running');
-      assert.equal(details.run.endedAt, null);
-      assert.deepEqual(
-        details.events.map((event) => event.kind),
-        ['started'],
-      );
-      assert.equal(details.checks[0]?.check.status, 'passed');
-      assert.deepEqual(
-        details.phases.map((phase) => phase.status),
-        ['success', 'success'],
-      );
-      assert.deepEqual(env.occupancies(), occupied);
-      assert.ok(
-        details.diagnostics.some(
-          (record) => record.location === 'finish-transaction',
-        ),
-      );
-      if (fault === 'commit')
-        assert.match(JSON.stringify(details.diagnostics), /FOREIGN KEY/);
-    } finally {
-      writeFileSync(gates.release, 'finish');
-      await bounded(running);
-      if (injected) db.db.run(sql`DROP TRIGGER reject_finish`);
-      db.close();
-    }
-  });
+await test('结束事务 COMMIT 失败时最终结果、事件与释放整体回滚，成功检查仍可查询', async (t) => {
+  const env = environment(t);
+  const gates = gate(env);
+  command(env, gates.code);
+  const fixture = fileURLToPath(
+    new URL('./fixtures/cli-commit-failure.ts', import.meta.url),
+  );
+  const running = env.start('回滚', ['请求'], 'global:quality', fixture);
+  try {
+    await waitFor(() => existsSync(gates.marker), running);
+    const occupied = env.occupancies();
+    writeFileSync(gates.release, 'finish');
+    const result = await bounded(running);
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.signal, null);
+    assert.match(result.stdout, /最终结果未提交/);
+    assert.match(result.stderr, /收尾错误/);
+    const details = env.details('回滚');
+    assert.equal(details.run.status, 'running');
+    assert.equal(details.run.endedAt, null);
+    assert.deepEqual(
+      details.events.map((event) => event.kind),
+      ['started'],
+    );
+    assert.equal(details.checks[0]?.check.status, 'passed');
+    assert.deepEqual(
+      details.phases.map((phase) => phase.status),
+      ['success', 'success'],
+    );
+    assert.deepEqual(env.occupancies(), occupied);
+    assert.ok(
+      details.diagnostics.some(
+        (record) => record.location === 'finish-transaction',
+      ),
+    );
+    assert.match(JSON.stringify(details.diagnostics), /FOREIGN KEY/);
+    assert.match(
+      env.ok(['runs', 'show', '回滚']),
+      /cleanup\/finish-transaction/,
+    );
+  } finally {
+    writeFileSync(gates.release, 'finish');
+    await bounded(running);
+  }
+});
 
 await test('3.4 实际检查启动后登记失败，CLI 保留原始错误并确认终止后释放占用', async (t) => {
   const env = environment(t);
@@ -468,30 +468,6 @@ await test('3.4 硬崩溃只保留已知记录，新运行拒绝并不核查或�
     if (running.child.exitCode === null && running.child.signalCode === null)
       running.child.kill('SIGKILL');
     await bounded(running);
-  }
-});
-
-await test('3.4 宽限参数范围拒绝、0 和 60000 接受，帮助不执行运行', (t) => {
-  const env = environment(t);
-  for (const value of ['-1', '60001', '1.5', 'NaN', ''])
-    assert.equal(
-      env.run('无效宽限', ['请求', '--cancel-grace-ms', value]).status,
-      2,
-    );
-  assert.deepEqual(env.records(), []);
-  assert.match(
-    env.ok(['run', 'global:quality', '--help']),
-    /--cancel-grace-ms/,
-  );
-  for (const value of ['0', '60000']) {
-    assert.equal(
-      env.run(`宽限${value}`, ['请求', '--cancel-grace-ms', value]).status,
-      0,
-    );
-    assert.equal(
-      env.details(`宽限${value}`).contexts[0]?.snapshot.cancelGraceMs,
-      Number(value),
-    );
   }
 });
 

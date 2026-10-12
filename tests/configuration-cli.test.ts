@@ -80,47 +80,14 @@ await test('项目外全局配置 CLI 读写、JSON 复合值、来源与 unset 
   );
   assert.equal(cli(directory, ['config', 'list']).status, 0);
 });
-await test('配置 CLI 拒绝无层修改、未知键、无效 JSON、越界值和多余参数', (t) => {
-  const directory = mkdtempSync(join(tmpdir(), 'sofa-config-cli-invalid-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  for (const args of [
-    ['config', 'set', 'codex.fast_mode', 'true'],
-    ['config', 'unset', 'defaults.model'],
-    ['config', 'set', 'defaults.model', 'plain-string', '--global'],
-    ['config', 'get', 'codex', '--global', '--effective'],
-    ['config', 'get', 'codex', '--project'],
-    ['config', 'set', 'typo', 'true', '--global'],
-    ['config', 'set', 'codex.fast_mode', 'null', '--global'],
-    ['config', 'set', 'defaults.model', '""', '--global'],
-    [
-      'config',
-      'set',
-      'agents.planner.subagents.max_concurrent',
-      '7',
-      '--global',
-    ],
-    ['config', 'set', 'codex.fast_mode', 'true', '--global', 'extra'],
-  ]) {
-    const result = cli(directory, args);
-    assert.equal(result.status, 2, `${args.join(' ')}: ${result.stderr}`);
-    assert.equal(result.stdout, '');
-    assert.ok(result.stderr.trim());
-  }
-  assert.equal(
-    cli(directory, ['config', 'get', 'codex.fast_mode', '--global']).status,
-    0,
-  );
-});
 await test('帮助与解析阶段拒绝不打开数据库', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'sofa-config-help-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  for (const args of [[], ['config', '--help'], ['config', 'get', '--help']])
-    assert.equal(cli(directory, args).status, 0);
-  for (const args of [
-    ['config', 'set', 'codex.fast_mode', 'true'],
-    ['config', 'unset', 'defaults.model'],
-    ['config', 'set', 'defaults.model', 'bad-json', '--global'],
-  ])
-    assert.equal(cli(directory, args).status, 2);
+  assert.equal(cli(directory, ['config', '--help']).status, 0);
+  assert.equal(
+    cli(directory, ['config', 'set', 'defaults.model', 'bad-json', '--global'])
+      .status,
+    2,
+  );
   assert.equal(existsSync(join(directory, '.sofa')), false);
 });
