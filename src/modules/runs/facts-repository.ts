@@ -43,7 +43,24 @@ function savedContext(json: string): RunSavedContext {
       row.cancelGraceMs > 60_000)
   )
     throw new TypeError('已保存取消宽限损坏');
+  let recovery: RunSavedContext['recovery'];
+  if (row.recovery !== undefined) {
+    const saved = object(row.recovery);
+    if (saved.mode !== 'resume' && saved.mode !== 'retry')
+      throw new TypeError('已保存恢复模式损坏');
+    recovery = {
+      sourceRunId: string(saved.sourceRunId),
+      mode: saved.mode,
+      ...(saved.sourceError === undefined
+        ? {}
+        : {
+            sourceError:
+              saved.sourceError === null ? null : string(saved.sourceError),
+          }),
+    };
+  }
   return Object.freeze({
+    ...(recovery ? { recovery } : {}),
     ...(typeof row.cancelGraceMs === 'number'
       ? { cancelGraceMs: row.cancelGraceMs }
       : {}),

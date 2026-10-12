@@ -305,11 +305,23 @@ export async function syncPublication(
         finishState: 'projected',
       }),
     );
+    if (
+      saved.accepted &&
+      (await read(
+        context.workspacePath,
+        join(context.workspacePath, data.context.documentPath),
+      )) !== data.reportText
+    )
+      throw new Error('正式报告与已验证内容不一致，不能提交结束同步');
     const sha = saved.accepted
       ? await workspaces.commit(
           context.workspacePath,
           '同步规格验收事实与索引',
-          [`specs/${data.specKey}/README.md`, 'specs/README.md'],
+          [
+            data.context.documentPath,
+            `specs/${data.specKey}/README.md`,
+            'specs/README.md',
+          ],
           { signal: context.signal },
         )
       : null;

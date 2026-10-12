@@ -28,3 +28,5 @@ export {
   syncPublication,
   rebuildDeliveryIndex,
 } from './publication.js';
+
+export { prepareDeliveryRecovery } from './recovery.js';

@@ -1,5 +1,7 @@
 export type {
   DeliveryWorkflow,
+  DeliveryRecovery,
+  DeliveryRestoration,
   DeliveryCheckpoint,
   DeliveryBuildOutput,
   DeliveryReviewOutput,

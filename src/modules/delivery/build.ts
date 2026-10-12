@@ -10,6 +10,7 @@ import type {
   AgentRole,
   DeliveryDocumentContext,
   DeliveryWorkflow,
+  DeliveryRecovery,
   QualityCheckResult,
   WorkflowConfiguration,
 } from '../../workflow-contract.js';
@@ -21,6 +22,10 @@ import type { StorageExecutor } from '../storage/index.js';
 import type { PlanningContext } from './types.js';
 import { read, revision, publicationError } from './artifacts.js';
 import { buildRepository } from './build-repository.js';
+import type {
+  DeliveryCheckpointRecord,
+  DeliveryPublication,
+} from './build-repository.js';
 import {
   checkpoint,
   buildOutput,
@@ -41,11 +46,27 @@ interface BuildContext extends PlanningContext {
   readonly dataPath: string;
   readonly configuration: WorkflowConfiguration;
   readonly workspaces: Workspaces;
+  readonly recovery?: DeliveryRecovery;
+  readonly recoverySource?: DeliveryCheckpointRecord;
+  readonly recoveryLog?: (message: string) => void;
 }
 export function createBuildDelivery(context: BuildContext) {
   const database = context.database;
   let active = false;
   let capturing = 0;
+  let restoreApproval = false;
+  let retainedPublication: DeliveryPublication | undefined;
+  const history = [
+    ...(context.recoverySource?.facts.recovery?.history ?? []),
+    ...(context.recovery ? [context.recovery.sourceRunId] : []),
+  ];
+  const evidenceRoot = (path: string) => {
+    for (const id of [context.runId, ...history]) {
+      const root = join(dirname(context.dataPath), encodeURIComponent(id));
+      if (path.startsWith(root + '/')) return root;
+    }
+    return context.workspacePath;
+  };
   const repo = () => buildRepository(database.db);
   const availableChecks = () =>
     Object.keys(context.configuration.quality.checks).filter(
@@ -73,6 +94,28 @@ export function createBuildDelivery(context: BuildContext) {
     revision(definition);
     return definition;
   }
+  function verifyCall(
+    role: AgentRole,
+    output: unknown,
+    id: number,
+  ): AgentCallRecord {
+    const record = getAgentCall(database, id);
+    if (
+      !record ||
+      record.role !== role ||
+      record.status !== 'success' ||
+      !record.evidenceComplete ||
+      record.workspacePath !== context.workspacePath ||
+      record.projectId !== context.projectId ||
+      ![context.runId, ...history].includes(record.runId) ||
+      !record.directory.startsWith(
+        join(dirname(context.dataPath), encodeURIComponent(record.runId)) + '/',
+      ) ||
+      !isDeepStrictEqual(record.output, output)
+    )
+      throw new Error(`交付需要真实、完整且匹配的 ${role} 调用`);
+    return record;
+  }
   function call(role: AgentRole, output: unknown): AgentCallRecord {
     const record = listAgentCalls(database, context.runId)
       .filter(
@@ -81,24 +124,50 @@ export function createBuildDelivery(context: BuildContext) {
       )
       .at(-1);
     if (
-      !record ||
-      record.status !== 'success' ||
-      !record.evidenceComplete ||
-      record.workspacePath !== context.workspacePath ||
-      record.projectId !== context.projectId ||
-      !isDeepStrictEqual(record.output, output)
+      record?.status === 'success' &&
+      isDeepStrictEqual(record.output, output)
     )
-      throw new Error(`交付需要本次真实、完整且匹配的 ${role} 调用`);
-    return record;
+      return verifyCall(role, output, record.id);
+    const state = saved();
+    const retained =
+      role === 'builder'
+        ? { id: state.facts.buildCallId, output: state.checkpoint.build }
+        : role === 'reviewer'
+          ? {
+              id: state.facts.reviewCallId,
+              output: state.checkpoint.previousReview,
+            }
+          : null;
+    if (retained?.id != null && isDeepStrictEqual(retained.output, output))
+      return verifyCall(role, output, retained.id);
+    throw new Error(`交付需要本次真实、完整且匹配的 ${role} 调用`);
   }
-  async function checkEvidence(input: QualityCheckResult, buildId: number) {
-    const record = listCheckRecords(
+  function savedReceipt() {
+    const id = saved().facts.reviewCallId;
+    return id === null ? undefined : repo().reviewForCall(id);
+  }
+  async function checkEvidence(
+    input: QualityCheckResult,
+    buildId: number,
+    retainedId?: number,
+  ) {
+    const fresh = listCheckRecords(
       database,
       context.runId,
       context.hostProcessId,
     )
       .filter((item) => item.name === input.name)
       .at(-1);
+    let record =
+      retainedId === undefined ? fresh : getCheckRecord(database, retainedId);
+    if (retainedId === undefined && !record && active) {
+      const state = saved();
+      const index = state.checkpoint.checks.findIndex((check) =>
+        isDeepStrictEqual(check, input),
+      );
+      const id = state.facts.checkIds[index];
+      if (id !== undefined) record = getCheckRecord(database, id);
+    }
     const build = getAgentCall(database, buildId);
     if (
       !record ||
@@ -106,7 +175,8 @@ export function createBuildDelivery(context: BuildContext) {
       record.startedAt < build.endedAt ||
       !record.logsComplete ||
       record.endedAt === null ||
-      record.status === 'evidence-failed'
+      record.status === 'evidence-failed' ||
+      ![context.runId, ...history].includes(record.runId)
     )
       throw new Error('检查不属于当前实施后的完整事实');
     const result = checkResult({
@@ -127,24 +197,26 @@ export function createBuildDelivery(context: BuildContext) {
     });
     if (
       !isDeepStrictEqual(result, input) ||
-      !isDeepStrictEqual(
-        record.argv,
-        context.configuration.quality.checks[input.name]?.argv,
-      ) ||
+      (record.runId === context.runId &&
+        !isDeepStrictEqual(
+          record.argv,
+          context.configuration.quality.checks[input.name]?.argv,
+        )) ||
       record.cwd !== context.workspacePath ||
       (record.error === null) !== (input.error === null)
     )
       throw new Error('检查业务结果、命令或执行工作树与真实事实不一致');
     if (
-      (await read(context.dataPath, record.stdoutPath)) === null ||
-      (await read(context.dataPath, record.stderrPath)) === null
+      (await read(evidenceRoot(record.stdoutPath), record.stdoutPath)) ===
+        null ||
+      (await read(evidenceRoot(record.stderrPath), record.stderrPath)) === null
     )
       throw new Error('检查实际日志缺失，不能作为交付依据');
     return record.id;
   }
   async function artifacts(
     output: AgentOutput,
-    callContext: AgentCallContext,
+    callContext: Pick<AgentCallContext, 'reportDirectory'>,
     role: AgentRole,
   ) {
     const expected = join(callContext.reportDirectory, role + '.md');
@@ -156,9 +228,7 @@ export function createBuildDelivery(context: BuildContext) {
       throw new Error('角色必须声明本次实际报告');
     for (const item of output.artifacts) {
       const path = resolve(context.workspacePath, item.path);
-      const root = path.startsWith(context.dataPath + '/')
-        ? context.dataPath
-        : context.workspacePath;
+      const root = evidenceRoot(path);
       if (!(await read(root, path))?.trim())
         throw new Error(`角色工件不存在或为空：${path}`);
     }
@@ -166,6 +236,8 @@ export function createBuildDelivery(context: BuildContext) {
   const workflow: DeliveryWorkflow = {
     async start(path, prompt = '交付绑定规格并完成全部验收义务') {
       context.signal.throwIfAborted();
+      if (context.recovery)
+        throw new Error('恢复运行必须使用 restore，不能重新绑定目标');
       const key = /^specs\/([A-Za-z0-9][A-Za-z0-9._-]*)\/spec\.md$/.exec(
         path,
       )?.[1];
@@ -227,6 +299,244 @@ export function createBuildDelivery(context: BuildContext) {
       active = true;
       return initial;
     },
+    async restore(instructions) {
+      context.signal.throwIfAborted();
+      const source = context.recoverySource,
+        recovery = context.recovery;
+      if (
+        !source ||
+        !recovery ||
+        active ||
+        repo().checkpoint(context.runId) ||
+        source.runId !== recovery.sourceRunId ||
+        source.runId === context.runId ||
+        source.status !== 'stopped' ||
+        source.projectId !== context.projectId ||
+        source.workspacePath !== context.workspacePath ||
+        history.includes(context.runId)
+      )
+        throw new Error('restore 要求宿主绑定的 stopped 来源、原树和新运行');
+      const old = source.checkpoint;
+      const definition = await read(
+        context.workspacePath,
+        join(context.workspacePath, old.specPath),
+      );
+      if (!definition?.trim()) throw new Error('恢复目标规格不存在或为空');
+      revision(definition);
+      for (const [role, output, id] of [
+        ['builder', old.build, source.facts.buildCallId],
+        ['reviewer', old.previousReview, source.facts.reviewCallId],
+      ] as const) {
+        if (output && id !== null) {
+          const record = verifyCall(role, output, id);
+          await artifacts(
+            output,
+            { reportDirectory: join(record.directory, 'reports') },
+            role,
+          );
+        }
+      }
+      const restart = recovery.mode === 'retry' || instructions !== undefined;
+      if (instructions !== undefined && !instructions.trim())
+        throw new Error('恢复附加指令不能为空');
+      const requiredChecks = [
+        ...new Set([...old.requiredChecks, ...availableChecks()]),
+      ].sort();
+      const checks: QualityCheckResult[] = [],
+        ids: number[] = [];
+      if (!restart && old.build && source.facts.buildCallId !== null) {
+        for (const [index, check] of old.checks.entries()) {
+          if (
+            !check.passed ||
+            check.status !== 'passed' ||
+            !availableChecks().includes(check.name)
+          )
+            continue;
+          const id = source.facts.checkIds[index];
+          if (id === undefined) continue;
+          try {
+            await checkEvidence(check, source.facts.buildCallId, id);
+            checks.push(check);
+            ids.push(id);
+          } catch (cause) {
+            context.signal.throwIfAborted();
+            // 检查引用不再有效时重跑；保留真实日志缺失等原因供查询。
+            context.recoveryLog?.(
+              `检查 ${check.name} 不再复用：${publicationError(cause)}`,
+            );
+          }
+        }
+      }
+      const next = checkpoint({
+        ...old,
+        prompt:
+          instructions === undefined
+            ? old.prompt
+            : old.prompt + '\n\n本次恢复附加指令：\n' + instructions,
+        build: restart ? null : old.build,
+        repairs: recovery.mode === 'retry' ? 0 : old.repairs,
+        verifications: recovery.mode === 'retry' ? 0 : old.verifications,
+        requiredChecks,
+        checks,
+      });
+      const sourceReceipt =
+        source.facts.reviewCallId === null
+          ? undefined
+          : repo().reviewForCall(source.facts.reviewCallId);
+      if (
+        !restart &&
+        next.build &&
+        sourceReceipt &&
+        requiredChecks.every((name) =>
+          checks.some((check) => check.name === name),
+        ) &&
+        checks.length === old.checks.length &&
+        isDeepStrictEqual(requiredChecks, old.requiredChecks)
+      ) {
+        try {
+          const data = sourceReceipt.contents;
+          if (
+            ![source.runId, ...history].includes(sourceReceipt.runId) ||
+            data.runId !== sourceReceipt.runId ||
+            data.specPath !== old.specPath ||
+            data.buildBase !== old.buildBase ||
+            data.callId !== source.facts.reviewCallId ||
+            !isDeepStrictEqual(data.review, old.previousReview) ||
+            !isDeepStrictEqual(data.checks, checks) ||
+            !isDeepStrictEqual(data.checkIds, ids) ||
+            data.decision.action !== 'approve' ||
+            decide(
+              validateVerdict(data.review, null),
+              next,
+              checks,
+              availableChecks(),
+            ).action !== 'approve'
+          )
+            throw new Error('已有批准的目标、检查或当前门禁不匹配');
+          const retained = await read(
+            evidenceRoot(sourceReceipt.receiptPath),
+            sourceReceipt.receiptPath,
+          );
+          if (
+            retained === null ||
+            !isDeepStrictEqual(JSON.parse(retained), data)
+          )
+            throw new Error('已有评审回执引用无效');
+          for (const obligation of data.review.requiredVerification)
+            for (const path of obligation.evidence) {
+              const absolute = resolve(context.workspacePath, path);
+              if ((await read(evidenceRoot(absolute), absolute)) === null)
+                throw new Error('已有批准引用的验证证据不存在');
+            }
+          restoreApproval = true;
+        } catch (cause) {
+          context.signal.throwIfAborted();
+          context.recoveryLog?.(`批准不再复用：${publicationError(cause)}`);
+        }
+      }
+      retainedPublication = restoreApproval
+        ? repo().publication(source.runId)
+        : undefined;
+      database.transaction((db) =>
+        buildRepository(db).start({
+          runId: context.runId,
+          hostProcessId: context.hostProcessId,
+          projectId: context.projectId,
+          workspacePath: context.workspacePath,
+          specPath: next.specPath,
+          status: 'running',
+          checkpoint: JSON.stringify(next),
+          facts: JSON.stringify({
+            buildCallId: restart ? null : source.facts.buildCallId,
+            reviewCallId: source.facts.reviewCallId,
+            checkIds: ids,
+            documentCallId: null,
+            recovery: { ...recovery, history, sourceError: source.error },
+          }),
+          updatedAt: new Date().toISOString(),
+        }),
+      );
+      active = true;
+      return {
+        checkpoint: next,
+        approval:
+          restoreApproval && sourceReceipt
+            ? sourceReceipt.contents.decision
+            : null,
+      };
+    },
+    async restoreDocument() {
+      const state = saved(),
+        source = context.recoverySource;
+      if (!restoreApproval || !retainedPublication || !source) return false;
+      const id = source.facts.documentCallId;
+      const record = id === null ? null : getAgentCall(database, id);
+      if (!record || record.status !== 'success' || !record.evidenceComplete)
+        return false;
+      const output = documentOutput(record.output);
+      verifyCall('documenter', output, record.id);
+      const prior = retainedPublication;
+      if (
+        prior.contents.projectId !== context.projectId ||
+        prior.contents.workspacePath !== context.workspacePath ||
+        prior.contents.context.specPath !== state.specPath
+      )
+        throw new Error('已有文档绑定不匹配');
+      if (
+        prior.state === 'published' &&
+        (await read(
+          context.workspacePath,
+          join(context.workspacePath, prior.contents.context.documentPath),
+        )) !== prior.contents.reportText
+      )
+        throw new Error('已有不可变正式报告引用无效');
+      const sources = [
+        prior.contents.context.executionDraftPath,
+        prior.contents.context.overviewDraftPath,
+      ];
+      const targets = ['execution.md', 'overview.md'].map((name) =>
+        join(context.dataPath, 'delivery', 'drafts', name),
+      );
+      for (const [index, path] of sources.entries()) {
+        const target = targets[index];
+        if (!target) throw new Error('文档草稿目标缺失');
+        const contents = await read(evidenceRoot(path), path);
+        if (!contents?.trim()) throw new Error('已有文档草稿引用缺失或为空');
+        await immutable(context.dataPath, target, contents);
+      }
+      await workflow.documentContext();
+      const fresh = repo().publication(context.runId);
+      if (!fresh || !targets[0] || !targets[1])
+        throw new Error('恢复文档目标缺失');
+      const bound = {
+        ...fresh.contents.context,
+        executionDraftPath: targets[0],
+        overviewDraftPath: targets[1],
+      };
+      const copied = {
+        ...output,
+        executionDraftPath: targets[0],
+        overviewDraftPath: targets[1],
+        artifacts: targets.map((path) => ({ path })),
+      };
+      const publication = {
+        ...fresh,
+        contents: { ...fresh.contents, context: bound },
+      };
+      const contents = await preparePublication(context, publication, copied);
+      database.transaction((db) => {
+        buildRepository(db).save(context.runId, {
+          facts: JSON.stringify({ ...state.facts, documentCallId: record.id }),
+        });
+        buildRepository(db).updatePublication(fresh.executionId, {
+          state: 'prepared',
+          contents: JSON.stringify(contents),
+          commitSha: prior.commitSha,
+        });
+      });
+      await recoverPublication(context, fresh.executionId);
+      return true;
+    },
     async save(input) {
       context.signal.throwIfAborted();
       const state = saved(),
@@ -246,7 +556,11 @@ export function createBuildDelivery(context: BuildContext) {
         old.requiredChecks.some(
           (name) => !next.requiredChecks.includes(name),
         ) ||
-        next.requiredChecks.some((name) => !availableChecks().includes(name))
+        next.requiredChecks.some(
+          (name) =>
+            !availableChecks().includes(name) &&
+            !old.requiredChecks.includes(name),
+        )
       )
         throw new Error('交付绑定、预算或必需检查变更无效');
       if (old.previousReview && next.previousReview === null)
@@ -290,6 +604,15 @@ export function createBuildDelivery(context: BuildContext) {
           updatedAt: new Date().toISOString(),
         }),
       );
+      if (
+        !isDeepStrictEqual(next.build, old.build) ||
+        !isDeepStrictEqual(next.checks, old.checks) ||
+        !isDeepStrictEqual(next.requiredChecks, old.requiredChecks) ||
+        !isDeepStrictEqual(next.previousReview, old.previousReview)
+      ) {
+        restoreApproval = false;
+        retainedPublication = undefined;
+      }
     },
     async changes() {
       const state = saved();
@@ -327,9 +650,7 @@ export function createBuildDelivery(context: BuildContext) {
         if (!check?.endedAt || check.endedAt > record.startedAt)
           throw new Error('评审没有覆盖当前检查');
       }
-      const previous = repo()
-        .reviews(context.runId)
-        .find((row) => row.callId === record.id);
+      const previous = repo().reviewForCall(record.id);
       if (previous) return previous.contents.decision;
       const changes = await workflow.changes();
       const receiptPath = join(
@@ -375,7 +696,7 @@ export function createBuildDelivery(context: BuildContext) {
     },
     async documentContext() {
       const state = saved();
-      const receipt = repo().reviews(context.runId).at(-1);
+      const receipt = savedReceipt();
       if (
         !receipt ||
         !['approve', 'handoff'].includes(receipt.contents.decision.action)
@@ -504,7 +825,7 @@ export function createBuildDelivery(context: BuildContext) {
         throw new Error('规格交付只允许绑定的交付角色');
       const gate = async (
         output: T,
-        callContext: AgentCallContext,
+        callContext: Pick<AgentCallContext, 'reportDirectory'>,
       ): Promise<AgentGateReport> => {
         const violations: string[] = [];
         if (output.status === 'fail') return { violations };
@@ -528,9 +849,7 @@ export function createBuildDelivery(context: BuildContext) {
                 if (obligation.satisfied)
                   for (const path of obligation.evidence) {
                     const absolute = resolve(context.workspacePath, path);
-                    const root = absolute.startsWith(context.dataPath + '/')
-                      ? context.dataPath
-                      : context.workspacePath;
+                    const root = evidenceRoot(absolute);
                     if ((await read(root, absolute)) === null)
                       throw new Error('验证义务引用的实际证据不存在');
                   }
@@ -575,7 +894,7 @@ export function createBuildDelivery(context: BuildContext) {
     async finish() {
       const state = saved(),
         publication = repo().publication(context.runId),
-        receipt = repo().reviews(context.runId).at(-1);
+        receipt = savedReceipt();
       if (
         !publication ||
         publication.state !== 'published' ||
@@ -590,7 +909,7 @@ export function createBuildDelivery(context: BuildContext) {
       if ((await spec()) !== publication.contents.context.specText)
         throw new Error('规格在文档绑定后改变');
       await immutable(
-        context.dataPath,
+        evidenceRoot(receipt.receiptPath),
         receipt.receiptPath,
         JSON.stringify(receipt.contents, null, 2) + '\n',
       );

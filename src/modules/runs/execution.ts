@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import type {
   FinishOptions,
+  DeliveryRecovery,
   AgentCall,
   AgentOutput,
   AgentRole,
@@ -24,8 +25,10 @@ import {
   decompositionGate,
   publishDecomposition,
   createBuildDelivery,
+  prepareDeliveryRecovery,
 } from '../delivery/index.js';
 import type {
+  DeliveryCheckpointRecord,
   DecompositionBinding,
   PlanningBinding,
   PlanningContext,
@@ -61,6 +64,7 @@ import {
 } from './values.js';
 
 export interface ExecuteRunOptions extends RunEnvironmentOptions {
+  readonly recovery?: DeliveryRecovery;
   /** 只由确认允许复用该入口的调用方提供；默认新建。 */
   readonly mode?: 'create' | 'reuse' | 'create-or-reuse';
   /** 只负责呈现；全部通知位于数据库短事务外，异常按执行失败收尾。 */
@@ -185,6 +189,7 @@ class Execution {
     private readonly forceSignal: AbortSignal | undefined,
     private readonly progress: (progress: RunProgress) => void,
     workspaces: Workspaces,
+    recoverySource?: DeliveryCheckpointRecord,
   ) {
     this.delivery = createBuildDelivery({
       database,
@@ -196,9 +201,18 @@ class Execution {
       configuration: environment.configuration.values,
       workspaces,
       signal: controller.signal,
+      ...(saved.recovery && recoverySource
+        ? {
+            recovery: saved.recovery,
+            recoverySource,
+            recoveryLog: (message: string) =>
+              this.log({ recovery: message }, this.active),
+          }
+        : {}),
     });
     this.context = Object.freeze({
       runId: scope.host.runId,
+      ...(saved.recovery ? { recovery: saved.recovery } : {}),
       signal: controller.signal,
       startupDirectory: saved.startupDirectory,
       mainWorkspacePath: saved.mainWorkspacePath,
@@ -433,6 +447,10 @@ class Execution {
           };
         const delivery: PhaseContext['delivery'] = {
           start: deliveryOperation(this.delivery.workflow.start),
+          restore: deliveryOperation(this.delivery.workflow.restore),
+          restoreDocument: deliveryOperation(
+            this.delivery.workflow.restoreDocument,
+          ),
           save: deliveryOperation(this.delivery.workflow.save),
           changes: deliveryOperation(this.delivery.workflow.changes),
           route: deliveryOperation(this.delivery.workflow.route),
@@ -903,8 +921,10 @@ function context(
   environment: RunEnvironment,
   runId: string,
   dataRoot: string,
+  recovery?: DeliveryRecovery,
 ): RunSavedContext {
   return Object.freeze({
+    ...(recovery ? { recovery: Object.freeze({ ...recovery }) } : {}),
     startupDirectory: environment.workspace.startupDirectory,
     mainWorkspacePath: environment.project.mainWorkspacePath,
     installationPath: environment.project.installationPath,
@@ -1001,6 +1021,41 @@ export async function executeRun(
   const runId = flags.runId ?? randomUUID();
   if (runId === '.' || runId === '..')
     throw new RunUsageError('运行 ID 不能为 . 或 ..');
+  let recoverySource: DeliveryCheckpointRecord | undefined;
+  if (options.recovery) {
+    const recovery = options.recovery;
+    if (
+      !['resume', 'retry'].includes(recovery.mode) ||
+      recovery.sourceRunId === runId ||
+      (options.mode && options.mode !== 'create') ||
+      !recovery.sourceRunId.trim() ||
+      recovery.sourceRunId.includes('\0')
+    )
+      throw new RunUsageError('交付恢复要求合法来源、恢复模式与新运行 ID');
+    if (
+      flags.cwd !== undefined ||
+      flags.newWorktree ||
+      flags.base !== undefined ||
+      flags.branch !== undefined ||
+      flags.worktreeDir !== undefined
+    )
+      throw new RunUsageError('恢复必须使用原执行工作树，不接受工作区选择选项');
+    const source = getRun(dependencies.database, recovery.sourceRunId);
+    if (!source)
+      throw new RunUsageError(`未找到来源运行：${recovery.sourceRunId}`);
+    try {
+      recoverySource = prepareDeliveryRecovery(dependencies.database, source);
+    } catch (cause) {
+      throw new RunUsageError(`恢复准入被拒绝：${errorMessage(cause)}`);
+    }
+    options = {
+      ...options,
+      workflow: source.workflow,
+      recovery: { ...recovery, sourceError: recoverySource.error },
+      args: ['--cwd', source.workspacePath, ...options.args],
+      requireQuality: true,
+    };
+  }
   const controller = new AbortController();
   let scope: ProcessScope | undefined, execution: Execution | undefined;
   let closing: Promise<ProcessClosure> | undefined;
@@ -1055,7 +1110,19 @@ export async function executeRun(
     if (environment.parsed.publicOptions.help)
       throw new RunUsageError('帮助请求不能执行工作流');
     controller.signal.throwIfAborted();
-    const saved = context(environment, runId, dependencies.dataRoot);
+    if (
+      recoverySource &&
+      (environment.project.projectId !== recoverySource.projectId ||
+        environment.workspace.workspacePath !== recoverySource.workspacePath ||
+        environment.parsed.workspaceAccess !== 'write')
+    )
+      throw new RunUsageError('恢复项目归属、原工作树或独占写入声明不匹配');
+    const saved = context(
+      environment,
+      runId,
+      dependencies.dataRoot,
+      options.recovery,
+    );
     const started = startRun(dependencies.database, {
       host: scope.host,
       projectId: environment.project.projectId,
@@ -1086,6 +1153,7 @@ export async function executeRun(
         options.forceSignal,
         options.onProgress ?? (() => {}),
         services.workspaces,
+        recoverySource,
       );
       execution.notify({
         kind: 'started',

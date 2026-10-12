@@ -201,12 +201,25 @@ export const documentContext = shape({
   review: reviewOutput,
   decision,
 });
-export const facts = shape({
+const factFields = {
   buildCallId: nullable(integer),
   reviewCallId: nullable(integer),
   checkIds: array(integer),
   documentCallId: nullable(integer),
+};
+const recoveryFacts = shape({
+  sourceRunId: nonempty,
+  mode: oneOf('resume', 'retry'),
+  history: strings,
+  sourceError: nullable(text),
 });
+export function facts(input: unknown) {
+  const row = object(input);
+  return shape({ ...factFields, recovery: nullable(recoveryFacts) })({
+    ...row,
+    recovery: row.recovery ?? null,
+  });
+}
 export const publicationContents = shape({
   projectId: nonempty,
   workspacePath: nonempty,

@@ -6,6 +6,7 @@ import type {
 
 /** 本次启动事实，按真实宿主保存；同运行 ID 的前次快照继续保留。 */
 export interface RunSavedContext {
+  readonly recovery?: import('../../workflow-contract.js').DeliveryRecovery;
   readonly startupDirectory: string;
   readonly mainWorkspacePath: string;
   readonly installationPath: string;

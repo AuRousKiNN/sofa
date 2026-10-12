@@ -177,6 +177,7 @@ export interface FinishOptions {
   readonly reason?: string;
 }
 export interface RunContext {
+  readonly recovery?: DeliveryRecovery;
   readonly runId: string;
   readonly signal: AbortSignal;
   readonly startupDirectory: string;
@@ -297,9 +298,23 @@ export interface DeliveryDocumentContext {
   readonly review: DeliveryReviewOutput;
   readonly decision: DeliveryDecision;
 }
+export interface DeliveryRecovery {
+  readonly sourceRunId: string;
+  readonly mode: 'resume' | 'retry';
+  /** 来源的实际停止原因，由宿主读取；用于恢复角色上下文。 */
+  readonly sourceError?: string | null;
+}
+export interface DeliveryRestoration {
+  readonly checkpoint: DeliveryCheckpoint;
+  readonly approval: DeliveryDecision | null;
+}
 export interface DeliveryWorkflow {
   /** 绑定执行工作树中的已有规格并保存初始专用检查点。 */
   start(this: void, spec: string, prompt?: string): Promise<DeliveryCheckpoint>;
+  /** 仅供宿主绑定的恢复运行；附加指令使 builder 和下游失效，保留预算。 */
+  restore(this: void, instructions?: string): Promise<DeliveryRestoration>;
+  /** 批准仍有效时复用真实文档草稿，并绑定本次运行的发布元数据。 */
+  restoreDocument(this: void): Promise<boolean>;
   /** 预算和结果整体保存；不能用声明结果代替真实调用或检查。 */
   save(this: void, checkpoint: DeliveryCheckpoint): Promise<void>;
   changes(this: void): Promise<DeliveryChanges>;

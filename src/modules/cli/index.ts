@@ -125,6 +125,35 @@ export async function runCli(
     .allowExcessArguments(false)
     .showHelpAfterError()
     .exitOverride();
+  async function execute(options: ExecuteRunOptions): Promise<number> {
+    return withTerminalInterrupts(async (interrupts) => {
+      const result = await services.executeWorkflow({
+        ...options,
+        onProgress: presentProgress,
+        signal: interrupts.signal,
+        forceSignal: interrupts.forceSignal,
+      });
+      let details: RunDetails | undefined;
+      let queryFailed = false;
+      if (result.status === 'executed') {
+        try {
+          details = services.queryRun(result.runId);
+        } catch (cause) {
+          queryFailed = true;
+          console.error('运行详情查询失败：', cause);
+        }
+      }
+      const executionCode = presentResult(result, details);
+      if (queryFailed) return 1;
+      return result.status === 'executed' &&
+        result.outcome.status === 'cancelled' &&
+        result.finish?.status === 'finished' &&
+        result.closure?.childrenExited &&
+        !result.cleanupErrors.length
+        ? (interrupts.exitCode() ?? executionCode)
+        : executionCode;
+    });
+  }
   program
     .command('run <workflow> [args...]')
     .description('前台执行来源限定的工作流；参数与业务选项放在同一层')
@@ -147,44 +176,20 @@ export async function runCli(
       const pinned =
         helpArgs.includes('--run-id') ||
         helpArgs.some((arg) => arg.startsWith('--run-id='));
-      exitCode = await withTerminalInterrupts(async (interrupts) => {
-        const result = await services.executeWorkflow({
-          startupDirectory,
-          workflow,
-          args,
-          requireQuality:
-            !/^(global|project):(scout|prompt|plan|decompose|plan-decompose)$/.test(
-              workflow,
-            ),
-          ...(pinned &&
-          /^(global|project):(quality|scout|prompt|plan|decompose|plan-decompose)$/.test(
+      exitCode = await execute({
+        startupDirectory,
+        workflow,
+        args,
+        requireQuality:
+          !/^(global|project):(scout|prompt|plan|decompose|plan-decompose)$/.test(
             workflow,
-          )
-            ? { mode: 'create-or-reuse' as const }
-            : {}),
-          onProgress: presentProgress,
-          signal: interrupts.signal,
-          forceSignal: interrupts.forceSignal,
-        });
-        let details: RunDetails | undefined;
-        let queryFailed = false;
-        if (result.status === 'executed') {
-          try {
-            details = services.queryRun(result.runId);
-          } catch (cause) {
-            queryFailed = true;
-            console.error('运行详情查询失败：', cause);
-          }
-        }
-        const executionCode = presentResult(result, details);
-        if (queryFailed) return 1;
-        return result.status === 'executed' &&
-          result.outcome.status === 'cancelled' &&
-          result.finish?.status === 'finished' &&
-          result.closure?.childrenExited &&
-          !result.cleanupErrors.length
-          ? (interrupts.exitCode() ?? executionCode)
-          : executionCode;
+          ),
+        ...(pinned &&
+        /^(global|project):(quality|scout|prompt|plan|decompose|plan-decompose)$/.test(
+          workflow,
+        )
+          ? { mode: 'create-or-reuse' as const }
+          : {}),
       });
     });
   program
@@ -243,7 +248,38 @@ export async function runCli(
     });
   const history = program
     .command('runs')
-    .description('查询本机保存的运行、阶段、进程和日志');
+    .description('查询本机运行事实，继续或重做停止的规格交付');
+  for (const mode of ['resume', 'retry'] as const) {
+    history
+      .command(`${mode} <run-id> [request]`)
+      .description(
+        mode === 'resume'
+          ? '从 stopped 检查点以新 ID 继续原树交付，保留已耗预算'
+          : '从 stopped 检查点以新 ID 重跑 builder 及下游，保留改动并重置预算',
+      )
+      .option('--run-id <ID>', '指定新运行 ID（默认生成）')
+      .option('--cancel-grace-ms <毫秒>', '当前终端取消宽限')
+      .action(
+        async (
+          sourceRunId: string,
+          request: string | undefined,
+          flags: { runId?: string; cancelGraceMs?: string },
+        ) => {
+          exitCode = await execute({
+            startupDirectory,
+            workflow: 'global:build',
+            recovery: { sourceRunId, mode },
+            args: [
+              ...(flags.runId === undefined ? [] : ['--run-id', flags.runId]),
+              ...(flags.cancelGraceMs === undefined
+                ? []
+                : ['--cancel-grace-ms', flags.cancelGraceMs]),
+              ...(request === undefined ? [] : ['--', request]),
+            ],
+          });
+        },
+      );
+  }
   history
     .command('list')
     .description('项目内默认当前项目，项目外默认本机全部')

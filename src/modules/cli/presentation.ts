@@ -129,6 +129,15 @@ export function presentDetails(details: RunDetails): void {
     console.log(
       `交付检查点：${delivery.status}；规格=${delivery.specPath}；版本=${delivery.checkpoint.version}；修复=${delivery.checkpoint.repairs}/3；补验=${delivery.checkpoint.verifications}/2`,
     );
+    if (delivery.facts.recovery) {
+      const recovery = delivery.facts.recovery;
+      console.log(
+        `  恢复来源：${recovery.sourceRunId}；模式=${recovery.mode}；历史=${recovery.history.join(' → ')}`,
+      );
+    }
+    console.log(
+      `  实施调用=${delivery.facts.buildCallId ?? '无'}；评审调用=${delivery.facts.reviewCallId ?? '无'}；检查记录=${delivery.facts.checkIds.join('、') || '无'}`,
+    );
     if (delivery.error) console.log(`  停止原因：${delivery.error}`);
   }
   for (const review of details.delivery.reviews)

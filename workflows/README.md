@@ -1,12 +1,12 @@
 # 独立工作流源码
 
-`quality.ts` 执行 engineer/request 和 code/quality 两个阶段，全部适用检查通过后显式 finish；`scout.ts` 与 `prompt.ts` 执行请求记录和单角色调用，结构、报告及工件核对通过后 finish。`common/request.ts` 校验单个非空请求，存在的文件按启动目录读取，否则按文本处理；空文件或读取错误记录原因并返回 2。`common/roles.ts` 管理独立角色输入、目标绑定和工件核对，`common/role-output.ts` 维护角色输出结构、按角色区分的返回类型与运行时校验。`common/planning.ts` 和 `common/decomposition.ts` 复用规划及拆分步骤，由各入口负责组合和 finish。`probe.ts` 继续用于源码加载、共用模块更新和主包类型解析。
+`quality.ts` 执行 engineer/request 和 code/quality 两个阶段，全部适用检查通过后显式 finish；`scout.ts` 与 `prompt.ts` 执行请求记录和单角色调用，结构、报告及工件核对通过后 finish。`common/request.ts` 校验单个非空请求，存在的文件按启动目录读取，否则按文本处理；空文件或读取错误记录原因并返回 2。`common/roles.ts` 管理独立角色输入、目标绑定和工件核对，`common/role-output.ts` 维护角色输出结构、按角色区分的返回类型与运行时校验。`common/planning.ts` 和 `common/decomposition.ts` 复用规划及拆分步骤，由各入口负责组合和 finish。
 
-目录声明 ESM；工作流使用宿主传入的能力，通过 `import type` 引用主包类型。仓库开发时在根目录执行 `pnpm install` 建立 `sofa` 的本地开发依赖链接，根目录的检查脚本会检查这里的源码。安装到外部目录时，按需将已安装版本的 SOFA 主包作为开发依赖；仅全局安装 CLI 不会使本地类型自动可见。运行探针会移除主包链接，再验证类型导入已擦除，运行时仍可加载源码。
+目录声明 ESM；工作流使用宿主传入的能力，通过 `import type` 引用主包类型。仓库开发时在根目录执行 `pnpm install` 建立 `sofa` 的本地开发依赖链接，根目录的检查脚本会检查这里的源码。安装到外部目录时，按需将已安装版本的 SOFA 主包作为开发依赖；仅全局安装 CLI 不会使本地类型自动可见。
 
 实际流程与共用源码由人或 agent 单独安装维护，主包不承担复制或更新。tsx 负责运行时加载；类型检查使用本目录的独立 tsconfig，不由 tsx 执行。
 
-2.4 已实现宿主 workflows Module。实际入口为安装目录顶层的 `.ts` 文件，共用源码置于 `common/` 等子目录；使用 `sofa workflow list` 查看来源限定名称，列表不执行源码。具名 `options(registrar)` 与 `workspaceAccess(input)` 的类型通过主包导出，注册方法及公共保留名称见[工作流加载 Interface](../docs/decisions/workflows-interface.md)。probe 是阶段 0 的技术探针，quality 按 3.3 接入，scout/prompt 按 4.5 接入，plan 按 5.1、decompose 按 5.2、plan-decompose 按 5.3、build 的已有规格目标按 6.1 接入；其他业务工作流随后续阶段实现。
+2.4 已实现宿主 workflows Module。实际入口为安装目录顶层的 `.ts` 文件，共用源码置于 `common/` 等子目录；使用 `sofa workflow list` 查看来源限定名称，列表不执行源码。具名 `options(registrar)` 与 `workspaceAccess(input)` 的类型通过主包导出，注册方法及公共保留名称见[工作流加载 Interface](../docs/decisions/workflows-interface.md)。quality 按 3.3 接入，scout/prompt 按 4.5 接入，plan 按 5.1、decompose 按 5.2、plan-decompose 按 5.3、build 的已有规格目标按 6.1、停止交付恢复按 6.2 接入；其他业务工作流随后续阶段实现。
 
 ## quality 的独立安装与调用
 
@@ -73,7 +73,7 @@ planner 缺少决策仍返回 fail，合法受阻规格可登记但阶段与运�
 
 `--run-id` 可在原项目、原执行树顺序复用同一目标；改变目标或在运行之外改变已登记定义时要求新运行。更新主程序后已有数据库按已发布迁移显式维护，普通 plan 不自动升级。
 
-SOFA 操作 skill 源码位于 [sofa](../.agents/skills/sofa/SKILL.md)，交付规划、拆分、等待、观察及失败边界。由人或 agent 单独安装此目录，更新时保留定制；当前不包含完整数据库维护或交付恢复指南。
+SOFA 操作 skill 源码位于 [sofa](../.agents/skills/sofa/SKILL.md)，提供规划、拆分、交付、恢复、等待、观察及失败边界。由人或 agent 单独安装此目录，更新时保留定制；当前不包含完整数据库维护指南。
 
 ## decompose 的独立安装与调用
 
@@ -113,7 +113,7 @@ planner 失败或规划发布故障阻止拆分，合法受阻规格的登记不
 
 ## build 的独立安装与调用
 
-按仓库布局单独安装 build.ts、common/delivery.ts、common/role-output.ts 及 prompts/builder.md、scout.md、reviewer.md、documenter.md，安装目录声明 ESM。主包和源码使用提供 6.1 公开类型的同一版本；更新合并既有定制。启用 scout 调查委派时，按上节准备实际执行树的角色文件；builder/reviewer/documenter 禁用委派。主程序发布包继续排除独立源码，不自动安装。
+按仓库布局单独安装 build.ts、common/request.ts、common/delivery.ts、common/role-output.ts 及 prompts/builder.md、scout.md、reviewer.md、documenter.md，安装目录声明 ESM。主包和源码使用提供 6.2 恢复公开类型的同一版本；更新合并既有定制。启用 scout 调查委派时，按上节准备实际执行树的角色文件；builder/reviewer/documenter 禁用委派。主程序发布包继续排除独立源码，不自动安装。
 
 项目须已初始化，已有规格使用无链接、非空、revision 合法的 specs/<key>/spec.md，质量配置提供真实 test 及其余适用命令；不适用项保留理由。执行树有 HEAD，已有脏改动属于检查、评审及批准后的整体提交集合。已有数据库需按实际现场核查、备份并显式维护到新迁移，普通启动不会自动升级。
 
@@ -126,10 +126,12 @@ sofa runs logs <run-id>
 sofa index --cwd ../other-worktree
 sofa recover --run-id <run-id> --execution-id <execution-id>
 sofa sync --run-id <run-id>
+sofa runs resume <run-id>
+sofa runs retry <run-id>
 ```
 
 规格交付最多修复三轮、补验两轮；检查失败不能被 reviewer 批准覆盖。人工、规格、环境或外部阻塞保存责任与解除条件后交接退出。documenter 只写本机两份正文，宿主发布正式执行报告、概览/索引和交接副本。批准路径提交实施与正式文档，再保存范围验收及同步提交；交接不自动提交。独立输出和机器验收不进入 Git。
 
 show 分别显示 stopped/completed、已耗预算、评审回执、发布及结束同步、提交 SHA 和范围验收。报告已发布不代表验收或运行成功。recover 只补齐已保存并验证的发布；sync 只同步确定结束事实，未知结束结果拒绝。两者从来源定位原树，不调用模型或重新 finish，保持原运行失败；概览/索引冲突保护人工修改。辅助命令遇到原树占用立即拒绝。
 
-本片只支持已有规格目标，运行 ID 为新建。直接请求、任务目标和 resume/retry 尚不可用；合法 stopped 现场为 6.2 提供基础。取消沿用当前终端 Ctrl+C、第二次升级与占用收尾，保留实际工作树和改动。详细合同见[规格交付](../docs/decisions/specification-delivery-interface.md)，外层操作见[build 指南](../.agents/skills/sofa/cookbooks/build.md)。
+本片只支持已有规格目标，运行 ID 为新建。resume/retry 使用合法 stopped，在原树以新 ID 读取当前配置和源码；resume 复用有效阶段并保留预算，retry 保留改动重做实施及下游并重置预算。可选附加请求使实施及下游失效，文件按命令启动目录定位。来源历史保持原值，show 可查来源及预算。直接请求和任务目标尚不可用。取消沿用当前终端 Ctrl+C、第二次升级与占用收尾，保留实际工作树和改动。详细合同见[规格交付](../docs/decisions/specification-delivery-interface.md)，外层操作见[build 指南](../.agents/skills/sofa/cookbooks/build.md)。

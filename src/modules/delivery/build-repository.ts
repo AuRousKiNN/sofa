@@ -43,6 +43,14 @@ export function buildRepository(db: StorageExecutor) {
     review(row: typeof deliveryReviews.$inferInsert) {
       db.insert(deliveryReviews).values(row).run();
     },
+    reviewForCall(callId: number) {
+      const row = db
+        .select()
+        .from(deliveryReviews)
+        .where(eq(deliveryReviews.callId, callId))
+        .get();
+      return row && { ...row, contents: json(row.contents, receiptContents) };
+    },
     reviews(runId: string) {
       return db
         .select()
@@ -104,9 +112,18 @@ export type DeliveryCheckpointRecord = NonNullable<
 >;
 export function deliveryDetails(database: StorageDatabase, runId: string) {
   const repo = buildRepository(database.db);
+  const saved = repo.checkpoint(runId);
+  const reviews = repo.reviews(runId);
+  const retained =
+    saved?.facts.reviewCallId == null
+      ? undefined
+      : repo.reviewForCall(saved.facts.reviewCallId);
   return {
-    checkpoint: repo.checkpoint(runId) ?? null,
-    reviews: repo.reviews(runId),
+    checkpoint: saved ?? null,
+    reviews:
+      retained && !reviews.some((row) => row.id === retained.id)
+        ? [retained, ...reviews]
+        : reviews,
     publications: database.db
       .select()
       .from(deliveryPublications)
