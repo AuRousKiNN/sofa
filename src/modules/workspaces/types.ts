@@ -71,7 +71,7 @@ export interface WorkspaceCommand {
 
 export class WorkspaceError extends Error {
   constructor(
-    readonly operation: 'inspect' | 'plan' | 'create' | 'prepare',
+    readonly operation: 'inspect' | 'plan' | 'create' | 'prepare' | 'protect',
     readonly path: string,
     message: string,
     readonly command: WorkspaceCommand | null = null,
@@ -95,7 +95,51 @@ export type WorkspaceMaterialization = {
     }
 );
 
+export interface WorkspaceWriteScope {
+  readonly path: string;
+  readonly kind: 'file' | 'directory';
+}
+export interface WorkspaceProtectionOptions {
+  readonly workspacePath: string;
+  /** 工作区相对路径/glob；null 表示业务写入不受白名单限制。 */
+  readonly writes: readonly string[] | null;
+  readonly protectedFiles: readonly string[];
+  /** 宿主维护的业务路径模式，优先于白名单和绑定 scope。 */
+  readonly readonlyPatterns?: readonly string[];
+  /** 绝对路径；目录包含全部后代，优先于写入例外和绑定范围。 */
+  readonly readonlyPaths?: readonly string[];
+  readonly protectedPaths?: readonly string[];
+  /** 仅当前调用的报告与交接目录；不授予整个运行资料目录权限。 */
+  readonly writablePaths?: readonly string[];
+  readonly writeScope?: WorkspaceWriteScope;
+}
+export interface WorkspaceRestoration {
+  readonly path: string;
+  readonly reason: string;
+  readonly status: 'restored' | 'removed' | 'conflict' | 'failed';
+  readonly cause: unknown;
+}
+export class WorkspacePermissionError extends Error {
+  constructor(
+    readonly changedPaths: readonly string[],
+    readonly breaches: readonly WorkspaceRestoration[],
+  ) {
+    super(
+      `角色越界修改：${breaches.map((item) => `${item.path}（${item.reason}，${item.status}）`).join('、')}`,
+    );
+    this.name = 'WorkspacePermissionError';
+  }
+}
+export interface WorkspaceProtection {
+  /** 相对调用前状态检查并恢复越界；任何一次越界后持续失败。 */
+  check(): Promise<readonly string[]>;
+  /** 调用者须等待所有 turn 与最终 check，再销毁调用外备份。 */
+  close(): Promise<void>;
+}
+
 export interface Workspaces {
+  /** 快照真实文件与 index；失败清理部分备份，调用者管理成功快照生命周期。 */
+  protect(options: WorkspaceProtectionOptions): Promise<WorkspaceProtection>;
   /** 只读识别；非 Git、bare 仓库、路径或 Git 错误抛 WorkspaceError。 */
   inspect(
     directory: string,

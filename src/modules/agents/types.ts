@@ -1,3 +1,5 @@
+import type { AgentRole } from '../../workflow-contract.js';
+import type { Workspaces, WorkspaceWriteScope } from '../workspaces/index.js';
 import type { CommandResult, ProcessScope } from '../processes/index.js';
 
 export type CodexTurnStatus =
@@ -99,4 +101,39 @@ export interface CodexTurnResult {
 }
 export interface CodexTurnDependencies {
   readonly processes: ProcessScope;
+}
+
+export interface RoleWriteProtectionOptions {
+  readonly role: AgentRole;
+  readonly workspacePath: string;
+  readonly mainWorkspacePath: string;
+  readonly runDirectory: string;
+  readonly reportDirectory: string;
+  readonly handoffDirectory: string;
+  readonly writes: readonly string[] | null;
+  readonly protectedFiles: readonly string[];
+  readonly readonlyPaths?: readonly string[];
+  /** 额外共享源码或宿主工件；不包含调用期间由宿主更新的数据库。 */
+  readonly protectedPaths?: readonly string[];
+  readonly writeScope?: WorkspaceWriteScope;
+}
+export interface RoleWriteProtectionDependencies {
+  readonly processes: ProcessScope;
+  readonly workspaces: Pick<Workspaces, 'protect'>;
+}
+export type ProtectedRoleTurn = (
+  options: CodexTurnOptions,
+) => Promise<CodexTurnResult>;
+export class RoleWriteProtectionError extends Error {
+  constructor(
+    readonly originalError: unknown,
+    readonly turns: readonly CodexTurnResult[],
+    readonly protectionErrors: readonly unknown[],
+    readonly cleanupErrors: readonly unknown[],
+  ) {
+    super('角色写入保护或快照清理失败', {
+      cause: originalError ?? protectionErrors[0] ?? cleanupErrors[0],
+    });
+    this.name = 'RoleWriteProtectionError';
+  }
 }

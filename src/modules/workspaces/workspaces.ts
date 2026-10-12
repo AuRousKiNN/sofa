@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { createProtection } from './protection.js';
 import { commandRunner, successful } from './commands.js';
 import { WorkspaceError } from './types.js';
 import type {
@@ -488,5 +489,18 @@ export function createWorkspaces(options: WorkspacesOptions): Workspaces {
     }
   }
 
-  return { inspect, inspectProject, plan, materialize };
+  return {
+    inspect,
+    inspectProject,
+    plan,
+    materialize,
+    async protect(input) {
+      const workspace = await inspect(input.workspacePath);
+      return createProtection(
+        { ...input, workspacePath: workspace.workspacePath },
+        async (args) =>
+          (await git(args, workspace.workspacePath, 'protect', {})).stdout,
+      );
+    },
+  };
 }
