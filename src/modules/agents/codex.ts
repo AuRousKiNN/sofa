@@ -3,6 +3,7 @@ import { delimiter, isAbsolute, join } from 'node:path';
 import { ProcessOperationError } from '../processes/index.js';
 import type { CommandResult, ManagedProcess } from '../processes/index.js';
 import { createCollector } from './events.js';
+import { createDelegationTracker } from './delegation.js';
 import {
   CodexProtocolError,
   createProtocolReader,
@@ -109,6 +110,23 @@ export async function executeCodexTurn(
   )
     throw new TypeError('Codex 可执行路径必须是绝对路径');
   const collector = createCollector();
+  const policy = options.subagents ?? {
+    enabled: false,
+    maxConcurrent: 6,
+    role: 'sofa_recon',
+  };
+  if (
+    typeof policy.enabled !== 'boolean' ||
+    !Number.isSafeInteger(policy.maxConcurrent) ||
+    policy.maxConcurrent < 1 ||
+    policy.maxConcurrent > 6 ||
+    !/^[A-Za-z][A-Za-z0-9_-]*$/.test(policy.role)
+  )
+    throw new TypeError('Codex 调查委派策略无效');
+  if (policy.enabled && (!policy.configFile || !isAbsolute(policy.configFile)))
+    throw new TypeError('启用委派必须提供调查角色配置的绝对路径');
+  const delegation = createDelegationTracker(policy);
+  let activeAtClose: readonly string[];
   const events: CodexEvent[] = [];
   const stdout: Buffer[] = [];
   const stderr: Buffer[] = [];
@@ -243,10 +261,15 @@ export async function executeCodexTurn(
       if (params.threadId === threadId) {
         turnId = string(object(params.turn, 'turn').id, 'turn.id');
         collector.bind(threadId, turnId);
+        delegation.bind(threadId, turnId);
       }
     }
+    delegation.observe(row.method, row.params);
     collector.observe(row.method, row.params);
-    if (collector.terminal) terminal.resolve();
+    if (collector.terminal) {
+      delegation.finishParent();
+      terminal.resolve();
+    }
     if (row.method === 'model/rerouted') {
       const params = object(row.params, 'model/rerouted.params');
       if (
@@ -393,7 +416,19 @@ export async function executeCodexTurn(
       model_reasoning_effort: options.effort,
       web_search: 'disabled',
       features: { fast_mode: options.fastMode },
-      agents: { enabled: false },
+      agents: {
+        enabled: policy.enabled,
+        max_concurrent_threads_per_session: policy.maxConcurrent,
+        interrupt_message: true,
+        ...(policy.enabled
+          ? {
+              [policy.role]: {
+                description: 'SOFA 只读调查子代理',
+                config_file: policy.configFile,
+              },
+            }
+          : {}),
+      },
       ...(options.sandbox.type === 'workspaceWrite'
         ? {
             sandbox_workspace_write: {
@@ -509,10 +544,12 @@ export async function executeCodexTurn(
       throw new CodexProtocolError('turn 响应与通知身份冲突');
     turnId = acknowledgedTurnId;
     collector.bind(threadId, turnId);
+    delegation.bind(threadId, turnId);
     if (turn.status !== 'inProgress')
       collector.observe('turn/completed', { threadId, turn });
     if (collector.terminal) terminal.resolve();
     await bounded(terminal.promise, turnDeadline - performance.now());
+    delegation.finishParent();
     if (collector.terminal === 'failed')
       resultError = error(
         'runtime',
@@ -549,7 +586,8 @@ export async function executeCodexTurn(
         response: 'unavailable',
         cause: stop.cause,
       };
-      if (command && threadId && turnId) {
+      // 二次取消已转为 OS 强制收尾，连接可能关闭，不再向它发起协议请求。
+      if (command && threadId && turnId && !options.forceSignal?.aborted) {
         try {
           await bounded(
             rpc.request('turn/interrupt', { threadId, turnId }),
@@ -559,7 +597,13 @@ export async function executeCodexTurn(
           interruption = { ...interruption, response: 'acknowledged' };
         } catch (cause) {
           interruption = { ...interruption, response: 'failed', cause };
-          cleanupErrors.push(cause);
+          // 发请求后收到二次升级时，进程退出是预期收尾；中断失败仍单独记录。
+          if (!(
+            options.forceSignal?.aborted &&
+            cause instanceof Stop &&
+            cause.reason === 'exited'
+          ))
+            cleanupErrors.push(cause);
         }
         if (!collector.terminal && !streamFailure) {
           try {
@@ -574,6 +618,7 @@ export async function executeCodexTurn(
         }
       }
     }
+    activeAtClose = delegation.activeThreadIds;
     if (command && completion) {
       try {
         shutdownDeadline ??= performance.now() + options.shutdownGraceMs;
@@ -665,6 +710,20 @@ export async function executeCodexTurn(
       }),
     );
   }
+  const supervised = delegation.snapshot();
+  if (
+    supervised.violations.length &&
+    (!resultError ||
+      resultError.kind === 'runtime' ||
+      resultError.kind === 'outcome_unknown')
+  ) {
+    const original = resultError;
+    resultError = error(
+      'subagent_policy',
+      new Error(supervised.violations.join('；'), { cause: original?.cause }),
+    );
+    status = 'failed';
+  }
   return {
     status,
     error: resultError,
@@ -673,6 +732,18 @@ export async function executeCodexTurn(
     turnId,
     events,
     ...collector.snapshot(),
+    delegation: {
+      policy,
+      ...supervised,
+      cleanupRequired: activeAtClose.length > 0,
+      activeAtClose,
+      runtimeClosed:
+        command !== undefined &&
+        processes.some(
+          (row) =>
+            row.recordId === command?.recordId && row.status === 'exited',
+        ),
+    },
     stdout: Buffer.concat(stdout).toString('utf8'),
     stderr: Buffer.concat(stderr).toString('utf8'),
     runtime: { executablePath, version, userAgent, threadConfiguration },

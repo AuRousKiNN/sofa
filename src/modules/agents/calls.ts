@@ -19,6 +19,7 @@ import { withRoleWriteProtection } from './protection.js';
 import { RoleWriteProtectionError } from './types.js';
 import type { CodexTurnOptions, CodexTurnResult } from './types.js';
 import { agentRepository } from './repository.js';
+import { delegationConfiguration } from './delegation-config.js';
 import { encode, errorValue, freeze, object, output, value } from './values.js';
 
 const JSON_FIX_ATTEMPTS = 2,
@@ -45,10 +46,14 @@ function report(input: unknown): AgentGateReport {
     ...(fields.checks === undefined ? {} : { checks: fields.checks }),
   };
 }
-function compatible(context: AgentExecutionContext) {
+function compatible(
+  context: AgentExecutionContext,
+  roleConfigHash: string | null,
+) {
   const config = context.configuration;
   return encode({
     backend: 'codex',
+    roleConfigHash,
     ...config.agents[context.role],
     fast: config.codex.fast_mode,
     auth: config.codex.auth,
@@ -114,8 +119,11 @@ export function createAgents(dependencies: AgentsOptions): Agents {
           context.role !== 'reviewer'
         )
           throw new Error('只读工作流只能调用 scout/reviewer');
-        if (config.subagents.enabled)
-          throw new Error('当前角色调用尚未支持调查委派，请显式禁用 subagents');
+        const delegation = delegationConfiguration(
+          context.role,
+          context.workspacePath,
+          config.subagents,
+        );
         const scoped = ['planner', 'decomposer', 'documenter'].includes(
           context.role,
         );
@@ -143,7 +151,10 @@ export function createAgents(dependencies: AgentsOptions): Agents {
           repo.directory(row.id, directory);
           const saved = repo.get(row.id);
           if (!saved) throw new Error('角色初始事实未保存');
-          mapped = repo.claim(saved, compatible(context));
+          mapped = repo.claim(
+            saved,
+            compatible(context, delegation.policy.configSha256 ?? null),
+          );
           context.onRecord(saved, db);
           return saved;
         });
@@ -181,7 +192,10 @@ export function createAgents(dependencies: AgentsOptions): Agents {
           });
         const instructions =
           options.developerInstructions +
-          '\n禁止委派或创建子代理。禁止自行提交 Git。报告与交接仅写宿主指定目录。';
+          (delegation.policy.enabled
+            ? `\n仅可委派 ${delegation.policy.role} 进行只读调查，最多并发 ${delegation.policy.maxConcurrent} 个。禁止子代理递归或调用 SOFA orchestrator skill。汇总前必须等待全部子代理完成，失败或取消时负责关闭子代理。`
+            : '\n禁止委派或创建子代理。') +
+          '\n禁止自行提交 Git。报告与交接仅写宿主指定目录。';
         const evidence = (name: string, text: string) =>
           writeFileSync(join(directory, name), text, {
             encoding: 'utf8',
@@ -191,6 +205,12 @@ export function createAgents(dependencies: AgentsOptions): Agents {
         evidence('prompt.md', prompt);
         evidence('instructions.md', instructions);
         evidence('output.schema.json', encode(options.outputSchema));
+        if (delegation.contents !== null)
+          evidence('recon.toml', delegation.contents);
+        const delegationPolicy = delegation.policy.enabled
+          ? { ...delegation.policy, configFile: join(directory, 'recon.toml') }
+          : delegation.policy;
+        evidence('delegation.json', encode(delegationPolicy));
         const runOptions: Omit<CodexTurnOptions, 'prompt'> = {
           ...(dependencies.executablePath
             ? { executablePath: dependencies.executablePath }
@@ -216,6 +236,7 @@ export function createAgents(dependencies: AgentsOptions): Agents {
             excludeSlashTmp: true,
           },
           fastMode: context.configuration.codex.fast_mode,
+          subagents: delegationPolicy,
           startupTimeoutMs:
             context.configuration.codex.startup_timeout_s * 1000,
           turnTimeoutMs: context.configuration.codex.turn_timeout_s * 1000,
@@ -235,9 +256,12 @@ export function createAgents(dependencies: AgentsOptions): Agents {
             writes: config.writes,
             protectedFiles: context.configuration.defaults.protected_files,
             protectedPaths: context.protectedPaths,
-            readonlyPaths: (options.readonlyPaths ?? []).map((item) =>
-              path(item, context.workspacePath),
-            ),
+            readonlyPaths: [
+              ...(options.readonlyPaths ?? []).map((item) =>
+                path(item, context.workspacePath),
+              ),
+              ...(delegation.source ? [delegation.source] : []),
+            ],
             ...(target
               ? {
                   writeScope: target,

@@ -6,7 +6,7 @@ function count(value: unknown, name: string): number {
     throw new TypeError(`${name} 必须是非负安全整数`);
   return value;
 }
-function usage(value: unknown): CodexUsage {
+export function parseUsage(value: unknown): CodexUsage {
   const row = object(value, 'tokenUsage');
   return {
     inputTokens: count(row.inputTokens, 'inputTokens'),
@@ -68,9 +68,9 @@ export function createCollector() {
     } else if (method === 'thread/tokenUsage/updated') {
       const tokens = object(params.tokenUsage, 'tokenUsage');
       if (tokens.last !== undefined && tokens.last !== null)
-        lastUsage = usage(tokens.last);
+        lastUsage = parseUsage(tokens.last);
       if (tokens.total !== undefined && tokens.total !== null)
-        totalUsage = usage(tokens.total);
+        totalUsage = parseUsage(tokens.total);
       if (
         tokens.modelContextWindow !== undefined &&
         tokens.modelContextWindow !== null

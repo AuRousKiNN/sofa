@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -28,6 +28,22 @@ import type { WorkflowValue } from '../src/workflow-contract.js';
 import { projectEnvironment, git } from './project-support.js';
 import { roleRuntimeSource } from './fixtures/role-runtime.js';
 
+const reconConfiguration = `name = "sofa_recon"
+description = "SOFA read-only investigator"
+model = "test-model"
+model_reasoning_effort = "high"
+sandbox_mode = "read-only"
+approval_policy = "on-request"
+approvals_reviewer = "auto_review"
+web_search = "disabled"
+developer_instructions = """
+Begin every final response with SOFA_RECON_OK.
+Do not load or invoke the SOFA orchestrator skill.
+Do not create, resume, message, or otherwise operate subagents.
+"""
+[agents]
+enabled = false
+`;
 const successful = {
   status: 'success',
   summary: '完成调查',
@@ -46,7 +62,7 @@ function rootCause(error: unknown): unknown {
     ? rootCause(error.cause)
     : error;
 }
-function field(input: WorkflowValue, name: string): WorkflowValue {
+function field(input: unknown, name: string): WorkflowValue {
   assert.ok(
     input !== null && typeof input === 'object' && !Array.isArray(input),
   );
@@ -60,9 +76,15 @@ async function environment(
   retries = 0,
   role = 'reviewer',
   afterPhase = '',
+  delegation = false,
 ) {
   const env = projectEnvironment(t);
   const project = await env.projects.initialize(env.main);
+  const rolePath = join(env.main, '.codex', 'agents', 'sofa_recon.toml');
+  if (delegation) {
+    mkdirSync(join(env.main, '.codex', 'agents'), { recursive: true });
+    writeFileSync(rolePath, reconConfiguration);
+  }
   const globalDirectory = join(env.directory, 'workflow');
   mkdirSync(globalDirectory);
   writeFileSync(join(env.directory, 'package.json'), '{"type":"module"}');
@@ -89,7 +111,11 @@ async function environment(
     ]) {
       configuration.set('project', `agents.${name}.model`, 'test-model');
       configuration.set('project', `agents.${name}.thinking`, 'high');
-      configuration.set('project', `agents.${name}.subagents.enabled`, false);
+      configuration.set(
+        'project',
+        `agents.${name}.subagents.enabled`,
+        delegation && name === role,
+      );
     }
     configuration.set('project', 'codex.shutdown_grace_s', 1);
   });
@@ -147,6 +173,8 @@ async function environment(
     versionPath,
     planPath,
     globalDirectory,
+    rolePath,
+    ready: () => existsSync(statePath + '.ready'),
   };
 }
 function executed(result: Awaited<ReturnType<typeof executeRun>>) {
@@ -517,4 +545,448 @@ await test('宿主绑定规划文件和文档草稿目录，提示词传入相�
     )[0]!.prompt,
     /reports\/drafts/,
   );
+});
+
+function spawnChild(id: string, sender = '$parent') {
+  return {
+    method: 'item/completed',
+    params: {
+      threadId: sender,
+      turnId: sender === '$parent' ? '$turn' : 'child-turn',
+      item: {
+        id: `spawn-${id}`,
+        type: 'collabAgentToolCall',
+        tool: 'spawnAgent',
+        senderThreadId: sender,
+        receiverThreadIds: [id],
+        prompt: '调查一处实现',
+        model: 'test-model',
+        reasoningEffort: 'high',
+        agentsStates: { [id]: { status: 'running', message: null } },
+      },
+    },
+  };
+}
+function childUsage(id: string, tokens = 7, turnId = 'child-turn') {
+  const usage = {
+    inputTokens: tokens - 2,
+    outputTokens: 2,
+    totalTokens: tokens,
+  };
+  return {
+    method: 'thread/tokenUsage/updated',
+    params: { threadId: id, turnId, tokenUsage: { last: usage, total: usage } },
+  };
+}
+function settleChild(id: string, status = 'completed', turnId = 'child-turn') {
+  return {
+    method: 'turn/completed',
+    params: {
+      threadId: id,
+      turn: {
+        id: turnId,
+        status,
+        error: status === 'failed' ? { message: '调查失败' } : null,
+        items: [
+          {
+            id: 'child-answer',
+            type: 'agentMessage',
+            text: 'SOFA_RECON_OK 调查证据',
+            phase: 'final_answer',
+          },
+        ],
+      },
+    },
+  };
+}
+async function reconEnvironment(
+  t: TestContext,
+  steps: readonly unknown[],
+  body = 'return p.call(options);',
+) {
+  return environment(t, steps, body, 0, 'scout', '', true);
+}
+function delegationOf(
+  env: Awaited<ReturnType<typeof environment>>,
+  runId: string,
+) {
+  const call = listAgentCalls(env.database, runId).at(-1);
+  assert.ok(call);
+  const turn = listAgentTurns(env.database, call.id).at(-1);
+  assert.ok(turn);
+  return { call, turn, delegation: field(turn.result, 'delegation') };
+}
+
+await test('原生调查委派：配置快照、并发边界、重复及交错事件、子结果和用量独立保留', async (t) => {
+  const activity = {
+    method: 'item/started',
+    params: {
+      threadId: '$parent',
+      turnId: '$turn',
+      item: {
+        type: 'subAgentActivity',
+        id: 'activity-a',
+        kind: 'started',
+        agentThreadId: 'a',
+        agentPath: '/a',
+      },
+    },
+  };
+  const env = await reconEnvironment(t, [
+    {
+      output: successful,
+      events: [
+        childUsage('a'),
+        spawnChild('a'),
+        spawnChild('a'),
+        activity,
+        activity,
+        {
+          method: 'thread/started',
+          params: {
+            thread: {
+              id: 'b',
+              parentThreadId: '$parent',
+              agentRole: 'sofa_recon',
+              model: 'test-model',
+              reasoningEffort: 'high',
+            },
+          },
+        },
+        childUsage('b', 11),
+        settleChild('a'),
+        settleChild('a'),
+        {
+          method: 'turn/started',
+          params: {
+            threadId: 'a',
+            turn: { id: 'child-turn', status: 'inProgress' },
+          },
+        },
+        settleChild('b', 'failed'),
+        {
+          method: 'turn/started',
+          params: {
+            threadId: 'a',
+            turn: { id: 'child-second', status: 'inProgress' },
+          },
+        },
+        childUsage('a', 9, 'child-second'),
+        childUsage('a', 9, 'child-second'),
+        settleChild('a', 'completed', 'child-second'),
+        {
+          method: 'item/completed',
+          params: {
+            threadId: '$parent',
+            turnId: 'old-turn',
+            item: { ...spawnChild('unrelated').params.item },
+          },
+        },
+      ],
+    },
+  ]);
+  await env.projects.withConfiguration(env.main, (config) =>
+    config.set('project', 'agents.scout.subagents.max_concurrent', 2),
+  );
+  const result = executed(await env.run());
+  assert.equal(result.exitCode, 0, String(result.error));
+  const { call, turn, delegation } = delegationOf(env, result.runId);
+  assert.equal(field(delegation, 'peakConcurrent'), 2);
+  assert.deepEqual(field(delegation, 'violations'), []);
+  assert.equal(field(delegation, 'usageAttribution'), 'separate');
+  const children = field(delegation, 'children');
+  assert.ok(Array.isArray(children));
+  assert.equal(children.length, 2);
+  assert.deepEqual(
+    children.map((child) => field(child, 'status')),
+    ['completed', 'failed'],
+  );
+  assert.deepEqual(
+    children.map((child) => field(field(child, 'usage'), 'totalTokens')),
+    [16, 11],
+  );
+  assert.equal(field(field(turn.result, 'attributedUsage'), 'totalTokens'), 20);
+  assert.equal(field(delegation, 'cleanupRequired'), false);
+  assert.equal(field(delegation, 'runtimeClosed'), true);
+  const state = env.state()[0];
+  assert.ok(state !== null && typeof state === 'object');
+  const config = field(Reflect.get(state, 'threadConfig'), 'agents');
+  assert.equal(field(config, 'enabled'), true);
+  assert.equal(field(config, 'max_concurrent_threads_per_session'), 2);
+  assert.equal(
+    field(field(config, 'sofa_recon'), 'config_file'),
+    join(call.directory, 'recon.toml'),
+  );
+  assert.equal(
+    readFileSync(join(call.directory, 'recon.toml'), 'utf8'),
+    reconConfiguration,
+  );
+  assert.match(
+    readFileSync(join(call.directory, 'instructions.md'), 'utf8'),
+    /只读调查/,
+  );
+  assert.equal(listAgentThreads(env.database, result.runId)[0]!.state, 'idle');
+  assert.equal(result.closure?.childrenExited, true);
+  assert.deepEqual(listResourceOccupancies(env.database), []);
+});
+
+await test('禁用委派角色收到真实协作事件时失败，阻止输出修正并保存阶段和进程事实', async (t) => {
+  const env = await environment(t, [
+    {
+      output: '无效 JSON',
+      events: [
+        spawnChild('forbidden'),
+        childUsage('forbidden'),
+        settleChild('forbidden'),
+      ],
+    },
+  ]);
+  const result = executed(await env.run());
+  assert.equal(result.exitCode, 1);
+  const { call, turn, delegation } = delegationOf(env, result.runId);
+  assert.equal(call.status, 'fail');
+  assert.equal(field(turn.result, 'terminalStatus'), 'completed');
+  assert.equal(field(turn.result, 'status'), 'failed');
+  assert.equal(field(field(turn.result, 'error'), 'kind'), 'subagent_policy');
+  assert.match(JSON.stringify(field(delegation, 'violations')), /禁用委派/);
+  assert.equal(env.state().length, 1);
+  assert.equal(listAgentOutputs(env.database, call.id).length, 0);
+  assert.equal(listRunPhases(env.database, result.runId)[0]!.status, 'fail');
+  assert.equal(
+    listAgentThreads(env.database, result.runId)[0]!.state,
+    'failed',
+  );
+  assert.equal(field(delegation, 'runtimeClosed'), true);
+});
+
+await test('调查委派超限与递归违规保留，即使后代全部完成也不能签发成功', async (t) => {
+  const env = await reconEnvironment(t, [
+    {
+      output: successful,
+      events: [
+        spawnChild('a'),
+        spawnChild('b'),
+        spawnChild('grandchild', 'a'),
+        {
+          method: 'thread/started',
+          params: {
+            thread: {
+              id: 'b',
+              parentThreadId: '$parent',
+              agentRole: 'builder',
+            },
+          },
+        },
+        settleChild('grandchild'),
+        settleChild('a'),
+        settleChild('b'),
+      ],
+    },
+  ]);
+  await env.projects.withConfiguration(env.main, (config) =>
+    config.set('project', 'agents.scout.subagents.max_concurrent', 1),
+  );
+  const result = executed(await env.run());
+  assert.equal(result.exitCode, 1);
+  const { turn, delegation } = delegationOf(env, result.runId);
+  assert.match(JSON.stringify(field(delegation, 'violations')), /超过上限/);
+  assert.match(JSON.stringify(field(delegation, 'violations')), /递归/);
+  assert.match(
+    JSON.stringify(field(delegation, 'violations')),
+    /未授权调查角色/,
+  );
+  assert.equal(field(turn.result, 'status'), 'failed');
+  assert.equal(field(delegation, 'cleanupRequired'), false);
+  assert.equal(field(delegation, 'usageAttribution'), 'unknown');
+  assert.equal(
+    listAgentThreads(env.database, result.runId)[0]!.state,
+    'failed',
+  );
+});
+
+await test('父 turn 先结束：晚到子终态保留，但不抹掉违规；活跃子代理关闭所属 runtime', async (t) => {
+  const late = await reconEnvironment(t, [
+    {
+      output: successful,
+      events: [spawnChild('late')],
+      afterTerminal: [childUsage('late'), settleChild('late')],
+    },
+  ]);
+  const failed = executed(await late.run());
+  assert.equal(failed.exitCode, 1);
+  const saved = delegationOf(late, failed.runId);
+  assert.match(
+    JSON.stringify(field(saved.delegation, 'violations')),
+    /父 turn 结束时/,
+  );
+  assert.equal(field(saved.turn.result, 'terminalStatus'), 'completed');
+  const live = await reconEnvironment(t, [
+    {
+      output: successful,
+      events: [
+        spawnChild('live'),
+        {
+          method: 'turn/started',
+          params: {
+            threadId: 'live',
+            turn: { id: 'child-turn', status: 'inProgress' },
+          },
+        },
+        settleChild('live'),
+        {
+          method: 'turn/started',
+          params: {
+            threadId: 'live',
+            turn: { id: 'new-child-turn', status: 'inProgress' },
+          },
+        },
+        settleChild('live'),
+      ],
+      keepAlive: true,
+    },
+  ]);
+  const result = executed(
+    await live.run('活跃后代', {
+      args: ['--run-id', '活跃后代', '--cancel-grace-ms', '20'],
+    }),
+  );
+  assert.equal(result.exitCode, 1);
+  const { delegation } = delegationOf(live, result.runId);
+  assert.equal(field(delegation, 'cleanupRequired'), true);
+  assert.deepEqual(field(delegation, 'activeAtClose'), ['live']);
+  assert.equal(field(delegation, 'runtimeClosed'), true);
+  const children = field(delegation, 'children');
+  assert.ok(Array.isArray(children));
+  assert.equal(field(children[0], 'status'), 'running');
+  assert.equal(result.closure?.childrenExited, true);
+  assert.deepEqual(listResourceOccupancies(live.database), []);
+});
+
+await test('调查角色配置预检和文件摘要续接：无效声明不启动，修改后拒绝复用原 thread', async (t) => {
+  const invalid = await reconEnvironment(t, [{ output: successful }]);
+  writeFileSync(
+    invalid.rolePath,
+    reconConfiguration.replace(
+      'sandbox_mode = "read-only"',
+      'sandbox_mode = "workspace-write"',
+    ),
+  );
+  const refused = executed(await invalid.run());
+  assert.equal(refused.exitCode, 1);
+  assert.match(String(rootCause(refused.error)), /只读/);
+  assert.equal(invalid.state().length, 0);
+  assert.equal(listAgentCalls(invalid.database, refused.runId).length, 0);
+  const env = await reconEnvironment(t, [
+    {
+      output: successful,
+      events: [spawnChild('a'), childUsage('a'), settleChild('a')],
+    },
+  ]);
+  const first = executed(await env.run());
+  assert.equal(first.exitCode, 0, String(first.error));
+  const second = executed(await env.run('角色运行', { mode: 'reuse' }));
+  assert.equal(second.exitCode, 0, String(second.error));
+  assert.equal(env.state().length, 2);
+  const calls = listAgentCalls(env.database, first.runId);
+  assert.equal(calls.length, 2);
+  assert.notEqual(calls[0]!.hostProcessId, calls[1]!.hostProcessId);
+  writeFileSync(env.rolePath, reconConfiguration + '\n# 配置变更\n');
+  const changed = executed(await env.run('角色运行', { mode: 'reuse' }));
+  assert.equal(changed.exitCode, 1);
+  assert.match(String(rootCause(changed.error)), /不兼容/);
+  assert.equal(env.state().length, 2);
+});
+
+await test('调查流异常与超时均关闭活跃后代，保留父输出、子用量及原始失败', async (t) => {
+  const broken = await reconEnvironment(t, [
+    {
+      output: successful,
+      events: [spawnChild('broken'), childUsage('broken')],
+      status: 'broken',
+      keepAlive: true,
+    },
+  ]);
+  const failed = executed(
+    await broken.run('流异常', {
+      args: ['--run-id', '流异常', '--cancel-grace-ms', '20'],
+    }),
+  );
+  assert.equal(failed.exitCode, 1);
+  const original = delegationOf(broken, failed.runId);
+  assert.equal(field(field(original.turn.result, 'error'), 'kind'), 'protocol');
+  assert.equal(field(original.turn.result, 'status'), 'failed');
+  const text = field(original.turn.result, 'text');
+  assert.ok(typeof text === 'string');
+  assert.match(text, /完成调查/);
+  assert.equal(field(original.delegation, 'cleanupRequired'), true);
+  assert.equal(field(original.delegation, 'runtimeClosed'), true);
+  assert.equal(field(original.delegation, 'usageAttribution'), 'separate');
+  const timeout = await reconEnvironment(t, [
+    {
+      output: successful,
+      events: [spawnChild('timeout')],
+      status: 'hang',
+      keepAlive: true,
+    },
+  ]);
+  await timeout.projects.withConfiguration(timeout.main, (config) =>
+    config.set('project', 'codex.turn_timeout_s', 1),
+  );
+  const interrupted = executed(
+    await timeout.run('超时', {
+      args: ['--run-id', '超时', '--cancel-grace-ms', '20'],
+    }),
+  );
+  const saved = delegationOf(timeout, interrupted.runId);
+  assert.equal(field(saved.turn.result, 'status'), 'interrupted');
+  assert.equal(field(field(saved.turn.result, 'error'), 'kind'), 'timeout');
+  assert.equal(
+    field(field(saved.turn.result, 'interruption'), 'response'),
+    'acknowledged',
+  );
+  assert.equal(field(saved.delegation, 'cleanupRequired'), true);
+  assert.equal(field(saved.delegation, 'runtimeClosed'), true);
+  assert.equal(interrupted.closure?.childrenExited, true);
+  assert.deepEqual(listResourceOccupancies(timeout.database), []);
+});
+
+await test('取消与二次升级关闭调查 runtime，子协议终态未知时仍保留独立 OS 退出证明', async (t) => {
+  const env = await reconEnvironment(t, [
+    {
+      output: successful,
+      events: [spawnChild('cancelled'), childUsage('cancelled')],
+      status: 'hang',
+      keepAlive: true,
+    },
+  ]);
+  const controller = new AbortController(),
+    force = new AbortController();
+  const task = env.run('委派取消', {
+    signal: controller.signal,
+    forceSignal: force.signal,
+  });
+  const deadline = Date.now() + 5000;
+  while (!env.ready()) {
+    assert.ok(Date.now() < deadline, '等待可控子代理创建通知');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  controller.abort(new Error('用户取消调查'));
+  force.abort(new Error('用户二次升级'));
+  const result = executed(await task);
+  assert.equal(result.outcome.status, 'cancelled');
+  const { call, turn, delegation } = delegationOf(env, result.runId);
+  assert.equal(call.status, 'cancelled');
+  assert.equal(field(turn.result, 'status'), 'interrupted');
+  assert.equal(field(delegation, 'cleanupRequired'), true);
+  assert.equal(field(delegation, 'runtimeClosed'), true);
+  const children = field(delegation, 'children');
+  assert.ok(Array.isArray(children));
+  assert.equal(field(children[0], 'status'), 'running');
+  assert.equal(field(field(children[0], 'usage'), 'totalTokens'), 7);
+  assert.equal(
+    listAgentThreads(env.database, result.runId)[0]!.state,
+    'failed',
+  );
+  assert.equal(result.closure?.childrenExited, true);
+  assert.deepEqual(listResourceOccupancies(env.database), []);
 });

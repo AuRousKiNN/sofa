@@ -24,3 +24,11 @@ sofa runs logs <run-id>
 ```
 
 quality 显式声明 write 访问，独占实际执行工作树。它调用宿主检查，保存请求、命令结果与日志，零模型调用，不自动 Git 提交或生成项目级正式报告。`--run-id` 可固定新 ID 或在原项目、原工作树顺序复用已有 ID；前次历史保留，本次只按本次阶段判定。CLI 的阶段、检查摘要实时呈现；完整 stdout/stderr 通过本机日志查询。Ctrl+C 请求取消并等待收尾，第二次立即升级终止；`--cancel-grace-ms` 设置本次宽限毫秒数，默认 1000，范围 0–60000。正常取消分别使用 SIGINT 的 130 或 SIGTERM 的 143，晚到取消保留已成立的完成结果；退出未知或结束未提交使用 1 并保留占用。
+
+## 调查子代理角色文件
+
+[codex-agents/sofa_recon.toml](codex-agents/sofa_recon.toml) 提供 4.4 所需的只读调查角色模板。启用 planner/scout/decomposer 的调查委派前，由人或 agent 将它放到实际执行工作树 `.codex/agents/sofa_recon.toml`；新增工作树也须有该文件，宿主不复制或修改用户配置。模型和推理等级可按本机可用能力维护。
+
+宿主校验名称、权限及禁止递归/调用 SOFA orchestrator skill 的声明，固定内容快照，并传入委派开关和并发上限。若工作树已有 `.agents/skills/sofa/SKILL.md`，角色文件还须增加 `[[skills.config]]`，用该文件的绝对路径和 `enabled = false` 明确禁用；所有配置的 skill 路径均使用绝对路径，避免快照改变相对路径含义。SOFA skill 的正式分发仍属后续阶段。
+
+策略监督及实际验证边界见[agents Interface](../docs/decisions/agents-interface.md#原生调查委派监督44)。真实 Codex 的角色加载和只读效果由用户手动验证；scout/prompt 正式入口在 4.5 接入。

@@ -20,6 +20,40 @@ export type CodexSandbox =
       readonly excludeTmpdirEnvVar: boolean;
       readonly excludeSlashTmp: boolean;
     };
+export interface CodexSubagentPolicy {
+  readonly enabled: boolean;
+  readonly maxConcurrent: number;
+  readonly role: string;
+  /** 经校验的角色快照，enabled=true 时必须指定。 */
+  readonly configFile?: string;
+  readonly configSha256?: string;
+}
+export interface CodexChildThread {
+  readonly threadId: string;
+  readonly parentThreadId: string;
+  readonly parentTurnId: string;
+  readonly declaredRole: string;
+  readonly role: string | null;
+  readonly requestedModel: string | null;
+  readonly requestedReasoningEffort: string | null;
+  readonly status:
+    | 'unknown'
+    | 'running'
+    | 'completed'
+    | 'failed'
+    | 'interrupted'
+    | 'shutdown'
+    | 'not_found';
+  readonly task: string | null;
+  readonly model: string | null;
+  readonly reasoningEffort: string | null;
+  readonly agentPath: string | null;
+  readonly result: string | null;
+  readonly error: string | null;
+  readonly usage: CodexUsage | null;
+  readonly cumulativeUsage: CodexUsage | null;
+  readonly usageSource: 'reported' | 'unknown';
+}
 export interface CodexTurnOptions {
   /** 未提供时在继承的 PATH 中查找 codex；显式路径须为绝对路径。 */
   readonly executablePath?: string;
@@ -31,6 +65,8 @@ export interface CodexTurnOptions {
   readonly outputSchema?: CodexJson;
   readonly sandbox: CodexSandbox;
   readonly fastMode: boolean;
+  /** 缺省禁用，收到委派事件时仍监督违规。 */
+  readonly subagents?: CodexSubagentPolicy;
   /** 仅协议续接；持久映射与兼容准入由后续角色调用层管理。 */
   readonly threadId?: string;
   /** 持久映射续接前核对实际入口和版本，拒绝在不兼容 runtime 上发 thread/resume。 */
@@ -68,7 +104,8 @@ export interface CodexTurnError {
     | 'process'
     | 'timeout'
     | 'interrupted'
-    | 'outcome_unknown';
+    | 'outcome_unknown'
+    | 'subagent_policy';
   readonly message: string;
   readonly cause: unknown;
 }
@@ -87,6 +124,17 @@ export interface CodexTurnResult {
   readonly usage: CodexUsage | null;
   readonly cumulativeUsage: CodexUsage | null;
   readonly modelContextWindow: number | null;
+  readonly delegation: {
+    readonly policy: CodexSubagentPolicy;
+    readonly children: readonly CodexChildThread[];
+    readonly violations: readonly string[];
+    readonly peakConcurrent: number;
+    readonly usageAttribution: 'not-applicable' | 'separate' | 'unknown';
+    /** 有活跃后代时关闭所属 runtime；不把 OS 退出伪装为子 thread 的协议终态。 */
+    readonly cleanupRequired: boolean;
+    readonly activeAtClose: readonly string[];
+    readonly runtimeClosed: boolean;
+  };
   readonly runtime: {
     readonly executablePath: string | null;
     readonly version: string | null;

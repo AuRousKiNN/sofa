@@ -23,6 +23,8 @@ export type {
   RoleWriteProtectionOptions,
   RoleWriteProtectionDependencies,
   ProtectedRoleTurn,
+  CodexSubagentPolicy,
+  CodexChildThread,
   CodexTurnOptions,
   CodexTurnDependencies,
   CodexTurnResult,
