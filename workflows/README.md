@@ -6,7 +6,7 @@
 
 实际流程与共用源码由人或 agent 单独安装维护，主包不承担复制或更新。tsx 负责运行时加载；类型检查使用本目录的独立 tsconfig，不由 tsx 执行。
 
-2.4 已实现宿主 workflows Module。实际入口为安装目录顶层的 `.ts` 文件，共用源码置于 `common/` 等子目录；使用 `sofa workflow list` 查看来源限定名称，列表不执行源码。具名 `options(registrar)` 与 `workspaceAccess(input)` 的类型通过主包导出，注册方法及公共保留名称见[工作流加载 Interface](../docs/decisions/workflows-interface.md)。probe 是阶段 0 的技术探针，quality 按 3.3 接入，scout/prompt 按 4.5 接入，plan 按 5.1 接入；其他业务工作流随后续阶段实现。
+2.4 已实现宿主 workflows Module。实际入口为安装目录顶层的 `.ts` 文件，共用源码置于 `common/` 等子目录；使用 `sofa workflow list` 查看来源限定名称，列表不执行源码。具名 `options(registrar)` 与 `workspaceAccess(input)` 的类型通过主包导出，注册方法及公共保留名称见[工作流加载 Interface](../docs/decisions/workflows-interface.md)。probe 是阶段 0 的技术探针，quality 按 3.3 接入，scout/prompt 按 4.5 接入，plan 按 5.1、decompose 按 5.2 接入；其他业务工作流随后续阶段实现。
 
 ## quality 的独立安装与调用
 
@@ -47,7 +47,7 @@ sofa runs show <run-id>
 sofa runs logs <run-id>
 ```
 
-scout 以及 prompt 的 scout/reviewer 声明 read，允许业务只读共享；builder（默认）和 decomposer 声明 write。planner/documenter 及未知角色在准入前拒绝，只读工作流不能调用 builder。普通请求文件按启动目录定位，绑定只读；decomposer 将原参数视为实际执行工作树内的相对 `.md` 规格路径，不读取成请求正文，规格只读，任务输出绑定同名 `.tickets` 目录。decomposer 仅 ready 可成功，其他 outcome 必须 fail；4.5 核对角色输出与实际工件，任务元数据、依赖图和宿主索引发布留待阶段 5，不宣称任务集合已经发布或验收。
+scout 以及 prompt 的 scout/reviewer 声明 read，允许业务只读共享；builder（默认）和 decomposer 声明 write。planner/documenter 及未知角色在准入前拒绝，只读工作流不能调用 builder。普通请求文件按启动目录定位，绑定只读；decomposer 将原参数视为实际执行工作树内的相对 `.md` 规格路径，不读取成请求正文，规格只读，任务输出绑定同名 `.tickets` 目录。decomposer 仅 ready 可成功，其他 outcome 必须 fail；4.5 核对角色输出与实际工件，独立 prompt 不接通任务元数据、依赖图和宿主索引登记；需要完整任务集合时使用下文的正式 decompose。
 
 角色必须在本次调用的本机 reportDirectory 保存 `<角色>.md`，并在 artifacts 引用实际普通文件；报告缺失、空报告、工件别名或不存在均失败。scout 无发现可成功，reviewer 的正常 approved=false 可成功，角色 status=fail 保存后使阶段失败。报告、输出 JSON、turn 协议日志与交接保留在本机调用资料；独立入口不调用 documenter、不发布正式执行报告、不自动提交 Git。
 
@@ -73,4 +73,22 @@ planner 缺少决策仍返回 fail，合法受阻规格可登记但阶段与运�
 
 `--run-id` 可在原项目、原执行树顺序复用同一目标；改变目标或在运行之外改变已登记定义时要求新运行。更新主程序后已有数据库按已发布迁移显式维护，普通 plan 不自动升级。
 
-5.1 的 SOFA 操作 skill 源码位于 [sofa](../.agents/skills/sofa/SKILL.md)，仅交付规划、等待、观察及失败边界。由人或 agent 单独安装此目录，更新时保留定制；当前不包含完整数据库维护、任务或交付恢复指南。
+SOFA 操作 skill 源码位于 [sofa](../.agents/skills/sofa/SKILL.md)，交付规划、拆分、等待、观察及失败边界。由人或 agent 单独安装此目录，更新时保留定制；当前不包含完整数据库维护或交付恢复指南。
+
+## decompose 的独立安装与调用
+
+安装 `decompose.ts`、`common/role-output.ts` 和 `prompts/decomposer.md`，保持本目录布局与 ESM package.json；已有源码先核对并合并定制。主程序不自动安装工作流。启用调查委派时准备实际执行树中的调查角色文件。
+
+```sh
+sofa run global:decompose --spec specs/search/spec.md
+sofa run project:decompose --spec specs/search/spec.md --cwd ../feature-tree
+sofa run global:decompose --help
+sofa runs show <run-id>
+sofa runs logs <run-id>
+```
+
+只接受已有 `specs/<spec_key>/spec.md`，规格和任务均按实际执行工作树解析，write 访问独占执行树，规格原文只读。输出固定为 `spec.tickets/ticket-set.md` 和 `tickets/<spec_key>_<局部标识>.md`；集合及任务使用 schema_version、revision、source_spec/tickets 或 id/kind/profile/blocked_by/requirements 的 YAML 元数据。新建为 revision 1，全文改变加一，未改变保留。依赖必须引用同集合完整 ID，成员/依赖无重复，无未知依赖、自依赖和循环。
+
+只有 success 且 ready 并通过宿主 gate 才登记；失败 outcome 和无效工件保留调用、文件和错误，不能登记为新集合。保护结束后宿主保存定义、更新规格概览及导航，再保存按项目/工作树/规格隔离的本机任务缓存；没有 Git 内机器 index.json。show 显示真实 registered/overview-written/indexed 进度；索引故障和并发文档修改使运行失败，已完成事实保留。具体字段与边界见[任务拆分 Interface](../docs/decisions/decomposition-tasks-interface.md)。
+
+多个任务产出后退出，不调用 builder、不自动遍历或提交。已有登记的运行 ID 不再拆分；修订使用新运行并保持任务 ID/路径稳定。本片可取得定义，不提供前置任务验收、任务交付或验收签发。操作分流见 [decompose 指南](../.agents/skills/sofa/cookbooks/decompose.md)。

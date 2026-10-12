@@ -547,3 +547,68 @@ export const specificationIndex = sqliteTable(
     ),
   ],
 );
+
+// delivery 管理拆分目标、有效定义登记与按执行树隔离的可重建缓存。
+export const decompositionBindings = sqliteTable('decomposition_bindings', {
+  runId: text('run_id')
+    .primaryKey()
+    .references(() => runs.runId),
+  projectId: text('project_id').notNull(),
+  workspacePath: text('workspace_path').notNull(),
+  specPath: text('spec_path').notNull(),
+  specSha256: text('spec_sha256').notNull(),
+  outputDirectory: text('output_directory').notNull(),
+});
+export const decompositionPublications = sqliteTable(
+  'decomposition_publications',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.runId),
+    hostProcessId: integer('host_process_id')
+      .notNull()
+      .references(() => processRecords.id),
+    callId: integer('call_id')
+      .notNull()
+      .references(() => agentCalls.id),
+    projectId: text('project_id').notNull(),
+    workspacePath: text('workspace_path').notNull(),
+    specPath: text('spec_path').notNull(),
+    ticketSetPath: text('ticket_set_path').notNull(),
+    revision: integer('revision').notNull(),
+    specRevision: integer('spec_revision').notNull(),
+    specSha256: text('spec_sha256').notNull(),
+    state: text('state', {
+      enum: ['registered', 'overview-written', 'indexed'],
+    }).notNull(),
+    contents: text('contents').notNull(),
+    error: text('error'),
+    recordedAt: text('recorded_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('decomposition_publication_call_idx').on(table.callId),
+    index('decomposition_publication_run_idx').on(table.runId, table.id),
+  ],
+);
+export const taskIndex = sqliteTable(
+  'task_index',
+  {
+    projectId: text('project_id').notNull(),
+    workspacePath: text('workspace_path').notNull(),
+    specKey: text('spec_key').notNull(),
+    specPath: text('spec_path').notNull(),
+    ticketSetPath: text('ticket_set_path').notNull(),
+    specRevision: integer('spec_revision').notNull(),
+    specSha256: text('spec_sha256').notNull(),
+    revision: integer('revision').notNull(),
+    contents: text('contents').notNull(),
+  },
+  (table) => [
+    uniqueIndex('task_index_workspace_idx').on(
+      table.projectId,
+      table.workspacePath,
+      table.specKey,
+    ),
+  ],
+);

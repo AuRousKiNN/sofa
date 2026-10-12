@@ -138,7 +138,12 @@ export interface AgentCallContext {
 export type PlanningTarget =
   | { readonly specDir: string; readonly spec?: never }
   | { readonly spec: string; readonly specDir?: never };
+export interface DecompositionTarget {
+  readonly spec: string;
+}
 export interface AgentCall<T extends AgentOutput> {
+  /** decomposer 的规格、任务定义、依赖核查及登记由宿主完成。 */
+  readonly decompositionTarget?: DecompositionTarget;
   /** planner 的规格绑定、校验及登记由宿主完成，不返回机器事实包装。 */
   readonly planningTarget?: PlanningTarget;
   readonly prompt: string;

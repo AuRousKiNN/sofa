@@ -1,6 +1,12 @@
 import { open } from 'node:fs/promises';
-import { listSpecificationPublications } from '../delivery/index.js';
-import type { SpecificationPublication } from '../delivery/index.js';
+import {
+  listDecompositionPublications,
+  listSpecificationPublications,
+} from '../delivery/index.js';
+import type {
+  DecompositionPublication,
+  SpecificationPublication,
+} from '../delivery/index.js';
 import type { StorageDatabase } from '../storage/index.js';
 import { listProcessRecords } from '../processes/index.js';
 import {
@@ -34,6 +40,7 @@ import type {
 } from './records.js';
 
 export interface RunDetails {
+  readonly decompositions: readonly DecompositionPublication[];
   readonly specifications: readonly SpecificationPublication[];
   readonly run: RunRecord;
   readonly contexts: readonly RunContextRecord[];
@@ -113,6 +120,7 @@ export function getRunDetails(
     return {
       run,
       specifications: listSpecificationPublications(database, runId),
+      decompositions: listDecompositionPublications(database, runId),
       contexts,
       events,
       phases: listRunPhases(database, runId),

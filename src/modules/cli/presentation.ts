@@ -155,6 +155,17 @@ export function presentDetails(details: RunDetails): void {
     console.log(`  内容 SHA-256：${spec.sha256}`);
     if (spec.error !== null) console.log(`  登记错误：${spec.error}`);
   }
+  for (const taskSet of details.decompositions) {
+    console.log(
+      `任务集合登记 #${taskSet.id}：${taskSet.ticketSetPath}；revision=${taskSet.revision}；规格=${taskSet.specPath}（revision=${taskSet.specRevision}）；decomposer=success/ready；进度=${taskSet.state}；调用=#${taskSet.callId}；工作树=${taskSet.workspacePath}`,
+    );
+    console.log(`  规格 SHA-256：${taskSet.specSha256}`);
+    for (const task of taskSet.tasks)
+      console.log(
+        `  任务 ${task.id}：${task.path}；revision=${task.revision}；前置任务=${task.blockedBy.join('、') || '无'}`,
+      );
+    if (taskSet.error !== null) console.log(`  登记错误：${taskSet.error}`);
+  }
   for (const thread of details.agentThreads)
     console.log(
       `thread 映射 #${thread.id} ${thread.role}：${thread.threadId ?? '未知'}；状态=${thread.state}；最近调用=#${thread.callId}；最近 turn=${thread.lastTurnId ?? '未知'}；runtime=${thread.executablePath ?? '未知'} ${thread.runtimeVersion ?? '未知'}`,

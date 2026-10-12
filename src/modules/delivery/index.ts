@@ -5,3 +5,14 @@ export type {
   PlanningBinding,
   SpecificationPublication,
 } from './types.js';
+
+export {
+  prepareDecomposition,
+  decompositionGate,
+  publishDecomposition,
+} from './decomposition.js';
+export { listDecompositionPublications } from './decomposition-repository.js';
+export type {
+  DecompositionBinding,
+  DecompositionPublication,
+} from './types.js';

@@ -20,8 +20,15 @@ import {
   preparePlanning,
   planningGate,
   publishPlanning,
+  prepareDecomposition,
+  decompositionGate,
+  publishDecomposition,
 } from '../delivery/index.js';
-import type { PlanningBinding, PlanningContext } from '../delivery/index.js';
+import type {
+  DecompositionBinding,
+  PlanningBinding,
+  PlanningContext,
+} from '../delivery/index.js';
 import type { Agents, AgentCallRecord } from '../agents/index.js';
 import type { ProcessClosure, ProcessScope } from '../processes/index.js';
 import type { StorageDatabase } from '../storage/index.js';
@@ -539,6 +546,7 @@ class Execution {
     const agents = this.agents;
     if (!agents) throw new RunUsageError('本次运行未组装角色调用能力');
     let binding: PlanningBinding | undefined;
+    let decomposition: DecompositionBinding | undefined;
     const planning: PlanningContext = {
       database: this.database,
       runId: this.scope.host.runId,
@@ -548,14 +556,42 @@ class Execution {
       signal: this.controller.signal,
     };
     if (options.planningTarget) {
-      if (context.role !== 'planner' || options.target)
+      if (
+        context.role !== 'planner' ||
+        options.target ||
+        options.decompositionTarget
+      )
         throw new RunUsageError(
           'planningTarget 仅用于 planner，不能同时指定 target',
         );
       binding = await preparePlanning(planning, options.planningTarget);
       this.log({ planningTarget: binding.specPath }, this.active);
     }
+    if (options.decompositionTarget) {
+      if (
+        context.role !== 'decomposer' ||
+        options.target ||
+        options.planningTarget
+      )
+        throw new RunUsageError(
+          'decompositionTarget 仅用于 decomposer，不能同时指定其他目标',
+        );
+      decomposition = await prepareDecomposition(
+        planning,
+        options.decompositionTarget,
+      );
+      this.log(
+        {
+          decompositionInput: {
+            spec: decomposition.specPath,
+            outputDirectory: decomposition.outputDirectory,
+          },
+        },
+        this.active,
+      );
+    }
     const target = binding;
+    const taskTarget = decomposition;
     let callId: number | undefined;
     let result: T;
     try {
@@ -569,6 +605,26 @@ class Execution {
         },
         {
           ...options,
+          ...(taskTarget
+            ? {
+                readonlyPaths: [
+                  ...(options.readonlyPaths ?? []),
+                  join(this.saved.workspacePath, taskTarget.specPath),
+                ],
+                target: {
+                  kind: 'directory' as const,
+                  path: taskTarget.outputDirectory,
+                },
+                prompt: `${options.prompt}\n宿主拆分绑定：${JSON.stringify({ spec: { path: taskTarget.specPath }, outputDirectory: taskTarget.outputDirectory, ticketSetPath: taskTarget.ticketSetPath, specKey: taskTarget.specKey })}`,
+                gates: [
+                  ...(options.gates ?? []),
+                  (
+                    output: T,
+                    callContext: import('../../workflow-contract.js').AgentCallContext,
+                  ) => decompositionGate(taskTarget, output, callContext),
+                ],
+              }
+            : {}),
           ...(target
             ? {
                 target: { kind: 'file' as const, path: target.specPath },
@@ -635,6 +691,15 @@ class Execution {
       await publishPlanning(planning, target, callId);
       this.log(
         { specification: target.specPath, publication: 'indexed' },
+        this.active,
+      );
+    }
+    if (taskTarget) {
+      if (callId === undefined)
+        throw new Error('decomposer 调用没有保存实际事实');
+      await publishDecomposition(planning, taskTarget, callId);
+      this.log(
+        { ticketSet: taskTarget.ticketSetPath, publication: 'indexed' },
         this.active,
       );
     }

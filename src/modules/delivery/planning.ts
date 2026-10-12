@@ -1,6 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { lstat, mkdir, open, readdir, rename, unlink } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import type {
   AgentGateReport,
@@ -11,64 +9,16 @@ import { getAgentCall } from '../agents/index.js';
 import { planningRepository } from './repository.js';
 import type { PlanningContext, PlanningBinding } from './types.js';
 
-const marker = '<!-- sofa:overview\n';
-const bodyMarker = '<!-- sofa:body -->\n';
-function absent(cause: unknown): boolean {
-  return cause instanceof Error && 'code' in cause && cause.code === 'ENOENT';
-}
-function sha256(text: string): string {
-  return createHash('sha256').update(text).digest('hex');
-}
-/** 按组件检查，从执行工作树根开始；不穿过符号链接或非目录父节点。 */
-async function ordinary(
-  root: string,
-  path: string,
-): Promise<'file' | 'directory' | null> {
-  if (path !== root && !path.startsWith(root + '/'))
-    throw new Error('规格资料必须属于执行工作树');
-  if (path !== root && (await ordinary(root, dirname(path))) !== 'directory')
-    return null;
-  let stat;
-  try {
-    stat = await lstat(path);
-  } catch (cause) {
-    if (absent(cause)) return null;
-    throw cause;
-  }
-  if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory()))
-    throw new Error(`规格资料不能使用链接或特殊文件：${path}`);
-  if (stat.isDirectory()) return 'directory';
-  return 'file';
-}
-async function read(root: string, path: string): Promise<string | null> {
-  const kind = await ordinary(root, path);
-  if (kind === null) return null;
-  if (kind !== 'file') throw new Error(`规格资料必须是普通文件：${path}`);
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const stat = await file.stat();
-    if (!stat.isFile() || stat.nlink !== 1)
-      throw new Error(`规格资料不能使用特殊文件或硬链接：${path}`);
-    return await file.readFile('utf8');
-  } finally {
-    await file.close();
-  }
-}
-/** 只读取本合同所需的 revision 标量，不解释其他 YAML 业务元数据。 */
-function revision(text: string): number {
-  const front = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1];
-  const fields = front
-    ?.split(/\r?\n/)
-    .filter((line) => /^revision\s*:/.test(line));
-  const scalar =
-    fields?.length === 1
-      ? /^revision: *([1-9][0-9]*) *(?:#.*)?$/.exec(fields[0] ?? '')?.[1]
-      : undefined;
-  const result = Number(scalar);
-  if (!Number.isSafeInteger(result) || result < 1)
-    throw new Error('规格 YAML frontmatter 需要唯一的正整数 revision 标量');
-  return result;
-}
+import {
+  read,
+  ordinary,
+  revision,
+  sha256,
+  replace,
+  publicationError,
+} from './artifacts.js';
+import { parseOverview, publicationDocuments } from './overview.js';
+
 function targetPath(target: PlanningTarget): {
   specPath: string;
   specKey: string;
@@ -245,103 +195,6 @@ export async function planningGate(
   }
   return { violations };
 }
-type Overview = {
-  version: 1;
-  specPath: string;
-  title: string;
-  revision: number;
-  currentRevision: number;
-  observedAt: string | null;
-  baseline: string | null;
-  scope: string;
-  acceptance: string;
-  planningStatus: 'success' | 'fail';
-  summary: string;
-  runId: string;
-};
-function parseOverview(
-  text: string,
-  specPath: string,
-): { meta: Overview; body: string } {
-  const end = text.indexOf('\n-->\n');
-  const body = text.indexOf(bodyMarker);
-  if (!text.startsWith(marker) || end < marker.length || body <= end)
-    throw new Error(`概览没有 SOFA 管理标记，拒绝覆盖：${specPath}`);
-  const parsed: unknown = JSON.parse(text.slice(marker.length, end));
-  const row = object(parsed);
-  if (
-    row.version !== 1 ||
-    row.specPath !== specPath ||
-    !Number.isSafeInteger(row.revision) ||
-    Number(row.revision) < 1 ||
-    !Number.isSafeInteger(row.currentRevision) ||
-    Number(row.currentRevision) < 1 ||
-    (row.planningStatus !== 'success' && row.planningStatus !== 'fail') ||
-    ['title', 'scope', 'acceptance', 'summary', 'runId'].some(
-      (name) => typeof row[name] !== 'string',
-    ) ||
-    ['observedAt', 'baseline'].some(
-      (name) => row[name] !== null && typeof row[name] !== 'string',
-    )
-  )
-    throw new Error('概览元数据无效或规格目标冲突');
-  // 已逐项验证 Overview 的字段；正文原样保留，规划不改写已有执行观察。
-  return { meta: row as Overview, body: text.slice(body + bodyMarker.length) };
-}
-function overviewPage(meta: Overview, body: string): string {
-  const stale =
-    meta.currentRevision !== meta.revision
-      ? '\n\n当前规格 revision 已改变；以上执行观察对应旧定义。'
-      : '';
-  return `${marker}${JSON.stringify(meta, null, 2)}\n-->\n\n# ${meta.title}\n\n[规格定义](spec.md) · revision ${meta.currentRevision}\n\n规划：${meta.planningStatus} · ${meta.summary}\n\n观测时间：${meta.observedAt ?? '尚未形成执行观察'}；代码基线：${meta.baseline ?? '尚未观测'}\n\n验收：${meta.acceptance}；范围：${meta.scope}${stale}\n\n${bodyMarker}${body}`;
-}
-function cell(text: string): string {
-  return text.replaceAll('|', '\\|').replace(/[\r\n]/g, ' ');
-}
-/** 临时文件与目标同目录，发布前核对原内容；角色快照之外执行。 */
-async function replace(
-  context: PlanningContext,
-  path: string,
-  before: string | null,
-  after: string,
-): Promise<void> {
-  context.signal.throwIfAborted();
-  const actual = await read(context.workspacePath, path);
-  if (actual === after) return;
-  if (actual !== before)
-    throw new Error(`概览或索引在绑定后改变，拒绝覆盖：${path}`);
-  const temp = join(dirname(path), '.sofa-' + randomUUID());
-  let failure: { cause: unknown } | undefined;
-  try {
-    const file = await open(temp, 'wx', 0o644);
-    try {
-      await file.writeFile(after, 'utf8');
-      await file.sync();
-    } finally {
-      await file.close();
-    }
-    context.signal.throwIfAborted();
-    if ((await read(context.workspacePath, path)) !== before)
-      throw new Error(`发布前发现文档冲突：${path}`);
-    await rename(temp, path);
-  } catch (cause) {
-    failure = { cause };
-  }
-  try {
-    await unlink(temp);
-  } catch (cause) {
-    if (!absent(cause)) {
-      if (failure)
-        throw new AggregateError(
-          [failure.cause, cause],
-          '文档发布及临时文件收尾失败',
-          { cause },
-        );
-      throw cause;
-    }
-  }
-  if (failure) throw failure.cause;
-}
 export async function publishPlanning(
   context: PlanningContext,
   binding: PlanningBinding,
@@ -377,94 +230,8 @@ export async function publishPlanning(
     join(context.workspacePath, binding.specPath),
   );
   if (specText === null) throw new Error('登记前规格已消失');
-  const rev = revision(specText),
-    hash = sha256(specText);
-  const old =
-    binding.overview === null
-      ? null
-      : parseOverview(binding.overview, binding.specPath);
-  const meta: Overview = {
-    version: 1,
-    specPath: binding.specPath,
-    title: /^# (.+)$/m.exec(specText)?.[1]?.trim() ?? binding.specKey,
-    revision: rev,
-    currentRevision: rev,
-    observedAt: null,
-    baseline: null,
-    scope: '尚未观测',
-    acceptance: '尚未确认',
-    planningStatus: output.status,
-    summary: output.summary,
-    runId: context.runId,
-    ...(old?.meta ?? {}),
-  };
-  meta.currentRevision = rev;
-  meta.title = /^# (.+)$/m.exec(specText)?.[1]?.trim() ?? binding.specKey;
-  meta.planningStatus = output.status;
-  meta.summary = output.summary;
-  meta.runId = context.runId;
-  if (meta.observedAt === null) meta.revision = rev;
-  const overviewAfter = overviewPage(
-    meta,
-    old?.body ?? '尚未形成执行观察。请在实施或复核时整理已有能力和验证证据。\n',
-  );
-  const rows: {
-    specKey: string;
-    specPath: string;
-    revision: number;
-    sha256: string;
-    title: string;
-    meta: Overview;
-  }[] = [];
-  for (const name of (
-    await readdir(join(context.workspacePath, 'specs'))
-  ).sort()) {
-    if (name === binding.specKey) {
-      rows.push({
-        specKey: name,
-        specPath: binding.specPath,
-        revision: rev,
-        sha256: hash,
-        title: meta.title,
-        meta,
-      });
-      continue;
-    }
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) continue;
-    const directory = join(context.workspacePath, 'specs', name);
-    if ((await ordinary(context.workspacePath, directory)) !== 'directory')
-      continue;
-    const text = await read(
-      context.workspacePath,
-      join(directory, 'README.md'),
-    );
-    if (text === null) continue;
-    const path = `specs/${name}/spec.md`;
-    const { meta: other } = parseOverview(text, path);
-    const definition = await read(
-      context.workspacePath,
-      join(directory, 'spec.md'),
-    );
-    if (definition === null || !definition.trim())
-      throw new Error(`索引中的规格不存在或为空：${path}`);
-    rows.push({
-      specKey: name,
-      specPath: path,
-      revision: revision(definition),
-      sha256: sha256(definition),
-      title: other.title,
-      meta: other,
-    });
-  }
-  const indexAfter =
-    '# 规格索引\n\n| 规格 | 当前修订 | 最近观测 | 验收范围与结果 | 适用限制 |\n|---|---|---|---|---|\n' +
-    rows
-      .map(
-        (row) =>
-          `| [${cell(row.title)}](${row.specKey}/README.md) | ${row.revision} | ${cell(row.meta.observedAt ?? '尚未观测')} | ${cell(row.meta.scope)} / ${cell(row.meta.acceptance)} | ${row.meta.planningStatus === 'fail' ? '规划受阻，尚不能实施' : row.meta.observedAt === null ? '尚未形成执行观察' : row.meta.revision !== row.revision ? '绑定定义已改变' : '—'} |`,
-      )
-      .join('\n') +
-    '\n';
+  const { overviewAfter, indexAfter, rows, rev, hash } =
+    await publicationDocuments(context, binding, specText, output);
   const saved = context.database.transaction((db) =>
     planningRepository(db).register({
       runId: context.runId,
@@ -530,10 +297,7 @@ export async function publishPlanning(
   } catch (cause) {
     try {
       context.database.transaction((db) =>
-        planningRepository(db).error(
-          saved.id,
-          cause instanceof Error ? cause.message : String(cause),
-        ),
+        planningRepository(db).error(saved.id, publicationError(cause)),
       );
     } catch (error) {
       throw new AggregateError([cause, error], '规格发布及错误保存失败', {

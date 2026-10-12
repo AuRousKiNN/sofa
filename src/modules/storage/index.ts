@@ -36,5 +36,8 @@ export {
   specificationBindings,
   specificationPublications,
   specificationIndex,
+  decompositionBindings,
+  decompositionPublications,
+  taskIndex,
 } from './schema/global.js';
 export { projectIdentity, projectConfiguration } from './schema/project.js';

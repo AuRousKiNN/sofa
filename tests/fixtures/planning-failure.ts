@@ -5,14 +5,24 @@ import { join } from 'node:path';
 import promises from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 const mode = process.env.SOFA_TEST_PLANNING_FAILURE;
-if (mode === 'register' || mode === 'conflict') {
+const table =
+  process.env.SOFA_TEST_PUBLICATION_TABLE === 'decomposition_publications'
+    ? 'decomposition_publications'
+    : 'specification_publications';
+if (mode === 'register' || mode === 'conflict' || mode === 'machine-index') {
   // 原方法依赖调用的连接；包装后通过 .call 显式保留该 this。
   // eslint-disable-next-line @typescript-eslint/unbound-method
   const prepare = DatabaseSync.prototype.prepare;
   DatabaseSync.prototype.prepare = function (sql: string) {
-    if (/^insert into ["`]?specification_publications/i.test(sql)) {
+    if (mode === 'machine-index' && /^insert into ["`]?task_index/i.test(sql))
+      throw new Error('注入任务机器索引故障');
+    if (new RegExp('^insert into ["`]?' + table, 'i').test(sql)) {
       if (mode === 'register') throw new Error('注入规格登记故障');
-      writeFileSync(join(process.cwd(), 'specs/README.md'), '人工并发修改索引');
+      if (mode === 'conflict')
+        writeFileSync(
+          join(process.cwd(), 'specs/README.md'),
+          '人工并发修改索引',
+        );
     }
     return prepare.call(this, sql);
   };
