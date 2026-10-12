@@ -16,3 +16,15 @@ export type {
   DecompositionBinding,
   DecompositionPublication,
 } from './types.js';
+
+export { createBuildDelivery } from './build.js';
+export { deliveryDetails } from './build-repository.js';
+export type {
+  DeliveryPublication,
+  DeliveryCheckpointRecord,
+} from './build-repository.js';
+export {
+  recoverPublication,
+  syncPublication,
+  rebuildDeliveryIndex,
+} from './publication.js';

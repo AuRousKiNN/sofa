@@ -39,7 +39,7 @@ input.on('line', (line) => {
     const hostPrompt = promptText.includes('\n\n宿主上下文：\n') ? promptText : state.findLast((item) => item.prompt[0].text.includes('\n\n宿主上下文：\n'))?.prompt[0].text;
     const host = step.role ? JSON.parse(hostPrompt.split('\n\n宿主上下文：\n')[1]) : null;
     const reportPath = host ? host.reportDirectory + '/' + step.role + '.md' : '';
-    const expanded = JSON.parse(JSON.stringify(step).replaceAll('$report', reportPath).replaceAll('$workspace', process.cwd()).replaceAll('$handoff', host ? host.handoffDirectory + '/plan.md' : ''));
+    const expanded = JSON.parse(JSON.stringify(step).replaceAll('$report', reportPath).replaceAll('$executionDraft', host?.target ? host.target.path + '/execution.md' : '').replaceAll('$overviewDraft', host?.target ? host.target.path + '/overview.md' : '').replaceAll('$workspace', process.cwd()).replaceAll('$handoff', host ? host.handoffDirectory + '/plan.md' : ''));
     const text = typeof expanded.output === 'string' ? expanded.output : JSON.stringify(expanded.output);
     if (host && step.report !== false) writeFileSync(reportPath, '实际角色报告：' + step.role);
     notify('item/agentMessage/delta', { threadId, turnId, itemId: 'answer', delta: text });

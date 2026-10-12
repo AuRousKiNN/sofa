@@ -124,6 +124,25 @@ export function presentDetails(details: RunDetails): void {
   console.log(
     '状态来自持久记录；running 或未记录退出不证明操作系统进程仍存活。',
   );
+  if (details.delivery.checkpoint) {
+    const delivery = details.delivery.checkpoint;
+    console.log(
+      `交付检查点：${delivery.status}；规格=${delivery.specPath}；版本=${delivery.checkpoint.version}；修复=${delivery.checkpoint.repairs}/3；补验=${delivery.checkpoint.verifications}/2`,
+    );
+    if (delivery.error) console.log(`  停止原因：${delivery.error}`);
+  }
+  for (const review of details.delivery.reviews)
+    console.log(
+      `宿主评审回执 #${review.id}：${review.contents.decision.action}；评审基线=${review.baseline}；${review.receiptPath}；${review.contents.decision.reason}`,
+    );
+  for (const publication of details.delivery.publications)
+    console.log(
+      `交付发布：${publication.executionId}；进度=${publication.state}；结束同步=${publication.finishState}；实施提交=${publication.commitSha ?? '未保存'}；同步提交=${publication.projectionCommitSha ?? '未保存'}；正式报告=${publication.contents.context.documentPath}；错误=${publication.error ?? '无'}`,
+    );
+  for (const acceptance of details.delivery.acceptances)
+    console.log(
+      `范围验收 #${acceptance.id}：整个规格 ${acceptance.specPath}；${acceptance.accepted ? '通过' : '未验收'}；评审基线=${acceptance.baseline}`,
+    );
   for (const context of details.contexts)
     console.log(
       `执行快照（宿主 #${context.hostProcessId}）：${json(context.snapshot)}`,

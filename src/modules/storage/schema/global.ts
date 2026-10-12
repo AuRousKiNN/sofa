@@ -612,3 +612,109 @@ export const taskIndex = sqliteTable(
     ),
   ],
 );
+
+// delivery 拥有专用检查点、不可变评审回执、分步发布与范围验收。
+export const deliveryCheckpoints = sqliteTable(
+  'delivery_checkpoints',
+  {
+    runId: text('run_id')
+      .primaryKey()
+      .references(() => runs.runId),
+    hostProcessId: integer('host_process_id')
+      .notNull()
+      .references(() => processRecords.id),
+    projectId: text('project_id').notNull(),
+    workspacePath: text('workspace_path').notNull(),
+    specPath: text('spec_path').notNull(),
+    status: text('status', {
+      enum: ['running', 'stopped', 'completed'],
+    }).notNull(),
+    checkpoint: text('checkpoint').notNull(),
+    facts: text('facts').notNull(),
+    error: text('error'),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    check(
+      'delivery_checkpoint_status',
+      sql`${table.status} IN ('running', 'stopped', 'completed')`,
+    ),
+  ],
+);
+export const deliveryReviews = sqliteTable('delivery_reviews', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  runId: text('run_id')
+    .notNull()
+    .references(() => runs.runId),
+  callId: integer('call_id')
+    .notNull()
+    .unique()
+    .references(() => agentCalls.id),
+  baseline: text('baseline').notNull(),
+  receiptPath: text('receipt_path').notNull(),
+  contents: text('contents').notNull(),
+});
+export const deliveryPublications = sqliteTable(
+  'delivery_publications',
+  {
+    executionId: text('execution_id').primaryKey(),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.runId),
+    state: text('state', {
+      enum: [
+        'drafting',
+        'prepared',
+        'report-written',
+        'overview-written',
+        'published',
+      ],
+    }).notNull(),
+    finishState: text('finish_state', {
+      enum: ['pending_finish', 'pending_projection', 'projected', 'synced'],
+    }).notNull(),
+    contents: text('contents').notNull(),
+    commitSha: text('commit_sha'),
+    projectionCommitSha: text('projection_commit_sha'),
+    accepted: integer('accepted', { mode: 'boolean' }),
+    finishedAt: text('finished_at'),
+    error: text('error'),
+  },
+  (table) => [
+    check(
+      'delivery_publication_state',
+      sql`${table.state} IN ('drafting', 'prepared', 'report-written', 'overview-written', 'published')`,
+    ),
+    check(
+      'delivery_finish_state',
+      sql`${table.finishState} IN ('pending_finish', 'pending_projection', 'projected', 'synced')`,
+    ),
+    check(
+      'delivery_finish_facts',
+      sql`(${table.finishState} = 'pending_finish' AND ${table.accepted} IS NULL AND ${table.finishedAt} IS NULL) OR (${table.finishState} != 'pending_finish' AND ${table.accepted} IS NOT NULL AND ${table.accepted} IN (0, 1) AND ${table.finishedAt} IS NOT NULL)`,
+    ),
+  ],
+);
+export const scopeAcceptances = sqliteTable(
+  'scope_acceptances',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    executionId: text('execution_id')
+      .notNull()
+      .unique()
+      .references(() => deliveryPublications.executionId),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.runId),
+    projectId: text('project_id').notNull(),
+    workspacePath: text('workspace_path').notNull(),
+    specPath: text('spec_path').notNull(),
+    baseline: text('baseline').notNull(),
+    accepted: integer('accepted', { mode: 'boolean' }).notNull(),
+    contents: text('contents').notNull(),
+    recordedAt: text('recorded_at').notNull(),
+  },
+  (table) => [
+    check('scope_acceptance_value', sql`${table.accepted} IN (0, 1)`),
+  ],
+);

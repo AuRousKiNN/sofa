@@ -4,6 +4,8 @@ import type { PlanningContext, PlanningBinding } from './types.js';
 import { ordinary, read, revision, sha256 } from './artifacts.js';
 const marker = '<!-- sofa:overview\n';
 const bodyMarker = '<!-- sofa:body -->\n';
+export const specificationIndexHeader =
+  '# 规格索引\n\n| 规格 | 当前修订 | 最近观测 | 验收范围与结果 | 适用限制 | 任务定义 |\n|---|---|---|---|---|---|\n';
 function object(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value))
     throw new Error('概览必须是对象');
@@ -116,7 +118,11 @@ export function parseOverview(
   // 已逐项验证 Overview 的字段；正文原样保留，规划不改写已有执行观察。
   return { meta: row as Overview, body: text.slice(body + bodyMarker.length) };
 }
-function overviewPage(meta: Overview, body: string, hash: string): string {
+export function overviewPage(
+  meta: Overview,
+  body: string,
+  hash: string,
+): string {
   const stale =
     meta.currentRevision !== meta.revision
       ? '\n\n当前规格 revision 已改变；以上执行观察对应旧定义。'
@@ -143,6 +149,12 @@ export async function publicationDocuments(
   specText: string,
   planning?: { status: 'success' | 'fail'; summary: string },
   decomposition?: TaskNavigation,
+  observation?: {
+    observedAt: string;
+    baseline: string;
+    acceptance: string;
+    body: string;
+  },
 ) {
   const rev = revision(specText),
     hash = sha256(specText);
@@ -177,9 +189,18 @@ export async function publicationDocuments(
   meta.runId = context.runId;
   if (decomposition) meta.decomposition = decomposition;
   if (meta.observedAt === null) meta.revision = rev;
+  if (observation) {
+    meta.observedAt = observation.observedAt;
+    meta.baseline = observation.baseline;
+    meta.acceptance = observation.acceptance;
+    meta.scope = '整个规格';
+    meta.revision = rev;
+  }
   const overviewAfter = overviewPage(
     meta,
-    old?.body ?? '尚未形成执行观察。请在实施或复核时整理已有能力和验证证据。\n',
+    observation?.body ??
+      old?.body ??
+      '尚未形成执行观察。请在实施或复核时整理已有能力和验证证据。\n',
     hash,
   );
   const rows: {
@@ -231,7 +252,7 @@ export async function publicationDocuments(
     });
   }
   const indexAfter =
-    '# 规格索引\n\n| 规格 | 当前修订 | 最近观测 | 验收范围与结果 | 适用限制 | 任务定义 |\n|---|---|---|---|---|---|\n' +
+    specificationIndexHeader +
     rows
       .map(
         (row) =>

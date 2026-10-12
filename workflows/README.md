@@ -6,7 +6,7 @@
 
 实际流程与共用源码由人或 agent 单独安装维护，主包不承担复制或更新。tsx 负责运行时加载；类型检查使用本目录的独立 tsconfig，不由 tsx 执行。
 
-2.4 已实现宿主 workflows Module。实际入口为安装目录顶层的 `.ts` 文件，共用源码置于 `common/` 等子目录；使用 `sofa workflow list` 查看来源限定名称，列表不执行源码。具名 `options(registrar)` 与 `workspaceAccess(input)` 的类型通过主包导出，注册方法及公共保留名称见[工作流加载 Interface](../docs/decisions/workflows-interface.md)。probe 是阶段 0 的技术探针，quality 按 3.3 接入，scout/prompt 按 4.5 接入，plan 按 5.1、decompose 按 5.2、plan-decompose 按 5.3 接入；其他业务工作流随后续阶段实现。
+2.4 已实现宿主 workflows Module。实际入口为安装目录顶层的 `.ts` 文件，共用源码置于 `common/` 等子目录；使用 `sofa workflow list` 查看来源限定名称，列表不执行源码。具名 `options(registrar)` 与 `workspaceAccess(input)` 的类型通过主包导出，注册方法及公共保留名称见[工作流加载 Interface](../docs/decisions/workflows-interface.md)。probe 是阶段 0 的技术探针，quality 按 3.3 接入，scout/prompt 按 4.5 接入，plan 按 5.1、decompose 按 5.2、plan-decompose 按 5.3、build 的已有规格目标按 6.1 接入；其他业务工作流随后续阶段实现。
 
 ## quality 的独立安装与调用
 
@@ -110,3 +110,26 @@ sofa runs logs <run-id>
 planner 失败或规划发布故障阻止拆分，合法受阻规格的登记不改变失败；拆分失败保留已完成规划，整体仍失败。交界取消及索引故障保留阶段、调用、文件和实际发布进度，show/logs 可分别查询。已有任务集合登记的运行 ID 在 planner 启动前拒绝，修订用新 ID；普通复用不提供发布恢复。
 
 多任务产出后结束，不进入实施、自动提交或持续等待。操作分流见 [plan-decompose 指南](../.agents/skills/sofa/cookbooks/plan-decompose.md)，阶段证据见 [5.3 记录](../docs/implementation-sequence/stage-5.md#53-实现与验证)。
+
+## build 的独立安装与调用
+
+按仓库布局单独安装 build.ts、common/delivery.ts、common/role-output.ts 及 prompts/builder.md、scout.md、reviewer.md、documenter.md，安装目录声明 ESM。主包和源码使用提供 6.1 公开类型的同一版本；更新合并既有定制。启用 scout 调查委派时，按上节准备实际执行树的角色文件；builder/reviewer/documenter 禁用委派。主程序发布包继续排除独立源码，不自动安装。
+
+项目须已初始化，已有规格使用无链接、非空、revision 合法的 specs/<key>/spec.md，质量配置提供真实 test 及其余适用命令；不适用项保留理由。执行树有 HEAD，已有脏改动属于检查、评审及批准后的整体提交集合。已有数据库需按实际现场核查、备份并显式维护到新迁移，普通启动不会自动升级。
+
+```sh
+sofa run global:build --spec specs/search/spec.md
+sofa run project:build --spec specs/search/spec.md --cwd ../other-worktree
+sofa run global:build --spec specs/search/spec.md --new-worktree
+sofa runs show <run-id>
+sofa runs logs <run-id>
+sofa index --cwd ../other-worktree
+sofa recover --run-id <run-id> --execution-id <execution-id>
+sofa sync --run-id <run-id>
+```
+
+规格交付最多修复三轮、补验两轮；检查失败不能被 reviewer 批准覆盖。人工、规格、环境或外部阻塞保存责任与解除条件后交接退出。documenter 只写本机两份正文，宿主发布正式执行报告、概览/索引和交接副本。批准路径提交实施与正式文档，再保存范围验收及同步提交；交接不自动提交。独立输出和机器验收不进入 Git。
+
+show 分别显示 stopped/completed、已耗预算、评审回执、发布及结束同步、提交 SHA 和范围验收。报告已发布不代表验收或运行成功。recover 只补齐已保存并验证的发布；sync 只同步确定结束事实，未知结束结果拒绝。两者从来源定位原树，不调用模型或重新 finish，保持原运行失败；概览/索引冲突保护人工修改。辅助命令遇到原树占用立即拒绝。
+
+本片只支持已有规格目标，运行 ID 为新建。直接请求、任务目标和 resume/retry 尚不可用；合法 stopped 现场为 6.2 提供基础。取消沿用当前终端 Ctrl+C、第二次升级与占用收尾，保留实际工作树和改动。详细合同见[规格交付](../docs/decisions/specification-delivery-interface.md)，外层操作见[build 指南](../.agents/skills/sofa/cookbooks/build.md)。

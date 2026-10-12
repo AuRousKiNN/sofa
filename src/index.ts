@@ -1,4 +1,13 @@
 export type {
+  DeliveryWorkflow,
+  DeliveryCheckpoint,
+  DeliveryBuildOutput,
+  DeliveryReviewOutput,
+  DeliveryBlocker,
+  DeliveryDocumentOutput,
+  DeliveryDecision,
+  DeliveryChanges,
+  DeliveryDocumentContext,
   AgentRole,
   AgentOutput,
   AgentCall,

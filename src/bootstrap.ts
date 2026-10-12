@@ -5,6 +5,16 @@ import {
   createConfiguration,
   validateQualityConfiguration,
 } from './modules/configuration/index.js';
+import {
+  acquireResources,
+  releaseResources,
+} from './modules/coordination/index.js';
+import {
+  deliveryDetails,
+  recoverPublication,
+  syncPublication,
+  rebuildDeliveryIndex,
+} from './modules/delivery/index.js';
 import { createChecks } from './modules/checks/index.js';
 import { createAgents } from './modules/agents/index.js';
 import type { Configuration } from './modules/configuration/index.js';
@@ -281,4 +291,136 @@ export async function workflowHelp(
       return (await createWorkflows({ globalDirectory }).load(workflow)).help();
     throw cause;
   }
+}
+
+/** 文档辅助命令拥有独立受管进程范围和原树占用，不创建新的业务运行。 */
+export async function maintainDelivery(options: {
+  action: 'index' | 'recover' | 'sync';
+  directory: string;
+  runId?: string;
+  executionId?: string;
+}): Promise<unknown> {
+  const database = globalDatabase();
+  const errors: unknown[] = [];
+  let scope,
+    acquired = false,
+    result: unknown;
+  try {
+    scope = createProcessScope({
+      database,
+      runId: `delivery-command-${randomUUID()}`,
+    });
+    const workspaces = createWorkspaces({ processes: scope });
+    const projects = createProjects({ globalDatabase: database, workspaces });
+    const prior = options.runId
+      ? deliveryDetails(database, options.runId)
+      : null;
+    const checkpoint = prior?.checkpoint;
+    if (options.action !== 'index' && !checkpoint)
+      throw new Error('来源运行没有规格交付检查点');
+    const workspace = await workspaces.inspect(
+      checkpoint?.workspacePath ?? options.directory,
+    );
+    const project = await projects.locate(workspace.workspacePath);
+    if (checkpoint && project.projectId !== checkpoint.projectId)
+      throw new Error('来源交付项目归属改变');
+    const claim = acquireResources(database, {
+      host: scope.host,
+      resources: [
+        {
+          resource: {
+            kind: 'workspace',
+            projectId: project.projectId,
+            path: workspace.workspacePath,
+          },
+          access: 'write',
+        },
+      ],
+    });
+    if (claim.status === 'conflict')
+      throw new Error(
+        '执行工作树仍有运行占用，不能执行发布维护：' +
+          JSON.stringify(claim.conflicts),
+      );
+    acquired = true;
+    const context = {
+      database,
+      runId: options.runId ?? scope.host.runId,
+      hostProcessId: scope.host.id,
+      projectId: project.projectId,
+      workspacePath: workspace.workspacePath,
+      signal: new AbortController().signal,
+    };
+    if (options.action === 'recover') {
+      if (!options.executionId || !/^[A-Za-z0-9_-]+$/.test(options.executionId))
+        throw new Error('recover 需要合法 execution ID');
+      const publication = await recoverPublication(
+        context,
+        options.executionId,
+      );
+      result = {
+        state: publication.state,
+        executionId: publication.executionId,
+        documentPath: publication.contents.context.documentPath,
+        finishState: publication.finishState,
+      };
+    } else if (options.action === 'sync') {
+      await syncPublication(context, workspaces);
+      result = { state: 'synced', runId: options.runId };
+    } else {
+      const pending = await rebuildDeliveryIndex(context);
+      const history = listRuns(database, project.projectId)
+        .filter((run) => run.workspacePath === workspace.workspacePath)
+        .flatMap((run) =>
+          deliveryDetails(database, run.runId)
+            .publications.filter(
+              (publication) =>
+                publication.state !== 'published' ||
+                publication.finishState !== 'synced',
+            )
+            .map((publication) => ({
+              runId: run.runId,
+              executionId: publication.executionId,
+              state: publication.state,
+              finishState: publication.finishState,
+            })),
+        );
+      result = {
+        index: join(workspace.workspacePath, 'specs/README.md'),
+        pending,
+        unfinished: history,
+      };
+    }
+  } catch (cause) {
+    errors.push(cause);
+  } finally {
+    if (scope) {
+      try {
+        const closure = await scope.close();
+        if (!closure.childrenExited)
+          errors.push(new Error('文档辅助命令的受管进程退出未确认'));
+        if (acquired && closure.childrenExited) {
+          const released = releaseResources(database, {
+            host: scope.host,
+            closure,
+          });
+          if (released.status !== 'released')
+            errors.push(new Error('文档辅助命令的工作树占用未释放'));
+        }
+      } catch (cause) {
+        errors.push(cause);
+      }
+    }
+    try {
+      database.close();
+    } catch (cause) {
+      errors.push(cause);
+    }
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length)
+    throw new AggregateError(errors, '文档辅助操作与收尾失败', {
+      cause: errors[0],
+    });
+  return result;
 }

@@ -490,6 +490,89 @@ export function createWorkspaces(options: WorkspacesOptions): Workspaces {
   }
 
   return {
+    async changes(workspacePath, base, execution = {}) {
+      absolute(workspacePath);
+      const baseline = output(
+        await git(['rev-parse', 'HEAD'], workspacePath, 'changes', execution),
+      );
+      const from = base ?? baseline;
+      if (!/^[a-f0-9]{40,64}$/.test(from))
+        throw new TypeError('差异基线必须是完整提交 SHA');
+      const tracked = await git(
+        ['diff', '--name-only', '-z', from, '--'],
+        workspacePath,
+        'changes',
+        execution,
+      );
+      const untracked = await git(
+        ['ls-files', '--others', '--exclude-standard', '-z'],
+        workspacePath,
+        'changes',
+        execution,
+      );
+      const diff = await git(
+        ['diff', from, '--'],
+        workspacePath,
+        'changes',
+        execution,
+      );
+      return {
+        baseline,
+        base: from,
+        changedFiles: [
+          ...new Set(
+            (tracked.stdout + untracked.stdout).split('\0').filter(Boolean),
+          ),
+        ],
+        diff: diff.stdout,
+      };
+    },
+    async commit(workspacePath, message, paths, execution = {}) {
+      absolute(workspacePath);
+      text(message, '提交信息');
+      const changed: string[] = [];
+      for (const path of new Set(paths)) {
+        if (
+          !path ||
+          path.includes('\0') ||
+          isAbsolute(path) ||
+          path.split('/').some((part) => !part || part === '.' || part === '..')
+        )
+          throw new TypeError('提交路径必须是工作区相对路径');
+        const status = await git(
+          ['--literal-pathspecs', 'status', '--porcelain', '-z', '--', path],
+          workspacePath,
+          'commit',
+          execution,
+        );
+        if (status.stdout) changed.push(path);
+      }
+      if (changed.length) {
+        await git(
+          ['--literal-pathspecs', 'add', '-A', '--', ...changed],
+          workspacePath,
+          'commit',
+          execution,
+        );
+        await git(
+          [
+            '--literal-pathspecs',
+            'commit',
+            '--only',
+            '-m',
+            message,
+            '--',
+            ...changed,
+          ],
+          workspacePath,
+          'commit',
+          execution,
+        );
+      }
+      return output(
+        await git(['rev-parse', 'HEAD'], workspacePath, 'commit', execution),
+      );
+    },
     inspect,
     inspectProject,
     plan,

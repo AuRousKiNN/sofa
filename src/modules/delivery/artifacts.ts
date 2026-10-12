@@ -62,7 +62,7 @@ export function revision(text: string): number {
 }
 /** 临时文件与目标同目录，发布前核对原内容；角色快照之外执行。 */
 export async function replace(
-  context: PlanningContext,
+  context: Pick<PlanningContext, 'workspacePath' | 'signal'>,
   path: string,
   before: string | null,
   after: string,

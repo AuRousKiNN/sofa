@@ -169,6 +169,7 @@ export interface PhaseContext {
   call<T extends AgentOutput>(options: AgentCall<T>): Promise<T>;
   /** 默认执行全部适用登记；显式选择也须包含全部必跑项，禁止自由文本命令。 */
   checks(names?: readonly string[]): Promise<QualityResult>;
+  readonly delivery: DeliveryWorkflow;
   log(payload: WorkflowValue): void;
 }
 export interface FinishOptions {
@@ -197,3 +198,113 @@ export type Workflow = (
   context: RunContext,
   input: WorkflowInput,
 ) => Promise<0 | 1 | 2>;
+
+/** 6.1 的专用规格交付合同；阶段结果仍是纯业务返回，机器关联由宿主管理。 */
+export interface DeliveryBuildOutput extends AgentOutput {
+  readonly commitMessage: string;
+}
+export interface DeliveryBlocker {
+  readonly id: string;
+  readonly kind:
+    | 'implementation'
+    | 'test_implementation'
+    | 'check_execution'
+    | 'spec_conflict'
+    | 'ticket_conflict'
+    | 'environment'
+    | 'manual_validation'
+    | 'external_regression'
+    | 'protocol_issue';
+  readonly owner:
+    | 'builder'
+    | 'quality'
+    | 'planner'
+    | 'decomposer'
+    | 'environment'
+    | 'human'
+    | 'external';
+  readonly description: string;
+  readonly basis: readonly string[];
+  readonly trigger: string;
+  readonly consequence: string;
+  readonly evidence: readonly string[];
+  readonly closure: string;
+  readonly handoff: string;
+  readonly checks: readonly string[];
+  readonly preconditions: string;
+  readonly steps: readonly string[];
+  readonly passCriteria: string;
+  readonly affectedTickets: readonly string[];
+  readonly invalidatedEvidence: readonly string[];
+}
+export interface DeliveryReviewOutput extends AgentOutput {
+  readonly approved: boolean;
+  readonly findings: readonly {
+    readonly requirement: string;
+    readonly met: boolean;
+    readonly evidence: string;
+  }[];
+  readonly blocking: readonly DeliveryBlocker[];
+  readonly requiredVerification: readonly {
+    readonly id: string;
+    readonly description: string;
+    readonly satisfied: boolean;
+    readonly evidence: readonly string[];
+  }[];
+}
+export interface DeliveryDocumentOutput extends AgentOutput {
+  readonly executionDraftPath: string;
+  readonly overviewDraftPath: string;
+  readonly documentedFiles: readonly string[];
+  readonly commitMessage: string;
+}
+export interface DeliveryCheckpoint {
+  readonly version: 1;
+  readonly specPath: string;
+  readonly prompt: string;
+  readonly buildBase: string;
+  readonly repairs: number;
+  readonly verifications: number;
+  readonly requiredChecks: readonly string[];
+  readonly build: DeliveryBuildOutput | null;
+  readonly previousReview: DeliveryReviewOutput | null;
+  readonly checks: readonly QualityCheckResult[];
+}
+export interface DeliveryDecision {
+  readonly action: 'approve' | 'repair' | 'verify' | 'handoff';
+  readonly owners: readonly string[];
+  readonly checks: readonly string[];
+  readonly reason: string;
+  readonly receiptPath: string;
+}
+export interface DeliveryChanges {
+  readonly baseline: string;
+  readonly buildBase: string;
+  readonly changedFiles: readonly string[];
+  readonly diffPath: string;
+}
+export interface DeliveryDocumentContext {
+  readonly executionId: string;
+  readonly executionDraftPath: string;
+  readonly overviewDraftPath: string;
+  readonly documentPath: string;
+  readonly specPath: string;
+  readonly specText: string;
+  readonly overview: string | null;
+  readonly history: readonly string[];
+  readonly changes: DeliveryChanges;
+  readonly checks: readonly QualityCheckResult[];
+  readonly review: DeliveryReviewOutput;
+  readonly decision: DeliveryDecision;
+}
+export interface DeliveryWorkflow {
+  /** 绑定执行工作树中的已有规格并保存初始专用检查点。 */
+  start(this: void, spec: string, prompt?: string): Promise<DeliveryCheckpoint>;
+  /** 预算和结果整体保存；不能用声明结果代替真实调用或检查。 */
+  save(this: void, checkpoint: DeliveryCheckpoint): Promise<void>;
+  changes(this: void): Promise<DeliveryChanges>;
+  /** 保存宿主评审回执，按真实检查与已耗预算确定修复、补验或交接。 */
+  route(this: void, review: DeliveryReviewOutput): Promise<DeliveryDecision>;
+  documentContext(this: void): Promise<DeliveryDocumentContext>;
+  publish(this: void, document: DeliveryDocumentOutput): Promise<void>;
+}

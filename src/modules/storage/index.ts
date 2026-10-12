@@ -39,5 +39,9 @@ export {
   decompositionBindings,
   decompositionPublications,
   taskIndex,
+  deliveryCheckpoints,
+  deliveryReviews,
+  deliveryPublications,
+  scopeAcceptances,
 } from './schema/global.js';
 export { projectIdentity, projectConfiguration } from './schema/project.js';

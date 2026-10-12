@@ -1,5 +1,6 @@
 import { open } from 'node:fs/promises';
 import {
+  deliveryDetails,
   listDecompositionPublications,
   listSpecificationPublications,
 } from '../delivery/index.js';
@@ -40,6 +41,7 @@ import type {
 } from './records.js';
 
 export interface RunDetails {
+  readonly delivery: ReturnType<typeof deliveryDetails>;
   readonly decompositions: readonly DecompositionPublication[];
   readonly specifications: readonly SpecificationPublication[];
   readonly run: RunRecord;
@@ -119,6 +121,7 @@ export function getRunDetails(
     );
     return {
       run,
+      delivery: deliveryDetails(database, runId),
       specifications: listSpecificationPublications(database, runId),
       decompositions: listDecompositionPublications(database, runId),
       contexts,

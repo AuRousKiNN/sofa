@@ -71,7 +71,14 @@ export interface WorkspaceCommand {
 
 export class WorkspaceError extends Error {
   constructor(
-    readonly operation: 'inspect' | 'plan' | 'create' | 'prepare' | 'protect',
+    readonly operation:
+      | 'inspect'
+      | 'plan'
+      | 'create'
+      | 'prepare'
+      | 'protect'
+      | 'changes'
+      | 'commit',
     readonly path: string,
     message: string,
     readonly command: WorkspaceCommand | null = null,
@@ -137,7 +144,27 @@ export interface WorkspaceProtection {
   close(): Promise<void>;
 }
 
+export interface WorkspaceChanges {
+  readonly baseline: string;
+  readonly base: string;
+  readonly changedFiles: readonly string[];
+  readonly diff: string;
+}
 export interface Workspaces {
+  /** 从实际 HEAD/工作树取差异，包含 Git 可见未跟踪文件。 */
+  changes(
+    workspacePath: string,
+    base?: string,
+    options?: WorkspaceExecutionOptions,
+  ): Promise<WorkspaceChanges>;
+  /** 只提交指定的实际改动路径；无改动返回当前 HEAD，保留其他暂存内容。 */
+  commit(
+    workspacePath: string,
+    message: string,
+    paths: readonly string[],
+    options?: WorkspaceExecutionOptions,
+  ): Promise<string>;
+
   /** 快照真实文件与 index；失败清理部分备份，调用者管理成功快照生命周期。 */
   protect(options: WorkspaceProtectionOptions): Promise<WorkspaceProtection>;
   /** 只读识别；非 Git、bare 仓库、路径或 Git 错误抛 WorkspaceError。 */

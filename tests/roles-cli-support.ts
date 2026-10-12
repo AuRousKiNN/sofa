@@ -27,6 +27,7 @@ export function roleEnvironment(t: TestContext) {
       'plan.ts',
       'decompose.ts',
       'plan-decompose.ts',
+      'build.ts',
       'common',
       'prompts',
     ])
@@ -54,16 +55,21 @@ export function roleEnvironment(t: TestContext) {
       'agents',
       JSON.stringify(
         Object.fromEntries(
-          ['scout', 'builder', 'reviewer', 'decomposer', 'planner'].map(
-            (role) => [
-              role,
-              {
-                model: 'test-model',
-                thinking: 'high',
-                subagents: { enabled: false },
-              },
-            ],
-          ),
+          [
+            'scout',
+            'builder',
+            'reviewer',
+            'decomposer',
+            'planner',
+            'documenter',
+          ].map((role) => [
+            role,
+            {
+              model: 'test-model',
+              thinking: 'high',
+              subagents: { enabled: false },
+            },
+          ]),
         ),
       ),
     ],

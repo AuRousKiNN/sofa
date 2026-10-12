@@ -1,4 +1,9 @@
-import type { AgentOutput, WorkflowValue } from 'sofa';
+import type {
+  AgentOutput,
+  WorkflowValue,
+  DeliveryReviewOutput,
+  DeliveryDocumentOutput,
+} from 'sofa';
 
 export interface PlanOutput extends AgentOutput {
   readonly specPath: string;
@@ -13,12 +18,8 @@ export interface ScoutOutput extends AgentOutput {
 export interface BuildOutput extends AgentOutput {
   readonly commitMessage: string;
 }
-export interface ReviewOutput extends AgentOutput {
-  readonly approved: boolean;
-  readonly findings: readonly WorkflowValue[];
-  readonly blocking: readonly WorkflowValue[];
-  readonly requiredVerification: readonly WorkflowValue[];
-}
+export type ReviewOutput = DeliveryReviewOutput;
+export type DocumentOutput = DeliveryDocumentOutput;
 export interface DecomposeOutput extends AgentOutput {
   readonly outcome:
     'ready' | 'needs_spec_revision' | 'needs_decision' | 'artifact_error';
@@ -32,6 +33,7 @@ type RoleOutputs = {
   builder: BuildOutput;
   reviewer: ReviewOutput;
   decomposer: DecomposeOutput;
+  documenter: DocumentOutput;
 };
 
 type Schema = {
@@ -124,6 +126,13 @@ const schemas = {
         evidence: strings,
       }),
     ),
+  }),
+  documenter: object({
+    ...envelope,
+    executionDraftPath: nonempty,
+    overviewDraftPath: nonempty,
+    documentedFiles: strings,
+    commitMessage: text,
   }),
   decomposer: object({
     ...envelope,

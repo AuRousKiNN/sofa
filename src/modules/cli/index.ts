@@ -26,6 +26,12 @@ import {
 } from './presentation.js';
 
 export interface CliServices {
+  maintainDelivery(options: {
+    action: 'index' | 'recover' | 'sync';
+    directory: string;
+    runId?: string;
+    executionId?: string;
+  }): Promise<unknown>;
   executeWorkflow(options: ExecuteRunOptions): Promise<RunExecutionResult>;
   workflowHelp(
     startupDirectory: string,
@@ -180,6 +186,60 @@ export async function runCli(
           ? (interrupts.exitCode() ?? executionCode)
           : executionCode;
       });
+    });
+  program
+    .command('index')
+    .description('重建执行工作树规格索引并提示未完成发布或同步')
+    .option('--cwd <目录>', '选择已有执行工作树')
+    .action(async (flags: { cwd?: string }) => {
+      console.log(
+        JSON.stringify(
+          await services.maintainDelivery({
+            action: 'index',
+            directory: directory(flags.cwd),
+          }),
+          null,
+          2,
+        ),
+      );
+    });
+  program
+    .command('recover')
+    .description('按保存并验证的内容补齐正式文档发布，不调用模型或交付 finish')
+    .requiredOption('--run-id <ID>', '来源运行 ID')
+    .requiredOption('--execution-id <ID>', '正式报告 execution ID')
+    .action(async (flags: { runId: string; executionId: string }) => {
+      findRun(flags.runId);
+      console.log(
+        JSON.stringify(
+          await services.maintainDelivery({
+            action: 'recover',
+            directory: startupDirectory,
+            runId: flags.runId,
+            executionId: flags.executionId,
+          }),
+          null,
+          2,
+        ),
+      );
+    });
+  program
+    .command('sync')
+    .description('同步确定的结束事实与已有范围验收，不重新执行 finish')
+    .requiredOption('--run-id <ID>', '来源运行 ID')
+    .action(async (flags: { runId: string }) => {
+      findRun(flags.runId);
+      console.log(
+        JSON.stringify(
+          await services.maintainDelivery({
+            action: 'sync',
+            directory: startupDirectory,
+            runId: flags.runId,
+          }),
+          null,
+          2,
+        ),
+      );
     });
   const history = program
     .command('runs')

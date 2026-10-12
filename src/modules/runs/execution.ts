@@ -23,6 +23,7 @@ import {
   prepareDecomposition,
   decompositionGate,
   publishDecomposition,
+  createBuildDelivery,
 } from '../delivery/index.js';
 import type {
   DecompositionBinding,
@@ -168,6 +169,8 @@ class Execution {
           ? 0
           : 1;
   }
+  private readonly delivery: ReturnType<typeof createBuildDelivery>;
+  private finishing: Promise<0 | 1> | null = null;
   readonly context: RunContext;
   constructor(
     private readonly database: StorageDatabase,
@@ -181,7 +184,19 @@ class Execution {
     private readonly globalWorkflowsDirectory: string,
     private readonly forceSignal: AbortSignal | undefined,
     private readonly progress: (progress: RunProgress) => void,
+    workspaces: Workspaces,
   ) {
+    this.delivery = createBuildDelivery({
+      database,
+      runId: scope.host.runId,
+      hostProcessId: scope.host.id,
+      projectId,
+      workspacePath: saved.workspacePath,
+      dataPath: saved.dataPath,
+      configuration: environment.configuration.values,
+      workspaces,
+      signal: controller.signal,
+    });
     this.context = Object.freeze({
       runId: scope.host.runId,
       signal: controller.signal,
@@ -202,7 +217,45 @@ class Execution {
       ) => this.phase(info, execute),
       finish: (options: FinishOptions = {}) => {
         try {
-          return Promise.resolve(this.seal(options));
+          this.guard();
+          if (this.finishing || this.pending.size)
+            this.misuse('finish 不能并发或在阶段未结束时调用');
+          const task = (async () => {
+            let final = options;
+            if (this.delivery.active) {
+              if (options.accepted !== undefined)
+                this.misuse('交付验收由宿主核查，不接受工作流覆盖 accepted');
+              final = await this.phase(
+                {
+                  name: 'delivery_finish',
+                  kind: 'code',
+                  owner: 'delivery',
+                  description:
+                    '提交已验证实施与文档，保存范围验收并同步概览和索引',
+                },
+                async (phase) => {
+                  const result = await this.delivery.finish();
+                  phase.log({
+                    accepted: result.accepted,
+                    reason: result.reason,
+                  });
+                  return result;
+                },
+              );
+            }
+            return this.seal(final);
+          })();
+          this.finishing = task;
+          task.then(
+            () => {
+              this.finishing = null;
+            },
+            (cause: unknown) => {
+              this.finishing = null;
+              this.fail(cause, 'delivery-finish');
+            },
+          );
+          return task;
         } catch (cause) {
           return this.rejected<0 | 1>(cause, 'interface');
         }
@@ -348,8 +401,49 @@ class Execution {
         let available = true;
         const checkTasks = new Set<Promise<QualityResult>>();
         const callTasks = new Set<Promise<unknown>>();
+        const deliveryTasks = new Set<Promise<unknown>>();
+        const deliveryOperation =
+          <A extends unknown[], R>(method: (...args: A) => Promise<R>) =>
+          (...args: A): Promise<R> => {
+            let task: Promise<R>;
+            try {
+              this.guard();
+              if (
+                !available ||
+                validated.kind !== 'code' ||
+                this.context.workspaceAccess !== 'write' ||
+                callTasks.size ||
+                checkTasks.size ||
+                deliveryTasks.size
+              )
+                this.misuse('交付能力仅用于独占的 code 阶段，且须顺序等待');
+              task = method(...args);
+            } catch (cause) {
+              task = this.rejected<R>(cause, 'delivery');
+            }
+            deliveryTasks.add(task);
+            task.then(
+              () => deliveryTasks.delete(task),
+              (cause: unknown) => {
+                deliveryTasks.delete(task);
+                this.fail(cause, 'delivery', phase.id);
+              },
+            );
+            return task;
+          };
+        const delivery: PhaseContext['delivery'] = {
+          start: deliveryOperation(this.delivery.workflow.start),
+          save: deliveryOperation(this.delivery.workflow.save),
+          changes: deliveryOperation(this.delivery.workflow.changes),
+          route: deliveryOperation(this.delivery.workflow.route),
+          documentContext: deliveryOperation(
+            this.delivery.workflow.documentContext,
+          ),
+          publish: deliveryOperation(this.delivery.workflow.publish),
+        };
         const handle: PhaseContext = Object.freeze({
           signal: this.controller.signal,
+          delivery,
           call: <T extends AgentOutput>(options: AgentCall<T>): Promise<T> => {
             try {
               this.guard();
@@ -369,7 +463,7 @@ class Execution {
               )
                 this.misuse('角色阶段 owner 必须是已知角色');
               if (!this.agents) this.misuse('本次运行未组装角色调用能力');
-              if (callTasks.size || checkTasks.size)
+              if (callTasks.size || checkTasks.size || deliveryTasks.size)
                 this.misuse('同一阶段不能并发执行角色与检查');
               const task = this.agentCall(
                 {
@@ -429,7 +523,7 @@ class Execution {
             try {
               this.guard();
               if (!available) this.misuse('阶段结束后不能继续使用该阶段能力');
-              if (checkTasks.size || callTasks.size)
+              if (checkTasks.size || callTasks.size || deliveryTasks.size)
                 this.misuse('同一阶段不能并发执行角色与检查');
               const task = this.checks.run(
                 {
@@ -477,6 +571,7 @@ class Execution {
           const result = await execute(handle);
           if (checkTasks.size) this.misuse('阶段返回时仍有未等待的检查');
           if (callTasks.size) this.misuse('阶段返回时仍有未等待的角色调用');
+          if (deliveryTasks.size) this.misuse('阶段返回时仍有未等待的交付操作');
           if (this.failure) throw this.failure.cause;
           this.guard();
           const json = encode(result === undefined ? null : result);
@@ -497,13 +592,17 @@ class Execution {
             : 'fail';
           this.fail(cause, 'phase', phase.id);
           if (
-            (checkTasks.size || callTasks.size) &&
+            (checkTasks.size || callTasks.size || deliveryTasks.size) &&
             !this.controller.signal.aborted
           )
             this.controller.abort(
               new RunUsageError('阶段已结束，取消尚未完成的角色调用或检查'),
             );
-          await Promise.allSettled([...checkTasks, ...callTasks]);
+          await Promise.allSettled([
+            ...checkTasks,
+            ...callTasks,
+            ...deliveryTasks,
+          ]);
           try {
             this.database.transaction((db) =>
               factsRepository(db).endPhase(
@@ -545,6 +644,7 @@ class Execution {
   ): Promise<T> {
     const agents = this.agents;
     if (!agents) throw new RunUsageError('本次运行未组装角色调用能力');
+    options = await this.delivery.options(context.role, options);
     let binding: PlanningBinding | undefined;
     let decomposition: DecompositionBinding | undefined;
     const planning: PlanningContext = {
@@ -592,6 +692,7 @@ class Execution {
     }
     const target = binding;
     const taskTarget = decomposition;
+    const thisDelivery = this.delivery;
     let callId: number | undefined;
     let result: T;
     try {
@@ -600,6 +701,7 @@ class Execution {
           ...context,
           onRecord(record, db) {
             context.onRecord(record, db);
+            thisDelivery.bindCall(record, db);
             callId = record.id;
           },
         },
@@ -745,6 +847,10 @@ class Execution {
     return this.code;
   }
   async returned(result: unknown): Promise<void> {
+    if (this.finishing) {
+      this.fail(new RunUsageError('工作流未等待 finish 完成'), 'interface');
+      await Promise.allSettled([this.finishing]);
+    }
     if (
       result === 2 &&
       this.state === 'open' &&
@@ -777,6 +883,13 @@ class Execution {
       );
     if (this.controller.signal.aborted && !this.failure)
       this.fail(this.controller.signal.reason, 'cancel');
+  }
+  checkpointStopped(): void {
+    try {
+      this.delivery.stop(this.outcome.status, this.outcome.reason);
+    } catch (cause) {
+      this.cleanup(cause, 'delivery-checkpoint-stop');
+    }
   }
   async stop(): Promise<void> {
     this.state = 'closed';
@@ -972,6 +1085,7 @@ export async function executeRun(
         dependencies.globalWorkflowsDirectory,
         options.forceSignal,
         options.onProgress ?? (() => {}),
+        services.workspaces,
       );
       execution.notify({
         kind: 'started',
@@ -1030,6 +1144,7 @@ export async function executeRun(
         else earlyCleanup.push(cause);
       }
     }
+    if (execution) execution.checkpointStopped();
     if (execution && scope && closure) {
       try {
         finish = finishRun(dependencies.database, {
@@ -1039,6 +1154,14 @@ export async function executeRun(
         });
       } catch (cause) {
         execution.cleanup(cause, 'finish-transaction');
+      }
+      if (finish?.status !== 'finished') {
+        if (finish?.status === 'retained')
+          execution.cleanup(
+            new Error('运行结束事务未确认：' + finish.reason),
+            'finish-transaction',
+          );
+        execution.checkpointStopped();
       }
     }
     options.signal?.removeEventListener('abort', abort);
