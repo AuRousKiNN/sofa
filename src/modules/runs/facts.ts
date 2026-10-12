@@ -1,5 +1,6 @@
 import type { StorageDatabase } from '../storage/index.js';
 import { getCheckRecord } from '../checks/index.js';
+import { getAgentCall } from '../agents/index.js';
 import type { RunCheckRecord } from './records.js';
 import { factsRepository } from './facts-repository.js';
 function repository(database: StorageDatabase) {
@@ -50,5 +51,24 @@ export function listRunChecks(
       )
         throw new Error('运行检查关联损坏');
       return { ...link, check };
+    });
+}
+
+export function listRunAgentCalls(
+  database: StorageDatabase,
+  runId: string,
+  hostProcessId?: number,
+) {
+  return repository(database)
+    .agentCalls(runId, hostProcessId)
+    .map((link) => {
+      const call = getAgentCall(database, link.callId);
+      if (
+        !call ||
+        call.hostProcessId !== link.hostProcessId ||
+        call.runId !== link.runId
+      )
+        throw new Error('运行角色调用关联损坏');
+      return { ...link, call };
     });
 }

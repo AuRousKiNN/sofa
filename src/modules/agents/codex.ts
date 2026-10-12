@@ -303,6 +303,12 @@ export async function executeCodexTurn(
     );
     version = match?.[1] ?? null;
     if (!version) throw new Error('Codex 版本输出无法识别');
+    if (
+      options.expectedRuntime &&
+      (options.expectedRuntime.executablePath !== executablePath ||
+        options.expectedRuntime.version !== version)
+    )
+      throw new Error('已保存 thread 的 Codex runtime 不兼容');
     command = await dependencies.processes.start({
       file: executablePath,
       args: ['app-server', '--listen', 'stdio://'],

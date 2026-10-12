@@ -39,6 +39,7 @@ export {
   listRunWorkspaceCommands,
   listRunDiagnostics,
   listRunChecks,
+  listRunAgentCalls,
 } from './facts.js';
 export type {
   RunSavedContext,

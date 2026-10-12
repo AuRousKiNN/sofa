@@ -114,11 +114,48 @@ export interface PhaseInfo {
   readonly kind: 'engineer' | 'agent' | 'code';
   readonly owner: string;
   readonly description: string;
-  /** gate 修正预算；本步尚不提供角色调用能力。 */
+  /** gate 修正预算，与每轮 JSON/结构修正及交付修复分别计数。 */
   readonly retries?: number;
+}
+/** 六角色共用业务语义；各工作流扩展自己的字段并提供运行时校验。 */
+export interface AgentOutput {
+  readonly status: 'success' | 'fail';
+  readonly summary: string;
+  readonly artifacts: readonly ArtifactRef[];
+  readonly handoff: WorkflowValue;
+}
+export interface AgentGateReport {
+  readonly violations: readonly string[];
+  readonly checks?: WorkflowValue;
+}
+export interface AgentCallContext {
+  readonly reportDirectory: string;
+  readonly handoffDirectory: string;
+  readonly workspacePath: string;
+  readonly signal: AbortSignal;
+}
+export interface AgentCall<T extends AgentOutput> {
+  readonly prompt: string;
+  readonly developerInstructions: string;
+  readonly outputSchema: WorkflowValue;
+  /** 接收 unknown，验证结构和业务约束；抛错消耗本轮输出修正预算。 */
+  readonly validate: (input: unknown) => T;
+  readonly previous?: WorkflowValue;
+  readonly gates?: readonly ((
+    output: T,
+    context: AgentCallContext,
+  ) => AgentGateReport | Promise<AgentGateReport>)[];
+  /** planner/decomposer 相对执行工作树；documenter 相对本次调用报告目录。 */
+  readonly target?: {
+    readonly kind: 'file' | 'directory';
+    readonly path: string;
+  };
+  readonly readonlyPaths?: readonly string[];
 }
 export interface PhaseContext {
   readonly signal: AbortSignal;
+  /** 仅 agent 阶段可用，角色由 owner 决定；返回纯业务结果。 */
+  call<T extends AgentOutput>(options: AgentCall<T>): Promise<T>;
   /** 默认执行全部适用登记；显式选择也须包含全部必跑项，禁止自由文本命令。 */
   checks(names?: readonly string[]): Promise<QualityResult>;
   log(payload: WorkflowValue): void;

@@ -28,5 +28,10 @@ export {
   runDiagnostics,
   qualityChecks,
   runChecks,
+  agentCalls,
+  agentTurns,
+  agentOutputs,
+  agentThreads,
+  runAgentCalls,
 } from './schema/global.js';
 export { projectIdentity, projectConfiguration } from './schema/project.js';

@@ -3,6 +3,9 @@ import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import type {
   FinishOptions,
+  AgentCall,
+  AgentOutput,
+  AgentRole,
   PhaseContext,
   PhaseInfo,
   QualityResult,
@@ -12,6 +15,8 @@ import type {
 import { createProcessScope } from '../processes/index.js';
 import { CheckOperationError } from '../checks/index.js';
 import type { CheckRecord, Checks } from '../checks/index.js';
+import { AgentCallError } from '../agents/index.js';
+import type { Agents } from '../agents/index.js';
 import type { ProcessClosure, ProcessScope } from '../processes/index.js';
 import type { StorageDatabase } from '../storage/index.js';
 import { parseWorkflowPublicOptions } from '../workflows/index.js';
@@ -80,6 +85,7 @@ export interface RunExecutionDependencies {
   > & {
     readonly workspaces: Workspaces;
     readonly checks: Checks;
+    readonly agents?: Agents;
   };
 }
 export type RunExecutionResult =
@@ -119,6 +125,15 @@ export class RunCancellationError extends Error {
 class Execution {
   readonly pending = new Set<Promise<unknown>>();
   readonly cleanupErrors: unknown[] = [];
+  private agentCallsActive = 0;
+  private readonly deferredLogs: {
+    path: string;
+    line: string;
+    phaseId: number | null;
+  }[] = [];
+  get hasActiveAgentCall(): boolean {
+    return this.agentCallsActive > 0;
+  }
   private state: 'open' | 'sealed' | 'closed' = 'open';
   private active: number | null = null;
   private failure:
@@ -143,6 +158,10 @@ class Execution {
     environment: RunEnvironment,
     private readonly saved: RunSavedContext,
     private readonly checks: Checks,
+    private readonly agents: Agents | undefined,
+    private readonly projectId: string,
+    private readonly globalWorkflowsDirectory: string,
+    private readonly forceSignal: AbortSignal | undefined,
     private readonly progress: (progress: RunProgress) => void,
   ) {
     this.context = Object.freeze({
@@ -262,15 +281,15 @@ class Execution {
         'logs',
         `host-${this.scope.host.id}.jsonl`,
       );
-      appendFileSync(
-        path,
+      const line =
         JSON.stringify({
           recordedAt: new Date().toISOString(),
           phaseId,
           payload: value(payload),
-        }) + '\n',
-        { encoding: 'utf8', mode: 0o600 },
-      );
+        }) + '\n';
+      if (this.hasActiveAgentCall)
+        this.deferredLogs.push({ path, line, phaseId });
+      else appendFileSync(path, line, { encoding: 'utf8', mode: 0o600 });
       this.database.transaction((db) =>
         factsRepository(db).log(this.scope.host, phaseId, json, path),
       );
@@ -278,6 +297,17 @@ class Execution {
     } catch (cause) {
       this.fail(cause, 'log', phaseId);
       throw cause;
+    }
+  }
+  private flushLogs(): void {
+    // gate/调用期间的宿主日志先保存 SQLite，角色快照关闭后补写文件。
+    for (const { path, line, phaseId } of this.deferredLogs.splice(0)) {
+      try {
+        appendFileSync(path, line, { encoding: 'utf8', mode: 0o600 });
+      } catch (cause) {
+        this.fail(cause, 'log-file', phaseId);
+        this.cleanup(cause, 'log-file', phaseId);
+      }
     }
   }
   private phase<T>(
@@ -299,13 +329,84 @@ class Execution {
         this.active = phase.id;
         let available = true;
         const checkTasks = new Set<Promise<QualityResult>>();
+        const callTasks = new Set<Promise<unknown>>();
         const handle: PhaseContext = Object.freeze({
           signal: this.controller.signal,
+          call: <T extends AgentOutput>(options: AgentCall<T>): Promise<T> => {
+            try {
+              this.guard();
+              if (!available) this.misuse('阶段结束后不能继续使用该阶段能力');
+              if (validated.kind !== 'agent')
+                this.misuse('phase.call 只能用于角色阶段');
+              const owner = validated.owner;
+              if (
+                ![
+                  'planner',
+                  'decomposer',
+                  'builder',
+                  'scout',
+                  'reviewer',
+                  'documenter',
+                ].includes(owner)
+              )
+                this.misuse('角色阶段 owner 必须是已知角色');
+              if (!this.agents) this.misuse('本次运行未组装角色调用能力');
+              if (callTasks.size || checkTasks.size)
+                this.misuse('同一阶段不能并发执行角色与检查');
+              const task = this.agents.call(
+                {
+                  projectId: this.projectId,
+                  // 已检查六个合法角色。
+                  role: owner as AgentRole,
+                  retries: validated.retries ?? 0,
+                  workspacePath: this.saved.workspacePath,
+                  mainWorkspacePath: this.saved.mainWorkspacePath,
+                  dataPath: this.saved.dataPath,
+                  workspaceAccess: this.saved.workspaceAccess,
+                  protectedPaths: [this.globalWorkflowsDirectory],
+                  configuration: this.context.configuration,
+                  signal: this.controller.signal,
+                  ...(this.forceSignal
+                    ? { forceSignal: this.forceSignal }
+                    : {}),
+                  onRecord: (record, db) =>
+                    factsRepository(db).agentCall(
+                      this.scope.host,
+                      phase.id,
+                      record,
+                    ),
+                },
+                options,
+              );
+              callTasks.add(task);
+              this.agentCallsActive++;
+              task.then(
+                () => {
+                  this.agentCallsActive--;
+                  this.flushLogs();
+                  callTasks.delete(task);
+                },
+                (cause: unknown) => {
+                  this.agentCallsActive--;
+                  this.fail(cause, 'agent-call', phase.id);
+                  this.flushLogs();
+                  if (cause instanceof AgentCallError)
+                    for (const error of cause.cleanupErrors)
+                      this.cleanup(error, 'agent-evidence', phase.id);
+                  callTasks.delete(task);
+                },
+              );
+              return task;
+            } catch (cause) {
+              return this.rejected<T>(cause, 'agent-call');
+            }
+          },
           checks: (names?: readonly string[]) => {
             try {
               this.guard();
               if (!available) this.misuse('阶段结束后不能继续使用该阶段能力');
-              if (checkTasks.size) this.misuse('同一阶段不能并发执行检查批次');
+              if (checkTasks.size || callTasks.size)
+                this.misuse('同一阶段不能并发执行角色与检查');
               const task = this.checks.run(
                 {
                   configuration: this.context.configuration.quality,
@@ -351,6 +452,8 @@ class Execution {
           this.guard();
           const result = await execute(handle);
           if (checkTasks.size) this.misuse('阶段返回时仍有未等待的检查');
+          if (callTasks.size) this.misuse('阶段返回时仍有未等待的角色调用');
+          if (this.failure) throw this.failure.cause;
           this.guard();
           const json = encode(result === undefined ? null : result);
           this.database.transaction((db) =>
@@ -369,11 +472,14 @@ class Execution {
             ? 'cancelled'
             : 'fail';
           this.fail(cause, 'phase', phase.id);
-          if (checkTasks.size && !this.controller.signal.aborted)
+          if (
+            (checkTasks.size || callTasks.size) &&
+            !this.controller.signal.aborted
+          )
             this.controller.abort(
-              new RunUsageError('阶段已结束，取消尚未完成的检查'),
+              new RunUsageError('阶段已结束，取消尚未完成的角色调用或检查'),
             );
-          await Promise.allSettled([...checkTasks]);
+          await Promise.allSettled([...checkTasks, ...callTasks]);
           try {
             this.database.transaction((db) =>
               factsRepository(db).endPhase(
@@ -606,7 +712,8 @@ export async function executeRun(
     // finish 已核验完成条件，晚到的取消只参与进程收尾，不改写完成意图。
     if (!execution?.completed)
       controller.abort(options.signal?.reason ?? new Error('运行已取消'));
-    close();
+    // 活跃角色先按协议中断并自行关闭 runtime；其他命令仍由 scope 取消。
+    if (!execution?.hasActiveAgentCall) close();
   };
   const force = () => {
     abort();
@@ -666,6 +773,10 @@ export async function executeRun(
         environment,
         saved,
         services.checks,
+        services.agents,
+        environment.project.projectId,
+        dependencies.globalWorkflowsDirectory,
+        options.forceSignal,
         options.onProgress ?? (() => {}),
       );
       execution.notify({

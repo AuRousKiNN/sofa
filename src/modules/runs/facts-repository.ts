@@ -7,6 +7,7 @@ import {
   runWorkspaceCommands,
   runDiagnostics,
   runChecks,
+  runAgentCalls,
 } from '../storage/index.js';
 import type { StorageExecutor } from '../storage/index.js';
 import type { ProcessRecord } from '../processes/index.js';
@@ -20,6 +21,7 @@ import type {
   RunDiagnostic,
 } from './records.js';
 import type { CheckRecord } from '../checks/index.js';
+import type { AgentCallRecord } from '../agents/index.js';
 import { decode, encode, object, phaseInfo, string } from './values.js';
 
 function savedContext(json: string): RunSavedContext {
@@ -120,6 +122,54 @@ export function factsRepository(db: StorageExecutor) {
     hostProcessId: host.id,
   });
   return {
+    agentCall(
+      host: ProcessRecord,
+      phaseId: number,
+      record: AgentCallRecord,
+    ): void {
+      owner(host);
+      const phase = db
+        .select()
+        .from(runPhases)
+        .where(
+          and(
+            eq(runPhases.id, phaseId),
+            eq(runPhases.hostProcessId, host.id),
+            eq(runPhases.status, 'running'),
+          ),
+        )
+        .get();
+      if (
+        !phase ||
+        phase.runId !== host.runId ||
+        record.hostProcessId !== host.id ||
+        record.runId !== host.runId
+      )
+        throw new Error('角色调用与阶段或宿主归属不匹配');
+      db.insert(runAgentCalls)
+        .values({
+          ...identity(host),
+          phaseId,
+          callId: record.id,
+          recordedAt: new Date().toISOString(),
+        })
+        .run();
+    },
+    agentCalls(runId: string, hostProcessId?: number) {
+      return db
+        .select()
+        .from(runAgentCalls)
+        .where(
+          hostProcessId === undefined
+            ? eq(runAgentCalls.runId, runId)
+            : and(
+                eq(runAgentCalls.runId, runId),
+                eq(runAgentCalls.hostProcessId, hostProcessId),
+              ),
+        )
+        .orderBy(runAgentCalls.id)
+        .all();
+    },
     saveContext(host: ProcessRecord, snapshot: RunSavedContext): void {
       owner(host);
       const json = encode(snapshot);

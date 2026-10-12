@@ -33,6 +33,11 @@ export interface CodexTurnOptions {
   readonly fastMode: boolean;
   /** 仅协议续接；持久映射与兼容准入由后续角色调用层管理。 */
   readonly threadId?: string;
+  /** 持久映射续接前核对实际入口和版本，拒绝在不兼容 runtime 上发 thread/resume。 */
+  readonly expectedRuntime?: {
+    readonly executablePath: string;
+    readonly version: string;
+  };
   readonly startupTimeoutMs: number;
   readonly turnTimeoutMs: number;
   /** 协议中断/关闭 stdin 后的等待上限；随后复用 processes 的 TERM→KILL。 */
@@ -120,6 +125,8 @@ export interface RoleWriteProtectionOptions {
 export interface RoleWriteProtectionDependencies {
   readonly processes: ProcessScope;
   readonly workspaces: Pick<Workspaces, 'protect'>;
+  /** 先保存实际 turn，再执行权限核查；回调只能写 SQLite，不修改快照文件。 */
+  readonly onTurnResult?: (result: CodexTurnResult) => void;
 }
 export type ProtectedRoleTurn = (
   options: CodexTurnOptions,

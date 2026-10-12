@@ -157,6 +157,7 @@ export async function withRoleWriteProtection<T>(
           processes: dependencies.processes,
         });
         turns.push(result);
+        dependencies.onTurnResult?.(result);
       } catch (cause) {
         failed = true;
         error = cause;

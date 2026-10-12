@@ -1,4 +1,9 @@
 export type {
+  AgentRole,
+  AgentOutput,
+  AgentCall,
+  AgentCallContext,
+  AgentGateReport,
   QualityConfiguration,
   QualityCheckStatus,
   QualityCheckResult,

@@ -342,3 +342,144 @@ export const runChecks = sqliteTable(
     index('run_checks_host_idx').on(table.hostProcessId, table.id),
   ],
 );
+
+// agents 拥有调用、turn、输出与 thread；runs 仅拥有阶段关联。
+export const agentCalls = sqliteTable(
+  'agent_calls',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    runId: text('run_id').notNull(),
+    hostProcessId: integer('host_process_id')
+      .notNull()
+      .references(() => processRecords.id),
+    projectId: text('project_id').notNull(),
+    workspacePath: text('workspace_path').notNull(),
+    role: text('role', {
+      enum: [
+        'planner',
+        'decomposer',
+        'builder',
+        'scout',
+        'reviewer',
+        'documenter',
+      ],
+    }).notNull(),
+    model: text('model').notNull(),
+    configuration: text('configuration').notNull(),
+    directory: text('directory').notNull(),
+    startedAt: text('started_at').notNull(),
+    endedAt: text('ended_at'),
+    status: text('status', {
+      enum: ['running', 'success', 'fail', 'cancelled', 'evidence-failed'],
+    }).notNull(),
+    output: text('output'),
+    error: text('error'),
+    cleanupErrors: text('cleanup_errors').notNull().default('[]'),
+    evidenceComplete: integer('evidence_complete', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+  },
+  (table) => [
+    index('agent_calls_host_idx').on(table.hostProcessId, table.id),
+    check(
+      'agent_call_state',
+      sql`(${table.status} = 'running' AND ${table.endedAt} IS NULL AND ${table.evidenceComplete} = 0) OR (${table.status} IN ('success', 'fail', 'cancelled', 'evidence-failed') AND ${table.endedAt} IS NOT NULL)`,
+    ),
+    check(
+      'agent_call_success',
+      sql`${table.status} <> 'success' OR (${table.output} IS NOT NULL AND ${table.error} IS NULL AND ${table.evidenceComplete} = 1)`,
+    ),
+  ],
+);
+export const agentTurns = sqliteTable(
+  'agent_turns',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    callId: integer('call_id')
+      .notNull()
+      .references(() => agentCalls.id),
+    sequence: integer('sequence').notNull(),
+    purpose: text('purpose', {
+      enum: ['initial', 'structure', 'gate'],
+    }).notNull(),
+    prompt: text('prompt').notNull(),
+    startedAt: text('started_at').notNull(),
+    endedAt: text('ended_at'),
+    result: text('result'),
+    stdoutPath: text('stdout_path').notNull(),
+    stderrPath: text('stderr_path').notNull(),
+    outputPath: text('output_path').notNull(),
+    logsComplete: integer('logs_complete', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+  },
+  (table) => [
+    uniqueIndex('agent_turn_sequence_idx').on(table.callId, table.sequence),
+  ],
+);
+export const agentOutputs = sqliteTable('agent_outputs', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  callId: integer('call_id')
+    .notNull()
+    .references(() => agentCalls.id),
+  turnId: integer('turn_id')
+    .notNull()
+    .references(() => agentTurns.id),
+  valid: integer('valid', { mode: 'boolean' }).notNull(),
+  output: text('output'),
+  error: text('error'),
+  gates: text('gates').notNull(),
+  recordedAt: text('recorded_at').notNull(),
+});
+export const agentThreads = sqliteTable(
+  'agent_threads',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    runId: text('run_id').notNull(),
+    role: text('role').notNull(),
+    projectId: text('project_id').notNull(),
+    workspacePath: text('workspace_path').notNull(),
+    compatibility: text('compatibility').notNull(),
+    callId: integer('call_id')
+      .notNull()
+      .references(() => agentCalls.id),
+    threadId: text('thread_id'),
+    lastTurnId: text('last_turn_id'),
+    state: text('state', { enum: ['active', 'idle', 'failed'] }).notNull(),
+    executablePath: text('executable_path'),
+    runtimeVersion: text('runtime_version'),
+    usageBaseline: text('usage_baseline'),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('agent_thread_mapping_idx').on(table.runId, table.role),
+    check(
+      'agent_thread_state',
+      sql`${table.state} IN ('active', 'idle', 'failed')`,
+    ),
+    check(
+      'agent_thread_idle',
+      sql`${table.state} <> 'idle' OR (${table.threadId} IS NOT NULL AND ${table.executablePath} IS NOT NULL AND ${table.runtimeVersion} IS NOT NULL)`,
+    ),
+  ],
+);
+export const runAgentCalls = sqliteTable(
+  'run_agent_calls',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.runId),
+    hostProcessId: integer('host_process_id')
+      .notNull()
+      .references(() => processRecords.id),
+    phaseId: integer('phase_id')
+      .notNull()
+      .references(() => runPhases.id),
+    callId: integer('call_id')
+      .notNull()
+      .references(() => agentCalls.id),
+    recordedAt: text('recorded_at').notNull(),
+  },
+  (table) => [uniqueIndex('run_agent_call_idx').on(table.callId)],
+);

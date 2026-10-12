@@ -6,6 +6,7 @@ import {
   validateQualityConfiguration,
 } from './modules/configuration/index.js';
 import { createChecks } from './modules/checks/index.js';
+import { createAgents } from './modules/agents/index.js';
 import type { Configuration } from './modules/configuration/index.js';
 import { createProcessScope } from './modules/processes/index.js';
 import { createProjects } from './modules/projects/index.js';
@@ -188,6 +189,7 @@ export async function executeWorkflow(
       createServices(scope) {
         const workspaces = createWorkspaces({ processes: scope });
         return {
+          agents: createAgents({ database, processes: scope, workspaces }),
           checks: createChecks({
             database,
             processes: scope,
