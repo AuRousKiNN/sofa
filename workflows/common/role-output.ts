@@ -26,6 +26,14 @@ export interface DecomposeOutput extends AgentOutput {
   readonly commitMessage: string;
 }
 
+type RoleOutputs = {
+  planner: PlanOutput;
+  scout: ScoutOutput;
+  builder: BuildOutput;
+  reviewer: ReviewOutput;
+  decomposer: DecomposeOutput;
+};
+
 type Schema = {
   readonly type: 'string' | 'boolean' | 'array' | 'object';
   readonly enum?: readonly string[];
@@ -168,18 +176,14 @@ function validate(input: unknown, schema: Schema, path = 'output'): void {
     }
   }
 }
-export function roleOutput(role: keyof typeof schemas) {
+export function roleOutput<R extends keyof RoleOutputs>(role: R) {
   const schema = schemas[role];
   return {
     schema: schemaValue(schema),
-    validate(
-      this: void,
-      input: unknown,
-    ): PlanOutput | ScoutOutput | BuildOutput | ReviewOutput | DecomposeOutput {
+    validate(this: void, input: unknown): RoleOutputs[R] {
       validate(input, schema);
       // 已按对应角色的完整 schema 校验每个字段及嵌套值。
-      const output = input as
-        PlanOutput | ScoutOutput | BuildOutput | ReviewOutput | DecomposeOutput;
+      const output = input as RoleOutputs[R];
       if (role === 'decomposer') {
         const decomposed = output as DecomposeOutput;
         if (

@@ -1,12 +1,12 @@
 # 独立工作流源码
 
-`quality.ts` 执行 engineer/request 和 code/quality 两个阶段，全部适用检查通过后显式 finish；`scout.ts` 与 `prompt.ts` 执行请求记录和单角色调用，结构、报告及工件核对通过后 finish。`common/request.ts` 校验单个非空请求，存在的文件按启动目录读取，否则按文本处理；空文件或读取错误记录原因并返回 2。`common/roles.ts` 管理独立角色输入、目标绑定和工件核对，`common/role-output.ts` 维护角色输出结构与运行时校验。`probe.ts` 继续用于源码加载、共用模块更新和主包类型解析。
+`quality.ts` 执行 engineer/request 和 code/quality 两个阶段，全部适用检查通过后显式 finish；`scout.ts` 与 `prompt.ts` 执行请求记录和单角色调用，结构、报告及工件核对通过后 finish。`common/request.ts` 校验单个非空请求，存在的文件按启动目录读取，否则按文本处理；空文件或读取错误记录原因并返回 2。`common/roles.ts` 管理独立角色输入、目标绑定和工件核对，`common/role-output.ts` 维护角色输出结构、按角色区分的返回类型与运行时校验。`common/planning.ts` 和 `common/decomposition.ts` 复用规划及拆分步骤，由各入口负责组合和 finish。`probe.ts` 继续用于源码加载、共用模块更新和主包类型解析。
 
 目录声明 ESM；工作流使用宿主传入的能力，通过 `import type` 引用主包类型。仓库开发时在根目录执行 `pnpm install` 建立 `sofa` 的本地开发依赖链接，根目录的检查脚本会检查这里的源码。安装到外部目录时，按需将已安装版本的 SOFA 主包作为开发依赖；仅全局安装 CLI 不会使本地类型自动可见。运行探针会移除主包链接，再验证类型导入已擦除，运行时仍可加载源码。
 
 实际流程与共用源码由人或 agent 单独安装维护，主包不承担复制或更新。tsx 负责运行时加载；类型检查使用本目录的独立 tsconfig，不由 tsx 执行。
 
-2.4 已实现宿主 workflows Module。实际入口为安装目录顶层的 `.ts` 文件，共用源码置于 `common/` 等子目录；使用 `sofa workflow list` 查看来源限定名称，列表不执行源码。具名 `options(registrar)` 与 `workspaceAccess(input)` 的类型通过主包导出，注册方法及公共保留名称见[工作流加载 Interface](../docs/decisions/workflows-interface.md)。probe 是阶段 0 的技术探针，quality 按 3.3 接入，scout/prompt 按 4.5 接入，plan 按 5.1、decompose 按 5.2 接入；其他业务工作流随后续阶段实现。
+2.4 已实现宿主 workflows Module。实际入口为安装目录顶层的 `.ts` 文件，共用源码置于 `common/` 等子目录；使用 `sofa workflow list` 查看来源限定名称，列表不执行源码。具名 `options(registrar)` 与 `workspaceAccess(input)` 的类型通过主包导出，注册方法及公共保留名称见[工作流加载 Interface](../docs/decisions/workflows-interface.md)。probe 是阶段 0 的技术探针，quality 按 3.3 接入，scout/prompt 按 4.5 接入，plan 按 5.1、decompose 按 5.2、plan-decompose 按 5.3 接入；其他业务工作流随后续阶段实现。
 
 ## quality 的独立安装与调用
 
@@ -55,7 +55,7 @@ scout 以及 prompt 的 scout/reviewer 声明 read，允许业务只读共享；
 
 ## plan 的独立安装与调用
 
-单独安装 `plan.ts`、`common/request.ts`、`common/role-output.ts` 与 `prompts/planner.md`，保持本目录布局；两种来源均使用 ESM package.json。主程序仍不复制工作流，更新前保留并合并定制。planner 模型与委派沿用配置继承；启用调查子代理时按上节准备实际执行树的角色文件。
+单独安装 `plan.ts`、`common/planning.ts`、`common/request.ts`、`common/role-output.ts` 与 `prompts/planner.md`，保持本目录布局；两种来源均使用 ESM package.json。主程序仍不复制工作流，更新前保留并合并定制。planner 模型与委派沿用配置继承；启用调查子代理时按上节准备实际执行树的角色文件。
 
 ```sh
 sofa run global:plan "增加搜索功能" --spec-dir specs/search
@@ -77,7 +77,7 @@ SOFA 操作 skill 源码位于 [sofa](../.agents/skills/sofa/SKILL.md)，交付�
 
 ## decompose 的独立安装与调用
 
-安装 `decompose.ts`、`common/role-output.ts` 和 `prompts/decomposer.md`，保持本目录布局与 ESM package.json；已有源码先核对并合并定制。主程序不自动安装工作流。启用调查委派时准备实际执行树中的调查角色文件。
+安装 `decompose.ts`、`common/decomposition.ts`、`common/role-output.ts` 和 `prompts/decomposer.md`，保持本目录布局与 ESM package.json；已有源码先核对并合并定制。主程序不自动安装工作流。启用调查委派时准备实际执行树中的调查角色文件。
 
 ```sh
 sofa run global:decompose --spec specs/search/spec.md
@@ -92,3 +92,21 @@ sofa runs logs <run-id>
 只有 success 且 ready 并通过宿主 gate 才登记；失败 outcome 和无效工件保留调用、文件和错误，不能登记为新集合。保护结束后宿主保存定义、更新规格概览及导航，再保存按项目/工作树/规格隔离的本机任务缓存；没有 Git 内机器 index.json。show 显示真实 registered/overview-written/indexed 进度；索引故障和并发文档修改使运行失败，已完成事实保留。具体字段与边界见[任务拆分 Interface](../docs/decisions/decomposition-tasks-interface.md)。
 
 多个任务产出后退出，不调用 builder、不自动遍历或提交。已有登记的运行 ID 不再拆分；修订使用新运行并保持任务 ID/路径稳定。本片可取得定义，不提供前置任务验收、任务交付或验收签发。操作分流见 [decompose 指南](../.agents/skills/sofa/cookbooks/decompose.md)。
+
+## plan-decompose 的独立安装与调用
+
+安装 `plan-decompose.ts`、`common/planning.ts`、`common/decomposition.ts`、`common/request.ts`、`common/role-output.ts` 和 `prompts/planner.md`、`prompts/decomposer.md`，保持目录布局与 ESM package.json。共用源码须与入口同步更新，已有定制先核对并合并；无需同时安装 plan/decompose 的顶层入口。主程序与 skill 的安装责任沿用上文。
+
+```sh
+sofa run global:plan-decompose "增加搜索功能" --spec-dir specs/search
+sofa run project:plan-decompose ./request.md --spec specs/search/spec.md
+sofa run global:plan-decompose --help
+sofa runs show <run-id>
+sofa runs logs <run-id>
+```
+
+新建/修订、请求文件及执行工作树语义与 plan 相同，write 访问独占实际执行树；规划与拆分无需登记 quality 检查。一次运行依次记录 request、plan、decompose，规划阶段完成规格登记和索引后，将已核对的 planner 输出 specPath 交给拆分目标，再登记任务集合并 finish。直接调用共用步骤，不嵌套启动 SOFA CLI。
+
+planner 失败或规划发布故障阻止拆分，合法受阻规格的登记不改变失败；拆分失败保留已完成规划，整体仍失败。交界取消及索引故障保留阶段、调用、文件和实际发布进度，show/logs 可分别查询。已有任务集合登记的运行 ID 在 planner 启动前拒绝，修订用新 ID；普通复用不提供发布恢复。
+
+多任务产出后结束，不进入实施、自动提交或持续等待。操作分流见 [plan-decompose 指南](../.agents/skills/sofa/cookbooks/plan-decompose.md)，阶段证据见 [5.3 记录](../docs/implementation-sequence/stage-5.md#53-实现与验证)。

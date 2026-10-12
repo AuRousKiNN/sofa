@@ -26,6 +26,7 @@ export function roleEnvironment(t: TestContext) {
       'prompt.ts',
       'plan.ts',
       'decompose.ts',
+      'plan-decompose.ts',
       'common',
       'prompts',
     ])

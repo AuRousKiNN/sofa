@@ -7,6 +7,7 @@ import type {
 } from '../../workflow-contract.js';
 import { getAgentCall } from '../agents/index.js';
 import { planningRepository } from './repository.js';
+import { decompositionRepository } from './decomposition-repository.js';
 import type { PlanningContext, PlanningBinding } from './types.js';
 
 import {
@@ -52,6 +53,8 @@ export async function preparePlanning(
 ): Promise<PlanningBinding> {
   context.signal.throwIfAborted();
   const { specPath, specKey, mode } = targetPath(target);
+  if (decompositionRepository(context.database.db).published(context.runId))
+    throw new Error('本运行已经登记任务集合；修订或处理未完成发布请使用新运行');
   const repo = planningRepository(context.database.db);
   const saved = repo.binding(context.runId);
   if (

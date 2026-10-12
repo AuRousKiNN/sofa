@@ -2,7 +2,7 @@
 
 ## 安装与目标
 
-先通过 `sofa workflow list` 和所选来源的 `sofa run global:decompose --help` 或 `project:decompose --help` 核对入口。安装本片时取同一源码版本的 `workflows/decompose.ts`、`common/role-output.ts` 和 `prompts/decomposer.md`，保持相对目录结构，放到全局或项目安装目录并声明 ESM；已有定制先核对并合并。模型和调查角色文件按实际配置保留；schema 不兼容时进入所用版本的核查、备份及已发布迁移流程，当前指南未交付完整维护操作。
+先通过 `sofa workflow list` 和所选来源的 `sofa run global:decompose --help` 或 `project:decompose --help` 核对入口。安装本片时取同一源码版本的 `workflows/decompose.ts`、`common/decomposition.ts`、`common/role-output.ts` 和 `prompts/decomposer.md`，保持相对目录结构，放到全局或项目安装目录并声明 ESM；已有定制先核对并合并。模型和调查角色文件按实际配置保留；schema 不兼容时进入所用版本的核查、备份及已发布迁移流程，当前指南未交付完整维护操作。
 
 选择执行工作树内已有 `specs/<spec_key>/spec.md`，通过 --spec 传入。目标输出固定到同规格目录的 spec.tickets。新建工作树只包含所选提交中的资料；规格缺失时说明工作树和起点事实，交由用户决定，不隐式搬运主树未提交定义。
 

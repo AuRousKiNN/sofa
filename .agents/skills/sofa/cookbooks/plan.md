@@ -4,7 +4,7 @@
 
 主程序、工作流源码和 skill 分别维护。先用 `sofa workflow list` 确认来源限定入口；读取所选 `sofa run global:plan --help` 或 `project:plan --help`。实际入口以安装现场为准。
 
-需要安装本片源码时，从当前 SOFA 源码版本取 `workflows/plan.ts`、`workflows/common/request.ts`、`workflows/common/role-output.ts` 和 `workflows/prompts/planner.md`，保持相对目录结构，放入全局 `~/.sofa/workflow/` 或主工作区 `.sofa/workflows/`。安装目录的 package.json 声明 type=module。已有文件先核对、保留并合并用户定制；主程序不会复制或更新这些内容。
+需要安装本片源码时，从当前 SOFA 源码版本取 `workflows/plan.ts`、`workflows/common/planning.ts`、`workflows/common/request.ts`、`workflows/common/role-output.ts` 和 `workflows/prompts/planner.md`，保持相对目录结构，放入全局 `~/.sofa/workflow/` 或主工作区 `.sofa/workflows/`。安装目录的 package.json 声明 type=module。已有文件先核对、保留并合并用户定制；主程序不会复制或更新这些内容。
 
 planner 模型及运行设置通过配置 CLI 核对，保持用户选择。启用调查委派时，实际执行工作树必须有已核对的 `.codex/agents/sofa_recon.toml`；调查角色以 read-only 执行，禁用递归和 SOFA skill。若本 skill 安装在 `.agents/skills/sofa/SKILL.md`，角色 TOML 的 skills.config 用该 skill 的绝对路径与 enabled=false 明确禁用它。
 
