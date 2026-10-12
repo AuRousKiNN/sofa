@@ -88,6 +88,8 @@ export interface AgentExecutionContext {
   readonly configuration: EffectiveConfiguration;
   readonly signal: AbortSignal;
   readonly forceSignal?: AbortSignal;
+  /** 事务外呈现已保存的调用进展；抛错仍进入所属调用的失败收尾。 */
+  readonly onProgress?: (record: AgentCallRecord) => void;
   /** 同步关联初始事实；失败原子回滚且不启动 runtime。 */
   readonly onRecord: (
     record: AgentCallRecord,

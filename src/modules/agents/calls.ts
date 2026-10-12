@@ -160,6 +160,7 @@ export function createAgents(dependencies: AgentsOptions): Agents {
         });
         const callId = record.id,
           directory = record.directory;
+        context.onProgress?.(record);
         const reportDirectory = join(record.directory, 'reports'),
           handoffDirectory = join(record.directory, 'handoff');
         const target = options.target
@@ -242,6 +243,18 @@ export function createAgents(dependencies: AgentsOptions): Agents {
           turnTimeoutMs: context.configuration.codex.turn_timeout_s * 1000,
           shutdownGraceMs: context.configuration.codex.shutdown_grace_s * 1000,
           signal: context.signal,
+          onEvent: (event) => {
+            if (!activeTurn) throw new Error('角色事件没有所属 turn');
+            try {
+              const turnId = activeTurn.id;
+              database.transaction((db) =>
+                agentRepository(db).observeTurn(callId, turnId, event),
+              );
+            } catch (cause) {
+              evidenceFailed = true;
+              throw new AgentCallError(callId, 'evidence', cause);
+            }
+          },
           ...(context.forceSignal ? { forceSignal: context.forceSignal } : {}),
         };
         operation = 'protection';
@@ -511,6 +524,8 @@ export function createAgents(dependencies: AgentsOptions): Agents {
                 runtimeComplete ? 'idle' : 'failed',
               ),
             );
+            const saved = agentRepository(database.db).get(record.id);
+            if (saved) context.onProgress?.(saved);
           } catch (error) {
             cleanupErrors.push(error);
           }

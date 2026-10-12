@@ -1,12 +1,21 @@
 import { open } from 'node:fs/promises';
 import type { StorageDatabase } from '../storage/index.js';
 import { listProcessRecords } from '../processes/index.js';
+import {
+  listAgentCalls,
+  listAgentTurns,
+  listAgentOutputs,
+  listAgentThreads,
+  summarizeAgentUsage,
+} from '../agents/index.js';
+import type { AgentUsageSummary } from '../agents/index.js';
 import type { ProcessRecord } from '../processes/index.js';
 import { getRun, listRunEvents } from './runs.js';
 import { runRepository } from './repository.js';
 import {
   getRunContext,
   listRunChecks,
+  listRunAgentCalls,
   listRunDiagnostics,
   listRunLogs,
   listRunPhases,
@@ -32,12 +41,38 @@ export interface RunDetails {
   readonly logs: readonly RunLogRecord[];
   readonly workspaceCommands: readonly RunWorkspaceCommandRecord[];
   readonly diagnostics: readonly RunDiagnostic[];
+  readonly agentCalls: readonly RunAgentCallDetails[];
+  /** 包含尚未关联成功的已知调用，避免持久化故障隐藏实际事实。 */
+  readonly unlinkedAgentCalls: readonly RunAgentCallDetails[];
+  readonly agentThreads: ReturnType<typeof listAgentThreads>;
+  readonly agentUsage: AgentUsageSummary;
+}
+export interface RunAgentCallDetails {
+  readonly phaseId: number | null;
+  readonly call: ReturnType<typeof listAgentCalls>[number];
+  readonly turns: ReturnType<typeof listAgentTurns>;
+  readonly outputs: ReturnType<typeof listAgentOutputs>;
+}
+export function runAgentSummary(details: RunDetails, hostProcessId?: number) {
+  const calls = [...details.agentCalls, ...details.unlinkedAgentCalls].filter(
+    (detail) =>
+      hostProcessId === undefined ||
+      detail.call.hostProcessId === hostProcessId,
+  );
+  const turns = calls.flatMap((detail) => detail.turns);
+  return {
+    calls: calls.length,
+    turns: turns.length,
+    usage: summarizeAgentUsage(turns),
+  };
 }
 export interface RunLogFile {
   readonly path: string;
   readonly source: string;
   readonly hostProcessId: number;
   readonly complete: boolean;
+  /** 调用仍在活动中，文件可能尚未落盘；与完整性未知分别表达。 */
+  readonly pending?: boolean;
 }
 /** 只查询持久化事实；未给项目 ID 时查询本机全部历史。 */
 export function listRuns(
@@ -63,6 +98,15 @@ export function getRunDetails(
       const context = getRunContext(database, id);
       return context ? [context] : [];
     });
+    const links = listRunAgentCalls(database, runId);
+    const calls = listAgentCalls(database, runId).map(
+      (call): RunAgentCallDetails => ({
+        call,
+        phaseId: links.find((link) => link.callId === call.id)?.phaseId ?? null,
+        turns: listAgentTurns(database, call.id),
+        outputs: listAgentOutputs(database, call.id),
+      }),
+    );
     return {
       run,
       contexts,
@@ -73,6 +117,10 @@ export function getRunDetails(
       logs: listRunLogs(database, runId),
       workspaceCommands: listRunWorkspaceCommands(database, runId),
       diagnostics: listRunDiagnostics(database, runId),
+      agentCalls: calls.filter((detail) => detail.phaseId !== null),
+      unlinkedAgentCalls: calls.filter((detail) => detail.phaseId === null),
+      agentThreads: listAgentThreads(database, runId),
+      agentUsage: summarizeAgentUsage(calls.flatMap((detail) => detail.turns)),
     };
   });
 }
@@ -107,6 +155,24 @@ export function runLogFiles(details: RunDetails): readonly RunLogFile[] {
         hostProcessId: check.hostProcessId,
         complete: check.logsComplete,
       });
+  for (const { call, turns } of [
+    ...details.agentCalls,
+    ...details.unlinkedAgentCalls,
+  ]) {
+    for (const turn of turns)
+      for (const [stream, path] of [
+        ['stdout', turn.stdoutPath],
+        ['stderr', turn.stderrPath],
+        ['output', turn.outputPath],
+      ] as const)
+        files.push({
+          path,
+          source: `角色 ${call.role} 调用 #${call.id} turn #${turn.sequence} ${stream}`,
+          hostProcessId: call.hostProcessId,
+          complete: turn.logsComplete,
+          pending: call.status === 'running',
+        });
+  }
   return [...new Map(files.map((file) => [file.path, file])).values()];
 }
 /** 有界内存读取引用文件；不订阅追加，运行中只显示读取时可见的内容。 */

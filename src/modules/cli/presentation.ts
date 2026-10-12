@@ -1,9 +1,10 @@
 import type { WorkflowValue } from '../../workflow-contract.js';
-import { runLogFiles } from '../runs/index.js';
+import { runLogFiles, runAgentSummary } from '../runs/index.js';
 import type {
   RunDetails,
   RunExecutionResult,
   RunProgress,
+  RunAgentCallDetails,
 } from '../runs/index.js';
 
 function json(value: unknown): string {
@@ -63,6 +64,22 @@ function commandSummary(
   if (Array.isArray(result.errors) && result.errors.length)
     console.log(`  进程收尾错误：${json(result.errors)}`);
 }
+function agentSummary(call: RunAgentCallDetails['call']): void {
+  console.log(
+    `角色调用 #${call.id} ${call.role}：${call.status}（宿主 #${call.hostProcessId}）；模型=${call.model}；事实${call.evidenceComplete ? '完整' : '未确认完整'}`,
+  );
+  console.log(
+    `  本机输出=${call.directory}/output.json；报告目录=${call.directory}/reports`,
+  );
+  if (call.error !== null) console.log(`  调用错误：${json(call.error)}`);
+  if (call.cleanupErrors.length)
+    console.log(`  调用收尾错误：${json(call.cleanupErrors)}`);
+}
+function usageSummary(details: RunDetails, hostProcessId?: number): string {
+  const summary = runAgentSummary(details, hostProcessId);
+  if (!summary.calls) return '模型调用：0；用量/成本：无模型调用';
+  return `模型调用：${summary.calls}；turn：${summary.turns}；父用量：${summary.usage.parentTokens} tokens（未知 turn：${summary.usage.unknownParentTurns}）；子用量：${summary.usage.childTokens} tokens（未知 thread：${summary.usage.unknownChildThreads}）；成本：未知`;
+}
 export function presentProgress(progress: RunProgress): void {
   switch (progress.kind) {
     case 'started':
@@ -76,6 +93,12 @@ export function presentProgress(progress: RunProgress): void {
       break;
     case 'check':
       checkSummary(progress.check);
+      break;
+    case 'agent-call':
+      console.log(
+        `阶段记录 #${progress.phaseId} → 角色调用 #${progress.call.id}`,
+      );
+      agentSummary(progress.call);
       break;
     case 'log':
       console.log(
@@ -113,6 +136,23 @@ export function presentDetails(details: RunDetails): void {
     console.log(`阶段记录 #${link.phaseId} → 检查 #${link.checkId}`);
     checkSummary(link.check, true);
   }
+  for (const detail of [...details.agentCalls, ...details.unlinkedAgentCalls]) {
+    console.log(
+      `阶段记录 ${detail.phaseId === null ? '关联未知' : '#' + detail.phaseId} → 角色调用 #${detail.call.id}`,
+    );
+    agentSummary(detail.call);
+    if (detail.call.output !== null)
+      console.log(`  业务输出：${json(detail.call.output)}`);
+    for (const output of detail.outputs)
+      console.log(
+        `  输出校验 #${output.id}：${output.valid ? '结构有效' : '结构无效'}；错误=${json(output.error)}；gates=${json(output.gates)}`,
+      );
+  }
+  for (const thread of details.agentThreads)
+    console.log(
+      `thread 映射 #${thread.id} ${thread.role}：${thread.threadId ?? '未知'}；状态=${thread.state}；最近调用=#${thread.callId}；最近 turn=${thread.lastTurnId ?? '未知'}；runtime=${thread.executablePath ?? '未知'} ${thread.runtimeVersion ?? '未知'}`,
+    );
+  console.log(`累计${usageSummary(details)}`);
   for (const command of details.workspaceCommands) commandSummary(command);
   for (const record of details.processes) {
     console.log(
@@ -131,6 +171,26 @@ export function presentEvents(details: RunDetails): void {
     console.log(
       `诊断 #${diagnostic.id}（宿主 #${diagnostic.hostProcessId}，阶段 ${diagnostic.phaseId ?? '无'}）${diagnostic.kind}/${diagnostic.location}：${json(diagnostic.error)}`,
     );
+  for (const { call, turns } of [
+    ...details.agentCalls,
+    ...details.unlinkedAgentCalls,
+  ])
+    for (const turn of turns) {
+      const result = object(turn.result);
+      console.log(
+        `角色 ${call.role} 调用 #${call.id} turn #${turn.sequence} ${turn.purpose}：${typeof result.status === 'string' ? result.status : '未记录终态'}；thread=${typeof result.threadId === 'string' ? result.threadId : '未知'}；turn=${typeof result.turnId === 'string' ? result.turnId : '未知'}；实际协议终态=${json(result.terminalStatus ?? null)}`,
+      );
+      console.log(
+        `  归属用量（${typeof result.usageSource === 'string' ? result.usageSource : 'unknown'}）：${json(result.attributedUsage ?? null)}；委派=${json(result.delegation ?? null)}`,
+      );
+      if (Array.isArray(result.events))
+        for (const event of result.events)
+          console.log(`  Codex 事件：${json(event)}`);
+      if (result.error != null)
+        console.log(`  runtime 错误：${json(result.error)}`);
+      if (Array.isArray(result.cleanupErrors) && result.cleanupErrors.length)
+        console.log(`  runtime 收尾错误：${json(result.cleanupErrors)}`);
+    }
   for (const file of runLogFiles(details))
     console.log(
       `日志引用（宿主 #${file.hostProcessId}）：${file.source}；${file.complete ? '已完成' : '未确认完整'}；${file.path}`,
@@ -162,7 +222,7 @@ export function presentResult(
       (phase) => phase.hostProcessId === result.hostProcessId,
     );
     console.log(
-      `本次阶段：${phases.filter((phase) => phase.status === 'success').length}/${phases.length} 成功；模型调用：0；用量/成本：无模型调用`,
+      `本次阶段：${phases.filter((phase) => phase.status === 'success').length}/${phases.length} 成功；${usageSummary(details, result.hostProcessId)}`,
     );
     console.log(
       `运行记录：${details.run.runId}；本机资料：${details.contexts.find((context) => context.hostProcessId === result.hostProcessId)?.snapshot.dataPath ?? '未知'}`,

@@ -16,7 +16,7 @@ import { createProcessScope } from '../processes/index.js';
 import { CheckOperationError } from '../checks/index.js';
 import type { CheckRecord, Checks } from '../checks/index.js';
 import { AgentCallError } from '../agents/index.js';
-import type { Agents } from '../agents/index.js';
+import type { Agents, AgentCallRecord } from '../agents/index.js';
 import type { ProcessClosure, ProcessScope } from '../processes/index.js';
 import type { StorageDatabase } from '../storage/index.js';
 import { parseWorkflowPublicOptions } from '../workflows/index.js';
@@ -64,6 +64,11 @@ export type RunProgress =
     }
   | { readonly kind: 'phase'; readonly phase: RunPhaseRecord }
   | { readonly kind: 'check'; readonly check: CheckRecord }
+  | {
+      readonly kind: 'agent-call';
+      readonly call: AgentCallRecord;
+      readonly phaseId: number;
+    }
   | {
       readonly kind: 'log';
       readonly phaseId: number | null;
@@ -375,6 +380,12 @@ class Execution {
                       phase.id,
                       record,
                     ),
+                  onProgress: (call) =>
+                    this.notify({
+                      kind: 'agent-call',
+                      call,
+                      phaseId: phase.id,
+                    }),
                 },
                 options,
               );
@@ -716,8 +727,11 @@ export async function executeRun(
     if (!execution?.hasActiveAgentCall) close();
   };
   const force = () => {
+    forceRequested = true;
     abort();
-    close(true);
+    // 活跃角色的 Adapter 已监听 forceSignal，立即终止 runtime。
+    // 整体范围须等角色完成文件/index 核查后关闭，避免取消阻断必要保护。
+    if (!execution?.hasActiveAgentCall) close(true);
   };
   if (options.signal?.aborted) abort();
   else options.signal?.addEventListener('abort', abort, { once: true });

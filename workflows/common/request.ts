@@ -6,16 +6,25 @@ import type { WorkflowInput } from 'sofa';
 export async function readRequest(
   input: WorkflowInput,
   startupDirectory: string,
+  workflow = 'quality',
 ): Promise<string> {
+  return (await readRequestBinding(input, startupDirectory, workflow)).request;
+}
+
+export async function readRequestBinding(
+  input: WorkflowInput,
+  startupDirectory: string,
+  workflow: string,
+): Promise<{ request: string; filePath: string | null }> {
   const argument = input.positionals[0];
   if (
     input.positionals.length !== 1 ||
     !argument?.trim() ||
     argument.includes('\0')
   )
-    throw new Error('quality 需要一个非空请求文本或文件路径');
+    throw new Error(`${workflow} 需要一个非空请求文本或文件路径`);
   if (Object.keys(input.options).length)
-    throw new Error('quality 不接受业务选项');
+    throw new Error(`${workflow} 不接受业务选项`);
   const path = resolve(startupDirectory, argument);
   let file = false;
   try {
@@ -31,5 +40,5 @@ export async function readRequest(
   }
   const request = file ? await readFile(path, 'utf8') : argument;
   if (!request.trim()) throw new Error('请求文件不能为空');
-  return request;
+  return { request, filePath: file ? path : null };
 }

@@ -25,7 +25,7 @@ export function environment(t: TestContext) {
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const main = join(directory, '中文项目 with spaces');
   repository(main);
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     HOME: directory,
     GIT_CONFIG_GLOBAL: '/dev/null',
@@ -178,6 +178,7 @@ export function environment(t: TestContext) {
   configure();
   return {
     directory,
+    env,
     main,
     cli,
     ok,

@@ -10,6 +10,7 @@ if (process.argv.includes('--version')) {
 const input = createInterface({ input: process.stdin });
 let threadId, turnId, threadConfig, instructions;
 let keepAlive;
+let interruptMode;
 function wire(value) { process.stdout.write(JSON.stringify(value) + '\n'); }
 function notify(method, params) { wire({ method, params }); }
 function response(row, result) { wire({ id: row.id, result }); }
@@ -28,14 +29,21 @@ input.on('line', (line) => {
     const state = JSON.parse(readFileSync(statePath, 'utf8'));
     const plan = JSON.parse(readFileSync(planPath, 'utf8'));
     const step = plan[state.length] || plan.at(-1);
+    interruptMode = step.interruptMode;
     turnId = 'turn-' + state.length;
     state.push({ threadId, turnId, threadConfig, instructions, prompt: row.params.input, resumed: state.some((item) => item.threadId === threadId) });
     writeFileSync(statePath, JSON.stringify(state));
     notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [], error: null } });
     response(row, { turn: { id: turnId, status: 'inProgress', items: [], error: null } });
-    const text = typeof step.output === 'string' ? step.output : JSON.stringify(step.output);
+    const promptText = row.params.input[0].text;
+    const hostPrompt = promptText.includes('\n\n宿主上下文：\n') ? promptText : state.findLast((item) => item.prompt[0].text.includes('\n\n宿主上下文：\n'))?.prompt[0].text;
+    const host = step.role ? JSON.parse(hostPrompt.split('\n\n宿主上下文：\n')[1]) : null;
+    const reportPath = host ? host.reportDirectory + '/' + step.role + '.md' : '';
+    const expanded = JSON.parse(JSON.stringify(step).replaceAll('$report', reportPath).replaceAll('$workspace', process.cwd()));
+    const text = typeof expanded.output === 'string' ? expanded.output : JSON.stringify(expanded.output);
+    if (host && step.report !== false) writeFileSync(reportPath, '实际角色报告：' + step.role);
     notify('item/agentMessage/delta', { threadId, turnId, itemId: 'answer', delta: text });
-    if (step.mutate) { for (const item of step.mutate) { mkdirSync(dirname(item.path), { recursive: true }); writeFileSync(item.path, item.text); } }
+    if (expanded.mutate) { for (const item of expanded.mutate) { mkdirSync(dirname(item.path), { recursive: true }); writeFileSync(item.path, item.text); } }
     const n = (state.length + 1) * 20;
     const usage = { inputTokens: 12, cachedInputTokens: 5, outputTokens: 8, reasoningOutputTokens: 2, totalTokens: 20 };
     notify('thread/tokenUsage/updated', { threadId, turnId, tokenUsage: { ...(step.noLast ? {} : { last: usage }), total: { ...usage, inputTokens: n * .6, cachedInputTokens: n * .25, outputTokens: n * .4, reasoningOutputTokens: n * .1, totalTokens: n } } });
@@ -48,8 +56,9 @@ input.on('line', (line) => {
     }
     planned(step.events);
     notify('fixture/ready', { threadId, turnId });
-    writeFileSync(statePath + '.ready', JSON.stringify({threadId, turnId}));
-    if (step.keepAlive) { keepAlive = setInterval(() => {}, 1000); process.on('SIGTERM', () => {}); }
+    writeFileSync(statePath + '.ready', JSON.stringify({threadId, turnId, pid: process.pid}));
+    if (step.keepAlive) { keepAlive = setInterval(() => {}, 1000); process.on('SIGTERM', () => { if (step.termPath) writeFileSync(step.termPath, 'term'); }); }
+    if (step.identityGate) { const timer = setInterval(() => { try { readFileSync(step.identityGate); } catch { return; } process.title = 'sofa_role_changed_identity'; writeFileSync(step.identityGate + '.changed', 'changed'); clearInterval(timer); }, 20); }
     if (step.status === 'broken') { process.stdout.write('invalid JSON\n'); return; }
 
     if (step.status === 'hang') return;
@@ -57,8 +66,9 @@ input.on('line', (line) => {
     terminal(step.status || 'completed', text);
     planned(step.afterTerminal);
   } else if (row.method === 'turn/interrupt') {
+    if (interruptMode === 'ignore') return;
     response(row, {});
-    terminal('interrupted');
+    terminal(interruptMode === 'complete' ? 'completed' : 'interrupted');
   }
 });
 `;

@@ -597,11 +597,11 @@ export async function executeCodexTurn(
           interruption = { ...interruption, response: 'acknowledged' };
         } catch (cause) {
           interruption = { ...interruption, response: 'failed', cause };
-          // 发请求后收到二次升级时，进程退出是预期收尾；中断失败仍单独记录。
+          // 中断确认超时或 runtime 已退出时继续 OS 收尾；响应事实单独保留。
+          // 真正的流/协议失败仍算收尾失败，实际退出是否成立由下方进程证明决定。
           if (!(
-            options.forceSignal?.aborted &&
             cause instanceof Stop &&
-            cause.reason === 'exited'
+            (cause.reason === 'timeout' || cause.reason === 'exited')
           ))
             cleanupErrors.push(cause);
         }

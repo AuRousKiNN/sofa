@@ -8,7 +8,7 @@ import {
 import type { StorageDatabase, StorageExecutor } from '../storage/index.js';
 import type { AgentRole, WorkflowValue } from '../../workflow-contract.js';
 import type { AgentCallRecord, AgentThreadRecord } from './calls-types.js';
-import type { CodexTurnResult } from './types.js';
+import type { CodexTurnResult, CodexEvent } from './types.js';
 import { decode, encode, errorValue, object, output } from './values.js';
 import { attribution, usage } from './usage.js';
 
@@ -153,6 +153,20 @@ export function agentRepository(db: StorageExecutor) {
     beginTurn(values: typeof agentTurns.$inferInsert) {
       owned(values.callId);
       return db.insert(agentTurns).values(values).returning().get();
+    },
+    observeTurn(callId: number, id: number, event: CodexEvent) {
+      owned(callId);
+      // 运行中保存最近可见事件；完整序列及用量归属在 turn 退出时一次保存。
+      db.update(agentTurns)
+        .set({ result: encode({ status: 'running', events: [event] }) })
+        .where(
+          and(
+            eq(agentTurns.id, id),
+            eq(agentTurns.callId, callId),
+            isNull(agentTurns.endedAt),
+          ),
+        )
+        .run();
     },
     saveTurn(callId: number, id: number, result: CodexTurnResult) {
       owned(callId);

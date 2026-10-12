@@ -146,7 +146,9 @@ export async function runCli(
           startupDirectory,
           workflow,
           args,
-          ...(pinned && /^(global|project):quality$/.test(workflow)
+          requireQuality: !/^(global|project):(scout|prompt)$/.test(workflow),
+          ...(pinned &&
+          /^(global|project):(quality|scout|prompt)$/.test(workflow)
             ? { mode: 'create-or-reuse' as const }
             : {}),
           onProgress: presentProgress,
@@ -231,6 +233,15 @@ export async function runCli(
           }
           if (last !== '\n') console.log();
         } catch (cause) {
+          if (
+            file.pending &&
+            cause instanceof Error &&
+            'code' in cause &&
+            cause.code === 'ENOENT'
+          ) {
+            console.log(`日志尚未保存：${file.path}`);
+            continue;
+          }
           console.error(`日志不可读取：${file.path}`, cause);
           exitCode = 1;
         }

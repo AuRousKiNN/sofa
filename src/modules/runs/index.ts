@@ -3,8 +3,9 @@ export {
   getRunDetails,
   runLogFiles,
   readRunLogFile,
+  runAgentSummary,
 } from './query.js';
-export type { RunDetails, RunLogFile } from './query.js';
+export type { RunDetails, RunLogFile, RunAgentCallDetails } from './query.js';
 export { startRun, finishRun, getRun, listRunEvents } from './runs.js';
 export type {
   RunOutcome,
