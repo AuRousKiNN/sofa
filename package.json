@@ -15,15 +15,17 @@
   "packageManager": "pnpm@11.22.0",
   "scripts": {
     "build": "tsc -p tsconfig.build.json && tsx scripts/copy-storage-migrations.ts",
-    "typecheck": "pnpm run build && tsc --noEmit && tsc -p workflows/tsconfig.json",
+    "typecheck": "tsx scripts/validate.ts types",
     "lint": "eslint . --max-warnings 0 && pnpm run check:architecture",
     "lint:fix": "eslint . --fix --max-warnings 0 && pnpm run check:architecture",
-    "format": "prettier --write src scripts workflows package.json \"tsconfig*.json\" eslint.config.js .prettierrc.json README.md pnpm-workspace.yaml",
-    "format:check": "prettier --check src scripts workflows package.json \"tsconfig*.json\" eslint.config.js .prettierrc.json README.md pnpm-workspace.yaml",
-    "check": "pnpm run typecheck && pnpm run lint && pnpm run format:check",
+    "format": "prettier --write src scripts workflows tests package.json \"tsconfig*.json\" eslint.config.js .prettierrc.json README.md pnpm-workspace.yaml",
+    "format:check": "prettier --check src scripts workflows tests package.json \"tsconfig*.json\" eslint.config.js .prettierrc.json README.md pnpm-workspace.yaml",
+    "check": "tsx scripts/validate.ts all",
     "dev": "tsx src/main.ts",
     "start": "node dist/main.js",
-    "check:architecture": "tsx scripts/check-architecture.ts"
+    "check:architecture": "tsx scripts/check-architecture.ts",
+    "test": "tsx scripts/validate.ts test",
+    "check:static": "tsx scripts/validate.ts static"
   },
   "dependencies": {
     "commander": "15.0.0",

@@ -13,7 +13,12 @@ export default defineConfig(
   },
   {
     name: 'sofa/typescript',
-    files: ['src/**/*.ts', 'scripts/**/*.ts', 'workflows/**/*.ts'],
+    files: [
+      'src/**/*.ts',
+      'scripts/**/*.ts',
+      'workflows/**/*.ts',
+      'tests/**/*.ts',
+    ],
     extends: [
       js.configs.recommended,
       ...tseslint.configs.recommendedTypeChecked,
