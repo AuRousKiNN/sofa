@@ -1,3 +1,4 @@
+import { releaseResources } from '../coordination/index.js';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -1000,7 +1001,7 @@ function saveCommands(
   }
 }
 /** 解析拒绝抛异常；准入拒绝返回 not-started；准入后失败返回原始错误及独立收尾错误。
- * 不在进程/文件操作中持有事务。关闭证明和最终结果提交分别返回，未知退出保留占用。
+ * 不在进程/文件操作中持有事务。清理诊断和最终结果提交分别返回，失败也在 finally 释放文件锁。
  * 数据库及项目连接由组装方管理；本方法始终拥有并关闭本次进程范围。
  */
 export async function executeRun(
@@ -1192,48 +1193,64 @@ export async function executeRun(
     if (execution) execution.fail(cause, location);
     else beforeAdmissionError = { cause };
   } finally {
-    if (execution) await execution.stop();
-    if (scope) {
-      try {
-        closing = scope.close({ force: forceRequested });
-        closure = await closing;
-        for (const result of closure.results)
-          for (const error of result.errors) {
+    try {
+      if (execution) {
+        try {
+          await execution.stop();
+        } catch (cause) {
+          execution.cleanup(cause, 'execution-stop');
+        }
+      }
+      if (scope) {
+        try {
+          closing = scope.close({ force: forceRequested });
+          closure = await closing;
+          for (const result of closure.results)
+            for (const error of result.errors) {
+              if (execution) execution.cleanup(error, 'scope-close');
+              else earlyCleanup.push(error);
+            }
+          if (!closure.cleanupComplete) {
+            const error = new Error('本次受管进程清理未确认，工作树锁仍将释放');
             if (execution) execution.cleanup(error, 'scope-close');
             else earlyCleanup.push(error);
           }
-        if (!closure.childrenExited) {
-          const error = new Error('本次受管进程退出未确认，保留运行占用');
-          if (execution) execution.cleanup(error, 'scope-close');
-          else earlyCleanup.push(error);
+        } catch (cause) {
+          if (execution) execution.cleanup(cause, 'scope-close');
+          else earlyCleanup.push(cause);
         }
-      } catch (cause) {
-        if (execution) execution.cleanup(cause, 'scope-close');
-        else earlyCleanup.push(cause);
       }
+      if (execution) execution.checkpointStopped();
+      if (execution && scope) {
+        try {
+          finish = finishRun(dependencies.database, {
+            host: scope.host,
+            outcome: execution.outcome,
+          });
+        } catch (cause) {
+          execution.cleanup(cause, 'finish-transaction');
+        }
+        if (finish?.status !== 'finished') {
+          if (finish?.status === 'retained')
+            execution.cleanup(
+              new Error('运行结束事务未确认：' + finish.reason),
+              'finish-transaction',
+            );
+          execution.checkpointStopped();
+        }
+      }
+    } finally {
+      if (scope) {
+        try {
+          releaseResources(dependencies.database, { host: scope.host });
+        } catch (cause) {
+          if (execution) execution.cleanup(cause, 'unlock');
+          else earlyCleanup.push(cause);
+        }
+      }
+      options.signal?.removeEventListener('abort', abort);
+      options.forceSignal?.removeEventListener('abort', force);
     }
-    if (execution) execution.checkpointStopped();
-    if (execution && scope && closure) {
-      try {
-        finish = finishRun(dependencies.database, {
-          host: scope.host,
-          closure,
-          outcome: execution.outcome,
-        });
-      } catch (cause) {
-        execution.cleanup(cause, 'finish-transaction');
-      }
-      if (finish?.status !== 'finished') {
-        if (finish?.status === 'retained')
-          execution.cleanup(
-            new Error('运行结束事务未确认：' + finish.reason),
-            'finish-transaction',
-          );
-        execution.checkpointStopped();
-      }
-    }
-    options.signal?.removeEventListener('abort', abort);
-    options.forceSignal?.removeEventListener('abort', force);
   }
   if (beforeAdmissionError) {
     if (earlyCleanup.length)

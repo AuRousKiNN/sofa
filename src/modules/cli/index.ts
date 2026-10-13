@@ -148,7 +148,7 @@ export async function runCli(
       return result.status === 'executed' &&
         result.outcome.status === 'cancelled' &&
         result.finish?.status === 'finished' &&
-        result.closure?.childrenExited &&
+        result.closure?.cleanupComplete &&
         !result.cleanupErrors.length
         ? (interrupts.exitCode() ?? executionCode)
         : executionCode;

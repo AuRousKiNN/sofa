@@ -1,4 +1,4 @@
-import type { ProcessClosure, ProcessRecord } from '../processes/index.js';
+import type { ProcessRecord } from '../processes/index.js';
 
 export type ResourceAccess = 'read' | 'write';
 
@@ -44,7 +44,8 @@ export interface ResourceOccupancy extends ResourceClaim {
 
 export interface ResourceConflict {
   readonly requested: ResourceClaim;
-  readonly occupancy: ResourceOccupancy;
+  /** 内核不提供持有者身份；不可把历史行当作当前持有者。 */
+  readonly occupancy: ResourceOccupancy | null;
 }
 
 export type AcquireResult =
@@ -59,13 +60,9 @@ export type AcquireResult =
 
 export interface ReleaseOptions {
   readonly host: ProcessRecord;
-  /** 在事务外等待 scope.close()；缺少真实关闭或退出证明时保留占用。 */
-  readonly closure: ProcessClosure;
 }
 
-export type ReleaseResult =
-  | { readonly status: 'released'; readonly count: number }
-  | {
-      readonly status: 'retained';
-      readonly reason: 'exit-unconfirmed' | 'ownership-mismatch';
-    };
+export type ReleaseResult = {
+  readonly status: 'released';
+  readonly count: number;
+};

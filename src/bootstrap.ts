@@ -80,7 +80,11 @@ async function withProjectServices<T>(
     });
     const workspaces = createWorkspaces({ processes: scope });
     value = await action(
-      createProjects({ globalDatabase: database, workspaces }),
+      createProjects({
+        globalDatabase: database,
+        workspaces,
+        host: scope.host,
+      }),
       workspaces,
     );
   } catch (error) {
@@ -89,10 +93,17 @@ async function withProjectServices<T>(
     if (scope) {
       try {
         const closed = await scope.close({ force: true });
-        if (!closed.childrenExited)
+        for (const result of closed.results) errors.push(...result.errors);
+        if (!closed.cleanupComplete)
           errors.push(new Error('项目命令的受管进程退出未确认'));
       } catch (error) {
         errors.push(error);
+      } finally {
+        try {
+          releaseResources(database, { host: scope.host });
+        } catch (cause) {
+          errors.push(cause);
+        }
       }
     }
     try {
@@ -206,7 +217,11 @@ export async function executeWorkflow(
             validateConfiguration: validateQualityConfiguration,
           }),
           workspaces,
-          projects: createProjects({ globalDatabase: database, workspaces }),
+          projects: createProjects({
+            globalDatabase: database,
+            workspaces,
+            host: scope.host,
+          }),
         };
       },
     });
@@ -302,16 +317,18 @@ export async function maintainDelivery(options: {
 }): Promise<unknown> {
   const database = globalDatabase();
   const errors: unknown[] = [];
-  let scope,
-    acquired = false,
-    result: unknown;
+  let scope, result: unknown;
   try {
     scope = createProcessScope({
       database,
       runId: `delivery-command-${randomUUID()}`,
     });
     const workspaces = createWorkspaces({ processes: scope });
-    const projects = createProjects({ globalDatabase: database, workspaces });
+    const projects = createProjects({
+      globalDatabase: database,
+      workspaces,
+      host: scope.host,
+    });
     const prior = options.runId
       ? deliveryDetails(database, options.runId)
       : null;
@@ -342,7 +359,6 @@ export async function maintainDelivery(options: {
         '执行工作树仍有运行占用，不能执行发布维护：' +
           JSON.stringify(claim.conflicts),
       );
-    acquired = true;
     const context = {
       database,
       runId: options.runId ?? scope.host.runId,
@@ -397,18 +413,17 @@ export async function maintainDelivery(options: {
     if (scope) {
       try {
         const closure = await scope.close();
-        if (!closure.childrenExited)
+        for (const result of closure.results) errors.push(...result.errors);
+        if (!closure.cleanupComplete)
           errors.push(new Error('文档辅助命令的受管进程退出未确认'));
-        if (acquired && closure.childrenExited) {
-          const released = releaseResources(database, {
-            host: scope.host,
-            closure,
-          });
-          if (released.status !== 'released')
-            errors.push(new Error('文档辅助命令的工作树占用未释放'));
-        }
       } catch (cause) {
         errors.push(cause);
+      } finally {
+        try {
+          releaseResources(database, { host: scope.host });
+        } catch (cause) {
+          errors.push(cause);
+        }
       }
     }
     try {

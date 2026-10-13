@@ -65,8 +65,8 @@ export type CommandResult = {
       readonly status: 'exited';
       readonly exitCode: number | null;
       readonly signal: NodeJS.Signals | null;
-      /** 直接子进程的退出事件与受管进程组为空分别核实。 */
-      readonly evidence: 'child-exit-and-group-empty';
+      /** 仅确认直接子进程退出和输出关闭，不证明所有后台后代退出。 */
+      readonly evidence: 'child-exit-and-pipes-closed';
     }
   | { readonly status: 'not-started'; readonly evidence: 'spawn-failed' }
   | { readonly status: 'unknown' }
@@ -86,7 +86,8 @@ export interface ManagedProcess {
 export interface ProcessClosure {
   readonly closed: true;
   readonly hostProcessId: number;
-  readonly childrenExited: boolean;
+  /** 有界清理是否未留下已知未确认项；不是全部后代退出证明。 */
+  readonly cleanupComplete: boolean;
   readonly results: readonly CommandResult[];
 }
 

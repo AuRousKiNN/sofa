@@ -253,7 +253,7 @@ export function presentResult(
     else
       for (const conflict of result.admission.conflicts)
         console.error(
-          `资源冲突：${conflict.requested.resourceKind} ${conflict.requested.resourceKey}；占用运行=${conflict.occupancy.runId}；宿主记录=#${conflict.occupancy.hostProcessId}`,
+          `资源冲突：${conflict.requested.resourceKind} ${conflict.requested.resourceKey}；占用运行=${conflict.occupancy?.runId ?? '未知'}；宿主记录=#${conflict.occupancy?.hostProcessId ?? '未知'}`,
         );
     return result.cleanupErrors.length ? 1 : 2;
   }
@@ -279,12 +279,12 @@ export function presentResult(
     console.log(`原因：${result.outcome.reason}`);
   if (!committed)
     console.error(
-      `保留占用：${result.finish?.status === 'retained' ? result.finish.reason : '结束事务未完成'}`,
+      `最终结果未保存：${result.finish?.status === 'retained' ? result.finish.reason : '结束事务未完成'}`,
     );
   console.log(`查询：sofa runs show ${result.runId}
 日志：sofa runs logs ${result.runId}`);
   return committed &&
-    result.closure?.childrenExited &&
+    result.closure?.cleanupComplete &&
     !result.cleanupErrors.length
     ? result.exitCode
     : 1;

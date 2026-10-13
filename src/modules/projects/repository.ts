@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { eq, or } from 'drizzle-orm';
-import { listResourceOccupancies } from '../coordination/index.js';
 import { projects, projectIdentity } from '../storage/index.js';
 import type { StorageDatabase, StorageExecutor } from '../storage/index.js';
 import { ProjectError } from './types.js';
@@ -123,16 +122,6 @@ export function register(
         'registration-conflict',
         [conflict.mainWorkspacePath],
         `安装位置或仓库已登记给另一项目：${conflict.projectId}`,
-      );
-    if (
-      listResourceOccupancies(database).some(
-        (row) => row.projectId === value.projectId,
-      )
-    )
-      throw new ProjectError(
-        'active-resources',
-        [],
-        '项目仍有资源占用；先完成运行或显式处理遗留现场',
       );
     const current = repo.byId(value.projectId);
     if (

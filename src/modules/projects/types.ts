@@ -1,3 +1,4 @@
+import type { AcquireOptions } from '../coordination/index.js';
 import type { Configuration } from '../configuration/index.js';
 import type { StorageDatabase } from '../storage/index.js';
 import type { Workspaces, WorkspaceIdentity } from '../workspaces/index.js';
@@ -36,6 +37,8 @@ export class ProjectError extends Error {
 export interface ProjectsOptions {
   /** 全局库和受管工作区能力由 bootstrap 组装，生命周期由调用者管理。 */
   readonly globalDatabase: StorageDatabase;
+  /** 组装方在业务与进程收尾后释放此宿主取得的锁。 */
+  readonly host: AcquireOptions['host'];
   readonly workspaces: Pick<Workspaces, 'inspect' | 'inspectProject'>;
 }
 export interface Projects {

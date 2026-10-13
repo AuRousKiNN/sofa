@@ -86,6 +86,13 @@ export function createScope(
     let exit:
       { code: number | null; signal: NodeJS.Signals | null } | undefined;
     let pipesClosed = false;
+    let exitedAt: number | undefined;
+    let completed = false;
+    let wake = () => {};
+    function changed() {
+      wake();
+    }
+
     let spawnError: unknown;
     const child = spawn(command.file, [...(command.args ?? [])], {
       cwd: command.cwd,
@@ -103,13 +110,17 @@ export function createScope(
     child.on('error', (error) => errors.push(error));
     child.once('exit', (code, signal) => {
       exit = { code, signal };
+      exitedAt = performance.now();
+      changed();
     });
     child.once('close', () => {
       pipesClosed = true;
+      changed();
     });
     function request(stop: StopReason, force = false) {
       reason ??= stop;
       forced ||= force;
+      changed();
     }
     function failure(cause: unknown) {
       errors.push(cause);
@@ -196,7 +207,10 @@ export function createScope(
       try {
         const rows = system.snapshot();
         root = rows.find((row) => row.pid === child.pid) ?? null;
-        if (root) known.set(root.pid, root);
+        if (root) {
+          known.set(root.pid, root);
+          group(rows);
+        }
       } catch (cause) {
         identityError = cause;
         errors.push(cause);
@@ -247,12 +261,25 @@ export function createScope(
           break;
         }
         let members: readonly SystemProcess[] | null = null;
-        try {
-          members = group(system.snapshot());
-        } catch (cause) {
-          if (errors.length === 0) errors.push(cause);
+        if (
+          exit &&
+          !pipesClosed &&
+          exitedAt !== undefined &&
+          performance.now() - exitedAt >= killWaitMs
+        ) {
+          if (reason === null)
+            failure(
+              new Error(`子进程退出后输出管道未在期限内关闭：${child.pid}`),
+            );
         }
-        if (exit && members?.length === 0 && pipesClosed) {
+        if (reason !== null) {
+          try {
+            members = group(system.snapshot());
+          } catch (cause) {
+            if (errors.length === 0) errors.push(cause);
+          }
+        }
+        if (exit && pipesClosed && (reason === null || members?.length === 0)) {
           result = {
             status: 'exited',
             pid: child.pid ?? 0,
@@ -260,7 +287,7 @@ export function createScope(
             stopReason: reason,
             exitCode: exit.code,
             signal: exit.signal,
-            evidence: 'child-exit-and-group-empty',
+            evidence: 'child-exit-and-pipes-closed',
             errors,
           };
           break;
@@ -307,7 +334,20 @@ export function createScope(
             break;
           }
         }
-        await delay(25);
+        // 正常等待依赖事件；只有有限清理期间才轮询核查。
+        await new Promise<void>((resolve) => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          wake = () => {
+            if (timer) clearTimeout(timer);
+            resolve();
+          };
+          if (reason !== null) timer = setTimeout(wake, 25);
+          else if (exitedAt !== undefined)
+            timer = setTimeout(
+              wake,
+              Math.max(1, killWaitMs - (performance.now() - exitedAt)),
+            );
+        });
       }
       if (exit && lifecycle.record) {
         try {
@@ -335,6 +375,7 @@ export function createScope(
         child.stderr.destroy();
         child.unref();
       }
+      completed = true;
       return result;
     })();
     const startup = (async (): Promise<ManagedProcess> => {
@@ -399,7 +440,61 @@ export function createScope(
         },
       };
     })();
-    return { startup, completion, request };
+    async function cleanup(): Promise<CommandResult> {
+      const result = await completion;
+      if (result.status === 'not-started' || reason !== null) return result;
+      // 已完成命令可能留下关闭了输出的后台后代；关闭范围时才做有限核查。
+      const cleanupErrors: unknown[] = [];
+      const started = performance.now();
+      let termSent = false;
+      let killSent = false;
+      while (true) {
+        let members: readonly SystemProcess[] | null;
+        try {
+          members = group(system.snapshot());
+        } catch (cause) {
+          cleanupErrors.push(cause);
+          break;
+        }
+        if (members?.length === 0) return result;
+        if (members === null) {
+          cleanupErrors.push(
+            new Error(`后台进程归属无法确认，不发送信号：${child.pid}`),
+          );
+          break;
+        }
+        const elapsed = performance.now() - started;
+        const kill = forced || elapsed >= graceMs;
+        if ((!kill && !termSent) || (kill && !killSent)) {
+          try {
+            system.signal(child.pid ?? 0, kill ? 'SIGKILL' : 'SIGTERM');
+          } catch (cause) {
+            cleanupErrors.push(cause);
+          }
+          if (kill) killSent = true;
+          else termSent = true;
+        }
+        if (elapsed >= (forced ? 0 : graceMs) + killWaitMs) {
+          cleanupErrors.push(new Error(`后台进程清理超时：${child.pid}`));
+          break;
+        }
+        await delay(25);
+      }
+      return {
+        ...result,
+        status: 'unknown',
+        errors: [...result.errors, ...cleanupErrors],
+      };
+    }
+    return {
+      startup,
+      completion,
+      cleanup,
+      requestClose(force = false) {
+        forced ||= force;
+        if (!completed) request('requested', force);
+      },
+    };
   }
 
   return {
@@ -420,10 +515,10 @@ export function createScope(
     close: (options) => {
       closed = true;
       for (const execution of executions)
-        execution.request('requested', options?.force);
+        execution.requestClose(options?.force);
       closure ??= (async () => {
         const results = await Promise.all(
-          executions.map((execution) => execution.completion),
+          executions.map((execution) => execution.cleanup()),
         );
         return scopeClosure(host, results);
       })();

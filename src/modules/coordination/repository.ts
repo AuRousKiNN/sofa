@@ -1,28 +1,10 @@
-import { and, eq, or } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { resourceOccupancies } from '../storage/index.js';
 import type { StorageExecutor } from '../storage/index.js';
 import type { ResourceClaim, ResourceOccupancy } from './types.js';
 
 export function occupancyRepository(db: StorageExecutor) {
   return {
-    matching(claims: readonly ResourceClaim[]): ResourceOccupancy[] {
-      return db
-        .select()
-        .from(resourceOccupancies)
-        .where(
-          or(
-            ...claims.map((claim) =>
-              and(
-                eq(resourceOccupancies.resourceKind, claim.resourceKind),
-                eq(resourceOccupancies.projectId, claim.projectId),
-                eq(resourceOccupancies.resourceKey, claim.resourceKey),
-              ),
-            ),
-          ),
-        )
-        .orderBy(resourceOccupancies.id)
-        .all();
-    },
     register(
       claims: readonly ResourceClaim[],
       runId: string,
@@ -40,14 +22,6 @@ export function occupancyRepository(db: StorageExecutor) {
           })),
         )
         .returning()
-        .all();
-    },
-    forRun(runId: string): ResourceOccupancy[] {
-      return db
-        .select()
-        .from(resourceOccupancies)
-        .where(eq(resourceOccupancies.runId, runId))
-        .orderBy(resourceOccupancies.id)
         .all();
     },
     release(runId: string, hostProcessId: number): number {

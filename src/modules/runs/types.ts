@@ -5,7 +5,7 @@ import type {
   ResourceOccupancy,
   ResourceRequest,
 } from '../coordination/index.js';
-import type { ProcessClosure, ProcessRecord } from '../processes/index.js';
+import type { ProcessRecord } from '../processes/index.js';
 
 /** 已由运行组织核验的业务结果；这里仅负责结束事务，不签发交付验收。 */
 export type RunOutcome =
@@ -85,8 +85,6 @@ export type StartRunResult =
 
 export interface FinishRunOptions {
   readonly host: ProcessRecord;
-  /** 必要业务收尾后，在事务外等待 scope.close() 得到的原始证明。 */
-  readonly closure: ProcessClosure;
   readonly outcome: RunOutcome;
 }
 
@@ -94,10 +92,9 @@ export type FinishRunResult =
   | {
       readonly status: 'finished';
       readonly run: RunRecord;
-      readonly releasedCount: number;
     }
   | { readonly status: 'already-finished'; readonly run: RunRecord }
   | {
       readonly status: 'retained';
-      readonly reason: 'ownership-mismatch' | 'exit-unconfirmed';
+      readonly reason: 'ownership-mismatch';
     };

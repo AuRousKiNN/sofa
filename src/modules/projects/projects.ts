@@ -1,6 +1,9 @@
 import { join } from 'node:path';
 import { createConfiguration } from '../configuration/index.js';
-import { listResourceOccupancies } from '../coordination/index.js';
+import {
+  acquireResources,
+  hasActiveProjectResources,
+} from '../coordination/index.js';
 import { WorkspaceError } from '../workspaces/index.js';
 import type { ProjectWorkspace } from '../workspaces/index.js';
 import {
@@ -96,6 +99,25 @@ export function createProjectsImplementation(
     const layout = await inspect(() =>
       workspaces.inspectProject(directoryPath),
     );
+    const claim = acquireResources(globalDatabase, {
+      host: options.host,
+      resources: [
+        ...new Set([layout.workspacePath, layout.mainWorkspacePath]),
+      ].map((path) => ({
+        resource: {
+          kind: 'workspace',
+          projectId: layout.commonDirectory,
+          path,
+        },
+        access: 'write',
+      })),
+    });
+    if (claim.status === 'conflict')
+      throw new ProjectError(
+        'active-resources',
+        [layout.mainWorkspacePath],
+        '项目主工作树正被占用',
+      );
     preflight(layout);
     const initial = describe(layout, '');
     if (mode === 'relink' && !exists(initial.databasePath))
@@ -161,14 +183,16 @@ export function createProjectsImplementation(
             '不能在原项目直接重建身份；仅对复制目录使用 --new-identity',
           );
         if (
-          listResourceOccupancies(globalDatabase).some(
-            (row) => row.projectId === identity?.projectId,
+          hasActiveProjectResources(
+            globalDatabase,
+            identity.projectId,
+            options.host,
           )
         )
           throw new ProjectError(
             'active-resources',
             [],
-            '身份仍有资源占用，不能迁移或更换身份',
+            '身份仍有活动文件锁，不能迁移或更换身份',
           );
       }
       const claimed = repo.byCommon(layout.commonDirectory);
@@ -194,8 +218,10 @@ export function createProjectsImplementation(
             '已有仓库登记与安装不符；拒绝建立另一身份',
           );
         if (
-          listResourceOccupancies(globalDatabase).some(
-            (row) => row.projectId === claimed.projectId,
+          hasActiveProjectResources(
+            globalDatabase,
+            claimed.projectId,
+            options.host,
           )
         )
           throw new ProjectError(
@@ -281,6 +307,14 @@ export function createProjectsImplementation(
       );
     await afterStep('exclusion-ready');
     // 新身份不更新原项目登记；同位置并发初始化的相同登记可幂等提交。
+    if (
+      hasActiveProjectResources(globalDatabase, project.projectId, options.host)
+    )
+      throw new ProjectError(
+        'active-resources',
+        [],
+        '项目仍有活动文件锁，不能完成登记',
+      );
     register(
       globalDatabase,
       {

@@ -1,5 +1,6 @@
 export {
   acquireResources,
+  hasActiveProjectResources,
   releaseResources,
   listResourceOccupancies,
 } from './coordination.js';
