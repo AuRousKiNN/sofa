@@ -23,7 +23,7 @@ sofa runs show <run-id>
 sofa runs logs <run-id>
 ```
 
-quality 显式声明 write 访问，独占实际执行工作树。它调用宿主检查，保存请求、命令结果与日志，零模型调用，不自动 Git 提交或生成项目级正式报告。`--run-id` 可固定新 ID 或在原项目、原工作树顺序复用已有 ID；前次历史保留，本次只按本次阶段判定。CLI 的阶段、检查摘要实时呈现；完整 stdout/stderr 通过本机日志查询。Ctrl+C 请求取消并等待收尾，第二次立即升级终止；`--cancel-grace-ms` 设置本次宽限毫秒数，默认 1000，范围 0–60000。正常取消分别使用 SIGINT 的 130 或 SIGTERM 的 143，晚到取消保留已成立的完成结果；退出未知或结束未提交使用 1 并保留占用。
+quality 显式声明 write 访问，独占实际执行工作树。它调用宿主检查，保存请求、命令结果与日志，零模型调用，不自动 Git 提交或生成项目级正式报告。`--run-id` 可固定新 ID 或在原项目、原工作树顺序复用已有 ID；前次历史保留，本次只按本次阶段判定。CLI 的阶段、检查摘要实时呈现；完整 stdout/stderr 通过本机日志查询。Ctrl+C 请求取消并等待收尾，第二次立即升级终止；`--cancel-grace-ms` 设置本次宽限毫秒数，默认 1000，范围 0–60000。正常取消分别使用 SIGINT 的 130 或 SIGTERM 的 143，晚到取消保留已成立的完成结果；退出未知或结束未提交使用 1，保留实际结果与诊断，并在有限清理后释放文件锁。
 
 ## 调查子代理角色文件
 
@@ -47,7 +47,7 @@ sofa runs show <run-id>
 sofa runs logs <run-id>
 ```
 
-scout 以及 prompt 的 scout/reviewer 声明 read，允许业务只读共享；builder（默认）和 decomposer 声明 write。planner/documenter 及未知角色在准入前拒绝，只读工作流不能调用 builder。普通请求文件按启动目录定位，绑定只读；decomposer 将原参数视为实际执行工作树内的相对 `.md` 规格路径，不读取成请求正文，规格只读，任务输出绑定同名 `.tickets` 目录。decomposer 仅 ready 可成功，其他 outcome 必须 fail；4.5 核对角色输出与实际工件，独立 prompt 不接通任务元数据、依赖图和宿主索引登记；需要完整任务集合时使用下文的正式 decompose。
+scout 以及 prompt 的 scout/reviewer 声明 read，builder（默认）和 decomposer 声明 write；访问声明约束业务能力，工作树准入统一按 [ADR 0002](../docs/adr/0002-worktree-lock-best-effort-cleanup.md) 独占。planner/documenter 及未知角色在准入前拒绝，只读工作流不能调用 builder。普通请求文件按启动目录定位，绑定只读；decomposer 将原参数视为实际执行工作树内的相对 `.md` 规格路径，不读取成请求正文，规格只读，任务输出绑定同名 `.tickets` 目录。decomposer 仅 ready 可成功，其他 outcome 必须 fail；4.5 核对角色输出与实际工件，独立 prompt 不接通任务元数据、依赖图和宿主索引登记；需要完整任务集合时使用下文的正式 decompose。
 
 角色必须在本次调用的本机 reportDirectory 保存 `<角色>.md`，并在 artifacts 引用实际普通文件；报告缺失、空报告、工件别名或不存在均失败。scout 无发现可成功，reviewer 的正常 approved=false 可成功，角色 status=fail 保存后使阶段失败。报告、输出 JSON、turn 协议日志与交接保留在本机调用资料；独立入口不调用 documenter、不发布正式执行报告、不自动提交 Git。
 
