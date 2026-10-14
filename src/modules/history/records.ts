@@ -3,6 +3,14 @@ import { and, asc, desc, eq } from 'drizzle-orm';
 import { openDatabase } from './database.js';
 import { runs, executions, stages, attempts, commands } from './schema.js';
 const now = () => new Date().toISOString();
+function usage(result: unknown): unknown {
+  if (result && typeof result === 'object' && 'agent' in result) {
+    const agent = result.agent;
+    if (agent && typeof agent === 'object' && 'usage' in agent)
+      return agent.usage;
+  }
+  return null;
+}
 function json(value: string | null): unknown {
   return value === null ? null : JSON.parse(value);
 }
@@ -32,7 +40,7 @@ export function openHistory(path: string) {
         ...run,
         request: json(run.request),
         result: json(run.result),
-        usage: null,
+        usage: usage(json(run.result)),
         observation:
           run.status === 'running'
             ? '未确认结束；此状态不证明宿主仍存活'

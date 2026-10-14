@@ -2,7 +2,7 @@ import { closeSync, openSync, readSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { Command, CommanderError, InvalidArgumentError } from 'commander';
-import { executeQuality } from '../execution/index.js';
+import { executeWorkflow } from '../execution/index.js';
 import { openHistory, errorDetails } from '../history/index.js';
 import type { History } from '../history/index.js';
 import { InputError } from '../settings/index.js';
@@ -16,7 +16,7 @@ export async function runCli(args: string[]): Promise<number> {
   const program = new Command()
     .name('sofa')
     .description(
-      '在已有 checkout 执行内置工作流；当前已交付 quality 与全局查询',
+      '在已有 checkout 执行内置工作流；支持 quality、scout、plan、document 与全局查询',
     )
     .exitOverride();
   let exitCode = 0;
@@ -29,42 +29,73 @@ export async function runCli(args: string[]): Promise<number> {
       history.close();
     }
   }
+  async function launch(
+    workflow: 'quality' | 'scout' | 'plan' | 'document',
+    options: { cwd: string; target?: string },
+    request?: string,
+  ) {
+    const controller = new AbortController();
+    let interrupted: 'SIGINT' | 'SIGTERM' | undefined;
+    const interrupt = (signal: 'SIGINT' | 'SIGTERM') => {
+      interrupted ??= signal;
+      controller.abort(new Error(`收到 ${signal}`));
+    };
+    const sigint = () => interrupt('SIGINT'),
+      sigterm = () => interrupt('SIGTERM');
+    process.on('SIGINT', sigint);
+    process.on('SIGTERM', sigterm);
+    try {
+      const result = await executeWorkflow({
+        directory: options.cwd,
+        workflow,
+        ...(request === undefined ? {} : { request }),
+        ...(options.target === undefined ? {} : { target: options.target }),
+        dataRoot,
+        signal: controller.signal,
+        progress: (message) => console.error(message),
+      });
+      print(result);
+      exitCode =
+        interrupted === 'SIGINT'
+          ? 130
+          : interrupted === 'SIGTERM'
+            ? 143
+            : result.status === 'completed' &&
+                (!('passed' in result.result) || result.result.passed)
+              ? 0
+              : 1;
+    } finally {
+      process.off('SIGINT', sigint);
+      process.off('SIGTERM', sigterm);
+    }
+  }
   program
     .command('quality')
     .description('执行 sofa.json 中的全部质量检查')
-    .option('--cwd <path>', 'checkout 目录（默认当前目录）', '.')
-    .action(async (options: { cwd: string }) => {
-      const controller = new AbortController();
-      let interrupted: 'SIGINT' | 'SIGTERM' | undefined;
-      const interrupt = (signal: 'SIGINT' | 'SIGTERM') => {
-        interrupted ??= signal;
-        controller.abort(new Error(`收到 ${signal}`));
-      };
-      const sigint = () => interrupt('SIGINT'),
-        sigterm = () => interrupt('SIGTERM');
-      process.on('SIGINT', sigint);
-      process.on('SIGTERM', sigterm);
-      try {
-        const result = await executeQuality({
-          directory: options.cwd,
-          dataRoot,
-          signal: controller.signal,
-          progress: (message) => console.error(message),
-        });
-        print(result);
-        exitCode =
-          interrupted === 'SIGINT'
-            ? 130
-            : interrupted === 'SIGTERM'
-              ? 143
-              : result.status === 'completed' && result.result.passed
-                ? 0
-                : 1;
-      } finally {
-        process.off('SIGINT', sigint);
-        process.off('SIGTERM', sigterm);
-      }
-    });
+    .option('--cwd <path>', 'checkout 目录', '.')
+    .action((options: { cwd: string }) => launch('quality', options));
+  for (const workflow of ['scout', 'plan', 'document'] as const) {
+    const command = program
+      .command(workflow)
+      .argument('<request>', '调查问题、需求或变更说明')
+      .description(
+        workflow === 'scout'
+          ? '只读调查并返回发现与依据'
+          : workflow === 'plan'
+            ? '形成或修订规格并提交规格及任务文档'
+            : '更新项目文档并本地提交',
+      )
+      .option('--cwd <path>', 'checkout 目录', '.');
+    if (workflow !== 'scout')
+      command.requiredOption(
+        '--target <path>',
+        'checkout 内的规格文件或文档目标',
+      );
+    command.action(
+      (request: string, options: { cwd: string; target?: string }) =>
+        launch(workflow, options, request),
+    );
+  }
   program
     .command('runs')
     .description('查询全局历史，或按 checkout 绝对路径筛选')

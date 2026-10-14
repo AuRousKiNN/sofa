@@ -9,4 +9,4 @@ description: 用户明确要求通过 SOFA 规划规格、交付实现、调查�
 
 当前设计与交付进度见[实施顺序](../../../docs/implementation-sequence/README.md)。实际执行使用已交付 CLI 的帮助和能力；所需语义尚未实现时报告具体缺口。
 
-第 1 片已提供 `quality`、`runs`、`show`、`logs`；执行语法及中断处理见[当前可执行指南](../../../docs/decisions/sofa-skill.md#当前可执行指南)。角色工作流与 resume 尚待后续交付。
+执行语法、已交付入口及中断处理以[当前可执行指南](../../../docs/decisions/sofa-skill.md#当前可执行指南)为准。

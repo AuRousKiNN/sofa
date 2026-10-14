@@ -1,0 +1,355 @@
+import {
+  accessSync,
+  constants,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
+import { delimiter, join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import type {
+  CommandInput,
+  CommandInteraction,
+  CommandResult,
+} from '../commands/index.js';
+import type { AgentSettings, Role } from '../settings/index.js';
+import { protect } from './protection.js';
+import type { ProtectionReport } from './protection.js';
+import { contracts, object, parseResult, text } from './results.js';
+import type { RoleResult } from './results.js';
+export { safePath } from './protection.js';
+export type { RoleResult } from './results.js';
+export type AgentCommand = (
+  input: CommandInput,
+  interaction?: CommandInteraction,
+) => Promise<{ result: CommandResult; stdout: string }>;
+export interface AgentRecord {
+  role: Role;
+  input: string;
+  instructions: string;
+  settings: AgentSettings;
+  executable: string | null;
+  version: string | null;
+  threadId: string | null;
+  actual: unknown;
+  turns: { reply: string; validationError: string | null }[];
+  usage: unknown;
+  result: RoleResult | null;
+  protection: ProtectionReport;
+  snapshot: string;
+  error: string | null;
+}
+function executable(): string {
+  for (const directory of (process.env.PATH ?? '').split(delimiter)) {
+    const candidate = join(directory, 'codex');
+    try {
+      accessSync(candidate, constants.X_OK);
+      return realpathSync(candidate);
+    } catch {
+      /* 继续查找 PATH */
+    }
+  }
+  throw new Error('PATH 中未找到可执行的 Codex');
+}
+const duties: Record<Role, string> = {
+  scout: '调查并提供可核查依据。业务文件只读。',
+  reviewer:
+    '对照规格、实际差异和检查结果审查。业务文件只读。approved=false 是正常业务结果。',
+  planner:
+    '形成或修订 Markdown 规格，说明目标、约束、验收要求、建议修改范围，可附任务文档。只修改规格和任务文档。',
+  documenter: '根据指定变更更新项目文档，只修改有关文档。',
+  builder: '按规格实施或修复，必要范围扩展必须说明原因，说明遗留问题。',
+};
+/** 一次角色调用拥有一个新会话；格式纠正共用此会话，保护覆盖全部 turn。 */
+export async function callAgent(options: {
+  checkout: string;
+  role: Role;
+  request: string;
+  settings: AgentSettings;
+  protectedPaths: string[];
+  directory: string;
+  execute: AgentCommand;
+  record: (record: AgentRecord) => void;
+}): Promise<AgentRecord> {
+  const instructions = [
+    `你是 SOFA 的 ${options.role}。${duties[options.role]}`,
+    '不要执行 Git 暂存、提交、推送等操作；提交由宿主完成。保持用户已有改动。',
+    `固定保护路径不可修改、删除或在目录中新增：${JSON.stringify(options.protectedPaths)}。存在冲突请明确报告。`,
+    `最终回复必须符合此 JSON 结构：${contracts[options.role]}。文件路径相对 checkout。`,
+    options.settings.prompt ?? '',
+  ].join('\n');
+  const snapshot = join(options.directory, 'protected-before.json');
+  const record: AgentRecord = {
+    role: options.role,
+    input: options.request,
+    instructions,
+    settings: options.settings,
+    executable: null,
+    version: null,
+    threadId: null,
+    actual: null,
+    turns: [],
+    usage: null,
+    result: null,
+    protection: { checked: false, violations: [] },
+    snapshot,
+    error: null,
+  };
+  const save = () => {
+    options.record(record);
+    writeFileSync(
+      join(options.directory, 'agent.json'),
+      JSON.stringify(record, null, 2),
+      { mode: 0o600 },
+    );
+  };
+  let verify: (() => ProtectionReport) | undefined;
+  try {
+    save();
+    verify = protect(options.checkout, options.protectedPaths, snapshot);
+    record.executable = executable();
+    const version = await options.execute({
+      command: record.executable,
+      args: ['--version'],
+      cwd: options.checkout,
+      timeoutMs: 10000,
+    });
+    if (version.result.status !== 'exited' || version.result.exitCode !== 0)
+      throw new Error(`Codex 版本查询失败：${version.result.error}`);
+    record.version = readFileSync(version.stdout, 'utf8').trim();
+    save();
+    let send: (message: unknown) => void = () => {},
+      end = () => {};
+    let nextId = 0,
+      buffer = '',
+      failure: Error | undefined,
+      finished = false;
+    const decoder = new StringDecoder('utf8');
+    const pending = new Map<number, (result: unknown) => void>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let reply = '',
+      activeTurn: string | null = null;
+    const messages = new Map<string, string>();
+    function fail(cause: unknown) {
+      failure ??= cause instanceof Error ? cause : new Error(String(cause));
+      finished = true;
+      clearTimeout(timer);
+      end();
+    }
+    function request(
+      method: string,
+      params: unknown,
+      handle: (result: unknown) => void,
+    ) {
+      const id = ++nextId;
+      pending.set(id, handle);
+      clearTimeout(timer);
+      timer = setTimeout(() => fail(new Error(`${method} 响应超时`)), 30000);
+      send({ id, method, params });
+    }
+    function turn(prompt: string) {
+      reply = '';
+      activeTurn = null;
+      messages.clear();
+      request(
+        'turn/start',
+        {
+          threadId: record.threadId,
+          input: [{ type: 'text', text: prompt, text_elements: [] }],
+          ...(options.settings.reasoningEffort
+            ? { effort: options.settings.reasoningEffort }
+            : {}),
+        },
+        (value) => {
+          activeTurn = text(object(object(value).turn).id, 'turn.id');
+        },
+      );
+    }
+    const readonly = options.role === 'scout' || options.role === 'reviewer';
+
+    try {
+      const execution = await options.execute(
+        {
+          command: record.executable,
+          args: ['app-server', '--listen', 'stdio://'],
+          cwd: options.checkout,
+        },
+        {
+          start(write, close) {
+            send = (message) => write(`${JSON.stringify(message)}\n`);
+            end = close;
+            request(
+              'initialize',
+              { clientInfo: { name: 'sofa', title: 'SOFA', version: '0.0.0' } },
+              () => {
+                send({ method: 'initialized', params: {} });
+                request(
+                  'thread/start',
+                  {
+                    cwd: options.checkout,
+                    approvalPolicy: 'never',
+                    sandbox: readonly ? 'read-only' : 'workspace-write',
+                    developerInstructions: instructions,
+                    ...(options.settings.model
+                      ? { model: options.settings.model }
+                      : {}),
+                  },
+                  (value) => {
+                    const actual = object(value);
+                    record.threadId = text(
+                      object(actual.thread).id,
+                      'thread.id',
+                    );
+                    const sandbox = object(actual.sandbox);
+                    if (
+                      sandbox.type !==
+                        (readonly ? 'readOnly' : 'workspaceWrite') ||
+                      actual.approvalPolicy !== 'never'
+                    )
+                      throw new Error('Codex 未采用请求的权限设置');
+                    record.actual = {
+                      model: actual.model,
+                      modelProvider: actual.modelProvider,
+                      reasoningEffort:
+                        options.settings.reasoningEffort ??
+                        actual.reasoningEffort,
+                      sandbox: actual.sandbox,
+                      approvalPolicy: actual.approvalPolicy,
+                      cwd: actual.cwd,
+                    };
+                    save();
+                    turn(options.request);
+                  },
+                );
+              },
+            );
+          },
+          output(data) {
+            if (finished) return;
+            try {
+              buffer += decoder.write(data);
+              if (buffer.length > 16 * 1024 * 1024)
+                throw new Error('协议消息超出 16 MiB');
+              let newline;
+              while ((newline = buffer.indexOf('\n')) >= 0) {
+                const line = buffer.slice(0, newline);
+                buffer = buffer.slice(newline + 1);
+                if (!line.trim()) continue;
+                const raw: unknown = JSON.parse(line),
+                  message = object(raw);
+                if ('id' in message && 'method' in message) {
+                  send({
+                    id: message.id,
+                    error: {
+                      code: -32601,
+                      message: 'SOFA 不提供交互式审批或用户输入',
+                    },
+                  });
+                  throw new Error(`Codex 请求交互：${String(message.method)}`);
+                }
+                if (typeof message.id === 'number') {
+                  const handler = pending.get(message.id);
+                  if (!handler) continue;
+                  pending.delete(message.id);
+                  clearTimeout(timer);
+                  if (message.error)
+                    throw new Error(
+                      `Codex 协议错误：${JSON.stringify(message.error)}`,
+                    );
+                  handler(message.result);
+                  continue;
+                }
+                const params = object(message.params ?? {});
+                if (params.threadId !== record.threadId) continue;
+                if (message.method === 'thread/tokenUsage/updated')
+                  record.usage = params.tokenUsage ?? null;
+                if (message.method === 'item/completed') {
+                  const item = object(params.item);
+                  if (
+                    item.type === 'agentMessage' &&
+                    (activeTurn === null || params.turnId === activeTurn)
+                  ) {
+                    const id = text(item.id, 'item.id');
+                    if (typeof item.text === 'string')
+                      messages.set(id, item.text);
+                    reply = [...messages.values()].at(-1) ?? '';
+                  }
+                }
+                if (message.method === 'turn/completed') {
+                  const completed = object(params.turn);
+                  if (activeTurn !== null && completed.id !== activeTurn)
+                    continue;
+                  if (completed.status !== 'completed')
+                    throw new Error(
+                      `Codex turn 未完成：${JSON.stringify(completed)}`,
+                    );
+                  const attempt = {
+                    reply,
+                    validationError: null as string | null,
+                  };
+                  record.turns.push(attempt);
+                  try {
+                    record.result = parseResult(options.role, reply);
+                  } catch (cause) {
+                    attempt.validationError = String(cause);
+                  }
+                  save();
+                  if (record.result) {
+                    finished = true;
+                    end();
+                  } else if (record.turns.length < 3)
+                    turn(
+                      `只纠正最终输出格式，不要继续修改文件。校验错误：${attempt.validationError}\n要求：${contracts[options.role]}`,
+                    );
+                  else
+                    throw new Error(
+                      `格式纠正额度耗尽：${attempt.validationError}`,
+                    );
+                }
+              }
+            } catch (cause) {
+              fail(cause);
+            }
+          },
+          closed(result) {
+            clearTimeout(timer);
+            if (!finished)
+              failure ??= new Error(
+                `Codex 进程提前结束：${result.error ?? result.exitCode}`,
+              );
+          },
+        },
+      );
+      if (failure) throw failure;
+      if (
+        execution.result.status !== 'exited' ||
+        execution.result.exitCode !== 0 ||
+        execution.result.cleanupErrors.length
+      )
+        throw new Error(
+          `Codex 子进程失败：${execution.result.error ?? execution.result.signal ?? execution.result.exitCode}`,
+        );
+      if (!record.result) throw new Error('Codex 未返回完整结果');
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (cause) {
+    record.error = String(cause);
+  } finally {
+    if (verify) {
+      try {
+        record.protection = verify();
+      } catch (cause) {
+        record.error = [record.error, `保护核查失败：${String(cause)}`]
+          .filter(Boolean)
+          .join('；');
+      }
+    }
+    if (record.protection.violations.length)
+      record.error = [record.error, '发现固定保护清单违规']
+        .filter(Boolean)
+        .join('；');
+    save();
+  }
+  return record;
+}

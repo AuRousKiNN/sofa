@@ -1,36 +1,23 @@
 import { spawn } from 'node:child_process';
 import { closeSync, openSync, writeSync } from 'node:fs';
 
-export interface CommandInput {
-  command: string;
-  args: readonly string[];
-  cwd: string;
-  timeoutMs?: number;
-}
-export interface CommandResult {
-  status: 'exited' | 'failed' | 'cancelled';
-  pid: number | null;
-  exitCode: number | null;
-  signal: NodeJS.Signals | null;
-  error: string | null;
-  cleanupErrors: string[];
-  outputComplete: boolean;
-  exitObserved: boolean;
-}
-export interface CommandScope {
-  execute(
-    input: CommandInput,
-    logs: { stdout: string; stderr: string },
-  ): Promise<CommandResult>;
-  close(): Promise<string[]>;
-}
+import type { CommandScope, CommandResult } from './types.js';
+export type {
+  CommandInput,
+  CommandInteraction,
+  CommandResult,
+  CommandScope,
+} from './types.js';
+export { commitFiles } from './git.js';
+export type { CommitResult } from './git.js';
+
 /** 只持有当前执行的子进程；直接退出与输出关闭分别观察。 */
 export function createCommandScope(signal: AbortSignal): CommandScope {
   const active = new Set<{ stop(): void; done: Promise<CommandResult> }>();
   const cleanupErrors: string[] = [];
   let closed = false;
   return {
-    async execute(input, logs) {
+    async execute(input, logs, interaction) {
       if (closed) throw new Error('命令执行范围已经关闭');
       signal.throwIfAborted();
       const stdout = openSync(logs.stdout, 'wx', 0o600);
@@ -62,12 +49,13 @@ export function createCommandScope(signal: AbortSignal): CommandScope {
         const timers: ReturnType<typeof setTimeout>[] = [];
         let settled = false,
           stopping = false;
-        let child: ReturnType<typeof spawn>;
+        let child: ReturnType<typeof spawn> | undefined;
         function finish() {
           if (settled) return;
           settled = true;
           for (const timer of timers) clearTimeout(timer);
           signal.removeEventListener('abort', cancel);
+          child?.stdin?.destroy();
           child?.stdout?.destroy();
           child?.stderr?.destroy();
           child?.unref();
@@ -79,6 +67,12 @@ export function createCommandScope(signal: AbortSignal): CommandScope {
             }
           }
           cleanupErrors.push(...result.cleanupErrors);
+          try {
+            interaction?.closed(result);
+          } catch (cause) {
+            result.cleanupErrors.push(`协议收尾回调失败：${String(cause)}`);
+            cleanupErrors.push(String(cause));
+          }
           resolve(result);
         }
         function terminate(kind: 'SIGTERM' | 'SIGKILL') {
@@ -121,7 +115,7 @@ export function createCommandScope(signal: AbortSignal): CommandScope {
           child = spawn(input.command, [...input.args], {
             cwd: input.cwd,
             detached: true,
-            stdio: ['ignore', 'pipe', 'pipe'],
+            stdio: [interaction ? 'pipe' : 'ignore', 'pipe', 'pipe'],
           });
           result.pid = child.pid ?? null;
           child.once('error', (cause) => {
@@ -167,7 +161,31 @@ export function createCommandScope(signal: AbortSignal): CommandScope {
               requestStop();
             }
           }
-          child.stdout?.on('data', (data: Buffer) => output(stdout, data));
+          child.stdout?.on('data', (data: Buffer) => {
+            output(stdout, data);
+            if (!settled && !stopping) {
+              try {
+                interaction?.output(data);
+              } catch (cause) {
+                result.error ??= String(cause);
+                requestStop();
+              }
+            }
+          });
+          child.stdin?.on('error', (cause) => {
+            if (settled) return;
+            result.error ??= String(cause);
+            requestStop();
+          });
+          interaction?.start(
+            (message) => {
+              child?.stdin?.write(message);
+            },
+            () => {
+              child?.stdin?.end();
+              timers.push(setTimeout(requestStop, 1000));
+            },
+          );
           child.stderr?.on('data', (data: Buffer) => output(stderr, data));
           child.stdout?.on('error', (cause) => {
             if (settled) return;
@@ -191,7 +209,8 @@ export function createCommandScope(signal: AbortSignal): CommandScope {
             );
         } catch (cause) {
           result.error = String(cause);
-          finish();
+          if (child?.pid) requestStop();
+          else finish();
         }
       });
       const entry = { stop: () => stop(), done };

@@ -22,3 +22,35 @@ export async function quality(
   return partial;
 }
 export type { CheckCommand } from '../settings/index.js';
+
+export type RoleWorkflow = 'scout' | 'plan' | 'document';
+export async function roleWorkflow(
+  workflow: RoleWorkflow,
+  request: string,
+  target: string | undefined,
+  capabilities: {
+    role(
+      role: 'scout' | 'planner' | 'documenter',
+      input: string,
+    ): Promise<import('../agents/index.js').RoleResult>;
+    commit(files: string[], message: string): Promise<void>;
+    validate(result: import('../agents/index.js').RoleResult): string[];
+  },
+): Promise<void> {
+  const role =
+    workflow === 'plan'
+      ? 'planner'
+      : workflow === 'document'
+        ? 'documenter'
+        : 'scout';
+  const result = await capabilities.role(
+    role,
+    `${request}${target ? `\n输出目标（checkout 内绝对路径）：${target}` : ''}`,
+  );
+  const files = capabilities.validate(result);
+  if (workflow !== 'scout')
+    await capabilities.commit(
+      files,
+      `${workflow === 'plan' ? '规格' : '文档'}：${result.summary}`,
+    );
+}

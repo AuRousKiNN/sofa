@@ -5,8 +5,16 @@ import ts from 'typescript';
 const dependencies = new Map<string, readonly string[]>(
   Object.entries({
     console: ['execution', 'history', 'settings'],
-    execution: ['settings', 'locking', 'history', 'commands', 'builtin'],
-    builtin: ['settings', 'commands'],
+    execution: [
+      'settings',
+      'locking',
+      'history',
+      'commands',
+      'builtin',
+      'agents',
+    ],
+    builtin: ['settings', 'commands', 'agents'],
+    agents: ['settings', 'commands'],
     settings: [],
     locking: [],
     commands: [],
