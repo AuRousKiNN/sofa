@@ -14,33 +14,31 @@
   },
   "packageManager": "pnpm@11.22.0",
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && tsx scripts/copy-storage-migrations.ts",
-    "typecheck": "pnpm run build && tsc --noEmit && tsc -p workflows/tsconfig.json",
+    "build": "tsx scripts/build.ts",
+    "typecheck": "pnpm run build && tsc --noEmit",
     "lint": "eslint . --max-warnings 0 && pnpm run check:architecture",
     "lint:fix": "eslint . --fix --max-warnings 0 && pnpm run check:architecture",
-    "format": "prettier --write src scripts workflows package.json \"tsconfig*.json\" eslint.config.js .prettierrc.json README.md pnpm-workspace.yaml",
-    "format:check": "prettier --check src scripts workflows package.json \"tsconfig*.json\" eslint.config.js .prettierrc.json README.md pnpm-workspace.yaml",
+    "format": "prettier --write src scripts package.json \"tsconfig*.json\" eslint.config.js .prettierrc.json README.md pnpm-workspace.yaml",
+    "format:check": "prettier --check src scripts package.json \"tsconfig*.json\" eslint.config.js .prettierrc.json README.md pnpm-workspace.yaml",
     "check": "pnpm run typecheck && pnpm run lint && pnpm run format:check",
     "dev": "tsx src/main.ts",
     "start": "node dist/main.js",
-    "check:architecture": "tsx scripts/check-architecture.ts"
+    "check:architecture": "tsx scripts/check-architecture.ts",
+    "prepack": "pnpm run build"
   },
   "dependencies": {
     "commander": "15.0.0",
     "drizzle-orm": "1.0.0-rc.4",
-    "fs-native-extensions": "1.5.1",
-    "smol-toml": "1.9.1",
-    "tsx": "4.23.15",
-    "yaml": "2.9.1"
+    "fs-native-extensions": "1.5.1"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "24.19.2",
-    "drizzle-kit": "1.0.0-rc.4",
     "eslint": "10.12.0",
     "prettier": "3.9.10",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.71.1"
+    "typescript-eslint": "8.71.1",
+    "tsx": "4.23.15"
   },
   "types": "./dist/index.d.ts",
   "exports": {

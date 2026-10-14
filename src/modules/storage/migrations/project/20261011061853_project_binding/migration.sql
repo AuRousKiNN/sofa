@@ -1,1 +1,0 @@
-ALTER TABLE `project_identity` ADD `common_directory` text;

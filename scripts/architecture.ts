@@ -4,29 +4,13 @@ import ts from 'typescript';
 // 与 docs/adr/0001-foundation-module-architecture.md 的一级依赖表一致。
 const dependencies = new Map<string, readonly string[]>(
   Object.entries({
-    cli: ['projects', 'configuration', 'workflows', 'runs', 'delivery'],
-    runs: [
-      'projects',
-      'configuration',
-      'workflows',
-      'delivery',
-      'agents',
-      'checks',
-      'workspaces',
-      'coordination',
-      'processes',
-      'storage',
-    ],
-    projects: ['workspaces', 'configuration', 'coordination', 'storage'],
-    configuration: ['storage'],
-    workflows: [],
-    delivery: ['agents', 'checks', 'workspaces', 'coordination', 'storage'],
-    agents: ['workspaces', 'processes', 'storage'],
-    checks: ['processes', 'storage'],
-    workspaces: ['processes'],
-    coordination: ['processes', 'storage'],
-    processes: ['storage'],
-    storage: [],
+    console: ['execution', 'history', 'settings'],
+    execution: ['settings', 'locking', 'history', 'commands', 'builtin'],
+    builtin: ['settings', 'commands'],
+    settings: [],
+    locking: [],
+    commands: [],
+    history: [],
   }),
 );
 
@@ -146,7 +130,7 @@ function canonical(path: string): string {
   return ts.sys.realpath?.(path) ?? resolve(path);
 }
 
-/** 检查两份 tsconfig 中的本地源码；包含类型依赖，不执行被检查的代码。 */
+/** 检查 tsconfig 中的本地源码；包含类型依赖，不执行被检查的代码。 */
 export function checkArchitecture(directory: string): ArchitectureDiagnostic[] {
   const root = canonical(directory);
   const diagnostics: ArchitectureDiagnostic[] = [];
@@ -167,7 +151,7 @@ export function checkArchitecture(directory: string): ArchitectureDiagnostic[] {
     );
   };
 
-  for (const configPath of ['tsconfig.json', 'workflows/tsconfig.json']) {
+  for (const configPath of ['tsconfig.json']) {
     const config = projectConfig(resolve(root, configPath));
     const program = ts.createProgram(config.fileNames, config.options);
     const ownedFiles = new Set(config.fileNames.map(canonical));
@@ -208,7 +192,7 @@ export function checkArchitecture(directory: string): ArchitectureDiagnostic[] {
     const edges = new Set<string>();
     graph.set(path, edges);
     for (const dependency of imports(source, options)) {
-      const { node, specifier, typeOnly, resolutionMode } = dependency;
+      const { node, specifier, resolutionMode } = dependency;
       if (specifier === undefined) {
         report(
           'unverifiable-import',
@@ -283,12 +267,7 @@ export function checkArchitecture(directory: string): ArchitectureDiagnostic[] {
           `Module ${owner} 不允许依赖 ${targetOwner}`,
         );
       }
-      if (
-        owner &&
-        !targetOwner &&
-        targetName.startsWith('src/') &&
-        targetName !== 'src/workflow-contract.ts'
-      ) {
+      if (owner && !targetOwner && targetName.startsWith('src/')) {
         report(
           'module-root-import',
           source,
@@ -301,21 +280,8 @@ export function checkArchitecture(directory: string): ArchitectureDiagnostic[] {
           'host-scope-import',
           source,
           node,
-          `主程序不能导入独立工作流、测试或工程脚本：${targetName}`,
+          `主程序不能导入测试或工程脚本：${targetName}`,
         );
-      }
-      if (
-        local.startsWith('workflows/') &&
-        !targetName.startsWith('workflows/')
-      ) {
-        if (!(specifier === 'sofa' && typeOnly)) {
-          report(
-            'workflow-host-import',
-            source,
-            node,
-            '独立工作流只能通过 import type 从 sofa 引用宿主公开类型',
-          );
-        }
       }
     }
   }

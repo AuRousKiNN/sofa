@@ -1,0 +1,169 @@
+import { closeSync, openSync, readSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, relative, resolve } from 'node:path';
+import { Command, CommanderError, InvalidArgumentError } from 'commander';
+import { executeQuality } from '../execution/index.js';
+import { openHistory, errorDetails } from '../history/index.js';
+import type { History } from '../history/index.js';
+import { InputError } from '../settings/index.js';
+function number(value: string): number {
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))
+    throw new InvalidArgumentError('需要非负整数');
+  return Number(value);
+}
+export async function runCli(args: string[]): Promise<number> {
+  const dataRoot = join(homedir(), '.sofa');
+  const program = new Command()
+    .name('sofa')
+    .description(
+      '在已有 checkout 执行内置工作流；当前已交付 quality 与全局查询',
+    )
+    .exitOverride();
+  let exitCode = 0;
+  const print = (value: unknown) => console.log(JSON.stringify(value, null, 2));
+  function query<T>(action: (history: History) => T): T {
+    const history = openHistory(join(dataRoot, 'sofa.db'));
+    try {
+      return action(history);
+    } finally {
+      history.close();
+    }
+  }
+  program
+    .command('quality')
+    .description('执行 sofa.json 中的全部质量检查')
+    .option('--cwd <path>', 'checkout 目录（默认当前目录）', '.')
+    .action(async (options: { cwd: string }) => {
+      const controller = new AbortController();
+      let interrupted: 'SIGINT' | 'SIGTERM' | undefined;
+      const interrupt = (signal: 'SIGINT' | 'SIGTERM') => {
+        interrupted ??= signal;
+        controller.abort(new Error(`收到 ${signal}`));
+      };
+      const sigint = () => interrupt('SIGINT'),
+        sigterm = () => interrupt('SIGTERM');
+      process.on('SIGINT', sigint);
+      process.on('SIGTERM', sigterm);
+      try {
+        const result = await executeQuality({
+          directory: options.cwd,
+          dataRoot,
+          signal: controller.signal,
+          progress: (message) => console.error(message),
+        });
+        print(result);
+        exitCode =
+          interrupted === 'SIGINT'
+            ? 130
+            : interrupted === 'SIGTERM'
+              ? 143
+              : result.status === 'completed' && result.result.passed
+                ? 0
+                : 1;
+      } finally {
+        process.off('SIGINT', sigint);
+        process.off('SIGTERM', sigterm);
+      }
+    });
+  program
+    .command('runs')
+    .description('查询全局历史，或按 checkout 绝对路径筛选')
+    .option('--cwd <path>', 'checkout 路径（移动前的历史也可按原路径查询）')
+    .action((options: { cwd?: string }) => {
+      let checkout: string | undefined;
+      if (options.cwd !== undefined) {
+        checkout = resolve(options.cwd);
+        try {
+          checkout = realpathSync(checkout);
+        } catch (cause) {
+          if (!(
+            cause instanceof Error &&
+            'code' in cause &&
+            cause.code === 'ENOENT'
+          ))
+            throw cause;
+        }
+      }
+      print(query((history) => history.list(checkout)));
+    });
+  program
+    .command('show')
+    .argument('<run-id>')
+    .description('查询阶段、尝试、命令、配置快照和错误（JSON）')
+    .action((id: string) => {
+      const result = query((history) => history.detail(id));
+      if (!result) throw new InputError(`运行不存在：${id}`);
+      print(result);
+    });
+  program
+    .command('logs')
+    .argument('<run-id>')
+    .description('列出日志引用；指定命令 ID 后读取有界字节范围')
+    .option('--command <id>', 'show 中的命令 ID')
+    .option('--stream <name>', 'stdout 或 stderr', 'stdout')
+    .option('--offset <bytes>', '起始字节', number, 0)
+    .option('--limit <bytes>', '最多读取字节（上限 1048576）', number, 65536)
+    .action(
+      (
+        id: string,
+        options: {
+          command?: string;
+          stream: string;
+          offset: number;
+          limit: number;
+        },
+      ) => {
+        if (options.stream !== 'stdout' && options.stream !== 'stderr')
+          throw new InputError('--stream 必须为 stdout 或 stderr');
+        if (options.limit < 1 || options.limit > 1048576)
+          throw new InputError('--limit 必须为 1–1048576');
+        const run = query((history) => history.detail(id));
+        if (!run) throw new InputError(`运行不存在：${id}`);
+        const commands = run.stages.flatMap((stage) =>
+          stage.attempts.flatMap((attempt) => attempt.commands),
+        );
+        if (!options.command) {
+          print(
+            commands.map((command) => ({
+              id: command.id,
+              name: command.name,
+              stdout: command.stdout,
+              stderr: command.stderr,
+            })),
+          );
+          return;
+        }
+        const command = commands.find(
+          (command) => command.id === options.command,
+        );
+        if (!command)
+          throw new InputError(`本运行中不存在命令：${options.command}`);
+        const path = realpathSync(command[options.stream]);
+        const base = realpathSync(join(dataRoot, 'runs', run.id));
+        const tail = relative(base, path);
+        if (
+          !tail ||
+          tail === '..' ||
+          tail.startsWith('../') ||
+          resolve(base, tail) !== path
+        )
+          throw new InputError('日志引用超出运行目录');
+        const fd = openSync(path, 'r');
+        try {
+          const buffer = Buffer.alloc(options.limit);
+          const size = readSync(fd, buffer, 0, buffer.length, options.offset);
+          process.stdout.write(buffer.subarray(0, size));
+        } finally {
+          closeSync(fd);
+        }
+      },
+    );
+  try {
+    await program.parseAsync(args, { from: 'user' });
+  } catch (cause) {
+    if (cause instanceof CommanderError) return cause.exitCode === 0 ? 0 : 2;
+    console.error(errorDetails(cause));
+    return cause instanceof InputError ? 2 : 1;
+  }
+  return exitCode;
+}

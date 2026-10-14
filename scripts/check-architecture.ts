@@ -11,7 +11,7 @@ try {
     );
   }
   process.exitCode = diagnostics.length ? 1 : 0;
-  if (!diagnostics.length) console.log('主程序与独立工作流架构检查通过');
+  if (!diagnostics.length) console.log('主程序与内置工作流架构检查通过');
 } catch (error: unknown) {
   console.error('架构检查失败：', error);
   process.exitCode = 1;

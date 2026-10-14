@@ -1,0 +1,198 @@
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, relative, resolve } from 'node:path';
+
+export class InputError extends Error {}
+export const roles = [
+  'planner',
+  'builder',
+  'reviewer',
+  'scout',
+  'documenter',
+] as const;
+export type Role = (typeof roles)[number];
+export interface AgentSettings {
+  model?: string;
+  reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+  promptFile?: string;
+  prompt?: string;
+}
+export interface CheckCommand {
+  name: string;
+  command: string;
+  args: string[];
+  cwd: string;
+  timeoutMs?: number;
+}
+export interface Configuration {
+  version: 1;
+  checkout: string;
+  path: string;
+  defaults: AgentSettings;
+  roles: Partial<Record<Role, AgentSettings>>;
+  quality: CheckCommand[];
+  maxRepairRounds: number;
+  protectedPaths: string[];
+}
+function object(value: unknown, at: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new InputError(`${at} 必须是对象`);
+  return Object.fromEntries(Object.entries(value));
+}
+function keys(
+  value: Record<string, unknown>,
+  allowed: string[],
+  at: string,
+): void {
+  for (const key of Object.keys(value))
+    if (!allowed.includes(key)) throw new InputError(`${at}.${key} 是未知字段`);
+}
+function text(value: unknown, at: string): string {
+  if (typeof value !== 'string' || !value.trim() || value.includes('\0'))
+    throw new InputError(`${at} 必须是非空字符串`);
+  return value;
+}
+function strings(value: unknown, at: string): string[] {
+  if (!Array.isArray(value)) throw new InputError(`${at} 必须是字符串数组`);
+  return value.map((item: unknown) => {
+    if (typeof item !== 'string' || item.includes('\0'))
+      throw new InputError(`${at} 包含无效字符串`);
+    return item;
+  });
+}
+function integer(value: unknown, at: string, min: number): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    value < min ||
+    value > 2147483647
+  )
+    throw new InputError(`${at} 必须是 ${min}–2147483647 的整数`);
+  return value;
+}
+function inside(
+  checkout: string,
+  value: unknown,
+  at: string,
+  existing: boolean,
+): string {
+  const input = text(value, at);
+  if (isAbsolute(input)) throw new InputError(`${at} 必须相对 checkout`);
+  const path = resolve(checkout, input);
+  const tail = relative(checkout, path);
+  if (tail === '..' || tail.startsWith('../'))
+    throw new InputError(`${at} 超出 checkout`);
+  if (existing) {
+    const actual = realpathSync(path);
+    const actualTail = relative(checkout, actual);
+    if (actualTail === '..' || actualTail.startsWith('../'))
+      throw new InputError(`${at} 的符号链接超出 checkout`);
+    return actual;
+  }
+  return path;
+}
+function settings(value: unknown, checkout: string, at: string): AgentSettings {
+  const raw = object(value, at);
+  keys(raw, ['model', 'reasoningEffort', 'promptFile'], at);
+  const result: AgentSettings = {};
+  if (raw.model !== undefined) result.model = text(raw.model, `${at}.model`);
+  if (raw.reasoningEffort !== undefined) {
+    const effort = raw.reasoningEffort;
+    if (
+      effort !== 'minimal' &&
+      effort !== 'low' &&
+      effort !== 'medium' &&
+      effort !== 'high' &&
+      effort !== 'xhigh'
+    )
+      throw new InputError(`${at}.reasoningEffort 无效`);
+    result.reasoningEffort = effort;
+  }
+  if (raw.promptFile !== undefined) {
+    result.promptFile = inside(
+      checkout,
+      raw.promptFile,
+      `${at}.promptFile`,
+      true,
+    );
+    result.prompt = readFileSync(result.promptFile, 'utf8');
+  }
+  return result;
+}
+/** 显式读取一次；执行使用已读取快照，不记录环境凭据。 */
+export function loadConfiguration(directory: string): Configuration {
+  try {
+    const checkout = realpathSync(resolve(directory));
+    if (!statSync(checkout).isDirectory())
+      throw new InputError('checkout 必须是目录');
+    const path = resolve(checkout, 'sofa.json');
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    const raw = object(parsed, 'sofa.json');
+    keys(
+      raw,
+      [
+        'version',
+        'defaults',
+        'roles',
+        'quality',
+        'maxRepairRounds',
+        'protectedPaths',
+      ],
+      'sofa.json',
+    );
+    if (raw.version !== 1) throw new InputError('sofa.json.version 必须为 1');
+    const defaults = settings(raw.defaults ?? {}, checkout, 'defaults');
+    const configuredRoles = object(raw.roles ?? {}, 'roles');
+    keys(configuredRoles, [...roles], 'roles');
+    const roleSettings: Configuration['roles'] = {};
+    for (const role of roles)
+      if (configuredRoles[role] !== undefined)
+        roleSettings[role] = {
+          ...defaults,
+          ...settings(configuredRoles[role], checkout, `roles.${role}`),
+        };
+    if (!Array.isArray(raw.quality) || raw.quality.length === 0)
+      throw new InputError('quality 必须包含至少一个检查命令');
+    const names = new Set<string>();
+    const quality = raw.quality.map(
+      (value: unknown, index: number): CheckCommand => {
+        const at = `quality[${index}]`,
+          item = object(value, at);
+        keys(item, ['name', 'command', 'args', 'cwd', 'timeoutMs'], at);
+        const name = text(item.name, `${at}.name`);
+        if (names.has(name)) throw new InputError(`${at}.name 重复：${name}`);
+        names.add(name);
+        const cwd = inside(checkout, item.cwd ?? '.', `${at}.cwd`, true);
+        if (!statSync(cwd).isDirectory())
+          throw new InputError(`${at}.cwd 必须是目录`);
+        return {
+          name,
+          command: text(item.command, `${at}.command`),
+          args: strings(item.args ?? [], `${at}.args`),
+          cwd,
+          ...(item.timeoutMs === undefined
+            ? {}
+            : { timeoutMs: integer(item.timeoutMs, `${at}.timeoutMs`, 1) }),
+        };
+      },
+    );
+    const protectedPaths = strings(
+      raw.protectedPaths ?? [],
+      'protectedPaths',
+    ).map((value) => inside(checkout, value, 'protectedPaths', false));
+    return {
+      version: 1,
+      checkout,
+      path,
+      defaults,
+      roles: roleSettings,
+      quality,
+      maxRepairRounds: integer(raw.maxRepairRounds ?? 2, 'maxRepairRounds', 0),
+      protectedPaths,
+    };
+  } catch (cause) {
+    if (cause instanceof InputError) throw cause;
+    throw new InputError(`无法读取 checkout 配置：${directory}/sofa.json`, {
+      cause,
+    });
+  }
+}

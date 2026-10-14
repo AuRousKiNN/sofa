@@ -13,14 +13,14 @@ export default defineConfig(
   },
   {
     name: 'sofa/typescript',
-    files: ['src/**/*.ts', 'scripts/**/*.ts', 'workflows/**/*.ts'],
+    files: ['src/**/*.ts', 'scripts/**/*.ts'],
     extends: [
       js.configs.recommended,
       ...tseslint.configs.recommendedTypeChecked,
     ],
     languageOptions: {
       parserOptions: {
-        project: ['./tsconfig.json', './workflows/tsconfig.json'],
+        project: ['./tsconfig.json'],
         tsconfigRootDir: import.meta.dirname,
       },
     },

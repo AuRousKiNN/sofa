@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "quality": [
+    {
+      "name": "工程检查",
+      "command": "pnpm",
+      "args": ["run", "check"]
+    }
+  ]
+}
