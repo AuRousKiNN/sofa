@@ -58,7 +58,7 @@ export function parseResult(role: Role, reply: string): RoleResult {
       else if (char === '}' && --depth === 0) {
         try {
           const raw: unknown = JSON.parse(reply.slice(start, end + 1));
-          return validate(role, object(raw));
+          return validateResult(role, raw);
         } catch (cause) {
           errors.push(String(cause));
         }
@@ -69,7 +69,8 @@ export function parseResult(role: Role, reply: string): RoleResult {
   }
   throw new Error(errors.join('；') || '回复中没有完整 JSON 对象');
 }
-function validate(role: Role, raw: Record<string, unknown>): RoleResult {
+export function validateResult(role: Role, value: unknown): RoleResult {
+  const raw = object(value);
   const summary = text(raw.summary, 'summary');
   switch (role) {
     case 'scout': {

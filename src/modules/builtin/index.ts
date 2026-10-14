@@ -41,7 +41,6 @@ export async function roleWorkflow(
       input: string,
     ): Promise<import('../agents/index.js').RoleResult>;
     commit(files: string[], message: string): Promise<void>;
-    validate(result: import('../agents/index.js').RoleResult): string[];
   },
 ): Promise<void> {
   const role =
@@ -54,7 +53,7 @@ export async function roleWorkflow(
     role,
     `${request}${target ? `\n输出目标（checkout 内绝对路径）：${target}` : ''}`,
   );
-  const files = capabilities.validate(result);
+  const files = 'files' in result ? result.files : [];
   if (workflow !== 'scout')
     await capabilities.commit(
       files,
@@ -66,6 +65,7 @@ export type DeliveryWorkflow = 'build';
 export type Workflow = 'quality' | RoleWorkflow | DeliveryWorkflow;
 export type Acceptance = 'unknown' | 'passed' | 'failed';
 export interface DeliveryCapabilities {
+  enteredRound: number;
   role<R extends RoleResult['role']>(
     role: R,
     input: string,
@@ -92,7 +92,11 @@ export async function delivery(
   const files = new Set<string>();
   const summaries = new Set<string>();
   let feedback: unknown = null;
-  for (let round = 0; round <= maxRepairRounds; round++) {
+  for (
+    let round = 0;
+    round <= Math.max(maxRepairRounds, capabilities.enteredRound);
+    round++
+  ) {
     const context = { request, specification, planning, round, feedback };
     const implementation = await capabilities.role(
       'builder',
@@ -129,7 +133,7 @@ export async function delivery(
       return;
     }
     feedback = { implementation, checks, review };
-    if (round === maxRepairRounds) {
+    if (round >= maxRepairRounds && round >= capabilities.enteredRound) {
       await capabilities.acceptance('failed', round);
       return;
     }

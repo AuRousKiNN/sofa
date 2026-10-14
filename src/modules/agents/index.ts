@@ -19,6 +19,7 @@ import { contracts, object, parseResult, text } from './results.js';
 import type { RoleResult } from './results.js';
 export { safePath } from './protection.js';
 export type { RoleResult } from './results.js';
+export { validateResult } from './results.js';
 export type AgentCommand = (
   input: CommandInput,
   interaction?: CommandInteraction,

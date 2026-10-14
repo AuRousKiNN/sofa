@@ -2,7 +2,7 @@ import { closeSync, openSync, readSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { Command, CommanderError, InvalidArgumentError } from 'commander';
-import { executeWorkflow } from '../execution/index.js';
+import { executeWorkflow, resumeWorkflow } from '../execution/index.js';
 import { openHistory, errorDetails } from '../history/index.js';
 import type { History } from '../history/index.js';
 import { InputError } from '../settings/index.js';
@@ -16,7 +16,7 @@ export async function runCli(args: string[]): Promise<number> {
   const program = new Command()
     .name('sofa')
     .description(
-      '在已有 checkout 执行内置工作流；支持 plan、build、scout、quality、document 与全局查询',
+      '在已有 checkout 执行内置工作流；支持 plan、build、scout、quality、document、resume 与全局查询',
     )
     .exitOverride();
   let exitCode = 0;
@@ -30,7 +30,7 @@ export async function runCli(args: string[]): Promise<number> {
     }
   }
   async function launch(
-    workflow: Parameters<typeof executeWorkflow>[0]['workflow'],
+    workflow: Parameters<typeof executeWorkflow>[0]['workflow'] | 'resume',
     options: { cwd: string; target?: string },
     request?: string,
   ) {
@@ -45,15 +45,23 @@ export async function runCli(args: string[]): Promise<number> {
     process.on('SIGINT', sigint);
     process.on('SIGTERM', sigterm);
     try {
-      const result = await executeWorkflow({
-        directory: options.cwd,
-        workflow,
-        ...(request === undefined ? {} : { request }),
-        ...(options.target === undefined ? {} : { target: options.target }),
+      const common = {
         dataRoot,
         signal: controller.signal,
-        progress: (message) => console.error(message),
-      });
+        progress: (message: string) => console.error(message),
+      };
+      const result =
+        workflow === 'resume'
+          ? await resumeWorkflow({ ...common, runId: request ?? '' })
+          : await executeWorkflow({
+              directory: options.cwd,
+              workflow,
+              ...(request === undefined ? {} : { request }),
+              ...(options.target === undefined
+                ? {}
+                : { target: options.target }),
+              ...common,
+            });
       print(result);
       exitCode =
         interrupted === 'SIGINT'
@@ -105,6 +113,11 @@ export async function runCli(args: string[]): Promise<number> {
     .action((specification: string, options: { cwd: string }) =>
       launch('build', { ...options, target: specification }),
     );
+  program
+    .command('resume')
+    .argument('<run-id>', '未完成运行的 ID')
+    .description('在原 checkout 使用当前配置恢复；复用已完成阶段并追加尝试')
+    .action((id: string) => launch('resume', { cwd: '.' }, id));
   program
     .command('runs')
     .description('查询全局历史，或按 checkout 绝对路径筛选')

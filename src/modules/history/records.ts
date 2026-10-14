@@ -145,6 +145,38 @@ export function openHistory(path: string) {
           .run();
       });
     },
+    resume(input: { runId: string; executionId: string; config: unknown }) {
+      storage.transaction(() => {
+        const run = db
+          .select()
+          .from(runs)
+          .where(eq(runs.id, input.runId))
+          .get();
+        if (!run || run.status === 'completed' || run.acceptance === 'failed')
+          throw new Error('运行已结束或修复额度耗尽，请创建新 run');
+        const previous = db
+          .select()
+          .from(executions)
+          .where(eq(executions.runId, input.runId))
+          .orderBy(desc(executions.attempt))
+          .get();
+        db.insert(executions)
+          .values({
+            id: input.executionId,
+            runId: input.runId,
+            attempt: (previous?.attempt ?? 0) + 1,
+            startedAt: now(),
+            config: JSON.stringify(input.config),
+            status: 'running',
+            cleanupErrors: '[]',
+          })
+          .run();
+        db.update(runs)
+          .set({ status: 'running', endedAt: null, error: null })
+          .where(eq(runs.id, input.runId))
+          .run();
+      });
+    },
     beginStage(runId: string, executionId: string, key: string, round: number) {
       return storage.transaction(() => {
         let stage = db
@@ -187,7 +219,11 @@ export function openHistory(path: string) {
           .set({ status: 'running' })
           .where(eq(stages.id, stage.id))
           .run();
-        return { stageId: stage.id, attemptId };
+        return {
+          stageId: stage.id,
+          attemptId,
+          attempt: (previous?.attempt ?? 0) + 1,
+        };
       });
     },
     finishStage(
