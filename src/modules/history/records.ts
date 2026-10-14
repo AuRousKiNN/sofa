@@ -4,6 +4,30 @@ import { openDatabase } from './database.js';
 import { runs, executions, stages, attempts, commands } from './schema.js';
 const now = () => new Date().toISOString();
 function usage(result: unknown): unknown {
+  if (
+    result &&
+    typeof result === 'object' &&
+    'agents' in result &&
+    Array.isArray(result.agents)
+  )
+    return result.agents.map((entry: unknown) => {
+      if (
+        !entry ||
+        typeof entry !== 'object' ||
+        !('round' in entry) ||
+        !('record' in entry)
+      )
+        return null;
+      const record = entry.record;
+      if (
+        !record ||
+        typeof record !== 'object' ||
+        !('role' in record) ||
+        !('usage' in record)
+      )
+        return null;
+      return { round: entry.round, role: record.role, usage: record.usage };
+    });
   if (result && typeof result === 'object' && 'agent' in result) {
     const agent = result.agent;
     if (agent && typeof agent === 'object' && 'usage' in agent)
@@ -93,12 +117,14 @@ export function openHistory(path: string) {
       workflow: string;
       request: unknown;
       config: unknown;
+      specification: string | null;
     }) {
       storage.transaction(() => {
         db.insert(runs)
           .values({
             id: input.runId,
             workflow: input.workflow,
+            specification: input.specification,
             request: JSON.stringify(input.request),
             checkout: input.checkout,
             startedAt: now(),
@@ -169,9 +195,22 @@ export function openHistory(path: string) {
       outcome:
         | { status: 'completed'; result: unknown }
         | { status: 'interrupted'; result: unknown; error: string },
+      acceptance?: 'passed' | 'failed',
     ) {
       storage.transaction(() => {
         const result = JSON.stringify(outcome.result);
+        if (acceptance) {
+          const owner = db
+            .select()
+            .from(stages)
+            .where(eq(stages.id, stage.stageId))
+            .get();
+          if (!owner) throw new Error('验收阶段不存在');
+          db.update(runs)
+            .set({ acceptance })
+            .where(eq(runs.id, owner.runId))
+            .run();
+        }
         db.update(attempts)
           .set({
             status: outcome.status,

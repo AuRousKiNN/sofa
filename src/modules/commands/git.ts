@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { CommandInput, CommandResult } from './types.js';
 export type CommitResult =
   | { status: 'unchanged'; files: string[] }
@@ -32,19 +33,40 @@ export async function commitFiles(
       text: readFileSync(execution.stdout, 'utf8').trim(),
     };
   }
-  let result: CommitResult = { status: 'unchanged', files };
-  if (files.length) {
-    await git(['add', '--', ...files]);
+  // 多轮实施中，新建后又删除的文件已没有待交付内容；已跟踪删除仍需提交。
+  const selected: string[] = [],
+    stageable: string[] = [];
+  for (const path of [...new Set(files)]) {
+    if (existsSync(resolve(checkout, path))) {
+      selected.push(path);
+      stageable.push(path);
+      continue;
+    }
+    const tracked = await git(
+      ['ls-files', '--error-unmatch', '--', path],
+      [0, 1],
+    );
+    if (tracked.code === 0) {
+      selected.push(path);
+      stageable.push(path);
+    } else {
+      const staged = await git(['diff', '--cached', '--name-only', '--', path]);
+      if (staged.text) selected.push(path);
+    }
+  }
+  let result: CommitResult = { status: 'unchanged', files: selected };
+  if (selected.length) {
+    if (stageable.length) await git(['add', '--', ...stageable]);
     const diff = await git(
-      ['diff', '--cached', '--quiet', '--', ...files],
+      ['diff', '--cached', '--quiet', '--', ...selected],
       [0, 1],
     );
     if (diff.code !== 0) {
-      await git(['commit', '--only', '-m', message, '--', ...files]);
-      result = { status: 'committed', files, commit: null };
+      await git(['commit', '--only', '-m', message, '--', ...selected]);
+      result = { status: 'committed', files: selected, commit: null };
       observe(result);
       const head = await git(['rev-parse', 'HEAD']);
-      result = { status: 'committed', files, commit: head.text };
+      result = { status: 'committed', files: selected, commit: head.text };
     }
   }
   observe(result);
