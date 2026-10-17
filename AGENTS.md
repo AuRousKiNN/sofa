@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-个人项目的任务记录采用普通项目文档。需要保存任务时，读取[任务记录约定](docs/agents/issue-tracker.md)。
+生成规格、拆分任务或维护 issue 时，读取[任务管理约定](docs/agents/issue-tracker.md)。
 
 ### Domain docs
 
