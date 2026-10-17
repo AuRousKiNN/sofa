@@ -16,3 +16,9 @@ cpSync(
   join(root, 'src/modules/history/schema.sql'),
   join(root, 'dist/modules/history/schema.sql'),
 );
+
+cpSync(
+  join(root, 'src/modules/agents/prompts'),
+  join(root, 'dist/modules/agents/prompts'),
+  { recursive: true },
+);

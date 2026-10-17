@@ -16,7 +16,7 @@ export async function runCli(args: string[]): Promise<number> {
   const program = new Command()
     .name('sofa')
     .description(
-      '在已有 checkout 执行内置工作流；支持 plan、build、scout、quality、document、resume 与全局查询',
+      '在已有 checkout 执行内置工作流；支持 plan、decompose、build、scout、quality、document、resume 与全局查询',
     )
     .exitOverride();
   let exitCode = 0;
@@ -83,7 +83,7 @@ export async function runCli(args: string[]): Promise<number> {
     .description('执行 sofa.json 中的全部质量检查')
     .option('--cwd <path>', 'checkout 目录', '.')
     .action((options: { cwd: string }) => launch('quality', options));
-  for (const workflow of ['scout', 'plan', 'document'] as const) {
+  for (const workflow of ['scout', 'plan', 'decompose', 'document'] as const) {
     const command = program
       .command(workflow)
       .argument('<request>', '调查问题、需求或变更说明')
@@ -91,11 +91,13 @@ export async function runCli(args: string[]): Promise<number> {
         workflow === 'scout'
           ? '只读调查并返回发现与依据'
           : workflow === 'plan'
-            ? '形成或修订规格并提交规格及任务文档'
-            : '更新项目文档并本地提交',
+            ? '根据指令生成并发布 GitHub 规格 issue'
+            : workflow === 'decompose'
+              ? '拆分并发布 GitHub 任务 issues 与关系'
+              : '更新项目文档并本地提交',
       )
       .option('--cwd <path>', 'checkout 目录', '.');
-    if (workflow !== 'scout')
+    if (workflow === 'document')
       command.requiredOption(
         '--target <path>',
         'checkout 内的规格文件或文档目标',
@@ -107,11 +109,11 @@ export async function runCli(args: string[]): Promise<number> {
   }
   program
     .command('build')
-    .argument('<specification>', 'checkout 内已有的 Markdown 规格')
+    .argument('<request>', '实施指令及相关 GitHub issue 引用')
     .description('按规格实现、检查、审查和有限修复，完成实现与文档本地提交')
     .option('--cwd <path>', 'checkout 目录', '.')
-    .action((specification: string, options: { cwd: string }) =>
-      launch('build', { ...options, target: specification }),
+    .action((request: string, options: { cwd: string }) =>
+      launch('build', options, request),
     );
   program
     .command('resume')

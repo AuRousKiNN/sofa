@@ -72,3 +72,27 @@ export async function commitFiles(
   observe(result);
   return result;
 }
+
+/** 固定实施前的提交；通过当前执行范围记录并等待 Git 命令。 */
+export async function readHead(
+  checkout: string,
+  execute: (
+    input: CommandInput,
+  ) => Promise<{ result: CommandResult; stdout: string }>,
+): Promise<string> {
+  const { result, stdout } = await execute({
+    command: 'git',
+    args: ['rev-parse', '--verify', 'HEAD^{commit}'],
+    cwd: checkout,
+  });
+  if (
+    result.status !== 'exited' ||
+    result.exitCode !== 0 ||
+    result.cleanupErrors.length
+  )
+    throw new Error('无法取得实施前的 Git HEAD');
+  const head = readFileSync(stdout, 'utf8').trim();
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head))
+    throw new Error('Git HEAD 不是 commit SHA');
+  return head;
+}

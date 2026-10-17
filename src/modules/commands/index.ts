@@ -8,7 +8,7 @@ export type {
   CommandResult,
   CommandScope,
 } from './types.js';
-export { commitFiles } from './git.js';
+export { commitFiles, readHead } from './git.js';
 export type { CommitResult } from './git.js';
 
 /** 只持有当前执行的子进程；直接退出与输出关闭分别观察。 */

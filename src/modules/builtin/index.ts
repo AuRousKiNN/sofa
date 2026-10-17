@@ -30,14 +30,14 @@ export async function quality(
 }
 export type { CheckCommand } from '../settings/index.js';
 
-export type RoleWorkflow = 'scout' | 'plan' | 'document';
+export type RoleWorkflow = 'scout' | 'plan' | 'decompose' | 'document';
 export async function roleWorkflow(
   workflow: RoleWorkflow,
   request: string,
   target: string | undefined,
   capabilities: {
     role(
-      role: 'scout' | 'planner' | 'documenter',
+      role: 'scout' | 'planner' | 'decomposer' | 'documenter',
       input: string,
     ): Promise<import('../agents/index.js').RoleResult>;
     commit(files: string[], message: string): Promise<void>;
@@ -46,19 +46,18 @@ export async function roleWorkflow(
   const role =
     workflow === 'plan'
       ? 'planner'
-      : workflow === 'document'
-        ? 'documenter'
-        : 'scout';
+      : workflow === 'decompose'
+        ? 'decomposer'
+        : workflow === 'document'
+          ? 'documenter'
+          : 'scout';
   const result = await capabilities.role(
     role,
     `${request}${target ? `\n输出目标（checkout 内绝对路径）：${target}` : ''}`,
   );
   const files = 'files' in result ? result.files : [];
-  if (workflow !== 'scout')
-    await capabilities.commit(
-      files,
-      `${workflow === 'plan' ? '规格' : '文档'}：${result.summary}`,
-    );
+  if (workflow === 'document')
+    await capabilities.commit(files, `文档：${result.summary}`);
 }
 
 export type DeliveryWorkflow = 'build';
@@ -66,6 +65,7 @@ export type Workflow = 'quality' | RoleWorkflow | DeliveryWorkflow;
 export type Acceptance = 'unknown' | 'passed' | 'failed';
 export interface DeliveryCapabilities {
   enteredRound: number;
+  reviewBase(): Promise<string>;
   role<R extends RoleResult['role']>(
     role: R,
     input: string,
@@ -84,41 +84,50 @@ export interface DeliveryCapabilities {
 export async function delivery(
   workflow: DeliveryWorkflow,
   request: string,
-  specification: string,
   maxRepairRounds: number,
   capabilities: DeliveryCapabilities,
 ): Promise<void> {
-  const planning: RoleResult | null = null;
+  const planning: Extract<RoleResult, { role: 'planner' }> | null = null;
+  const reviewBase = await capabilities.reviewBase();
+  const specification = planning?.issue ?? null;
   const files = new Set<string>();
-  const summaries = new Set<string>();
   let feedback: unknown = null;
   for (
     let round = 0;
     round <= Math.max(maxRepairRounds, capabilities.enteredRound);
     round++
   ) {
-    const context = { request, specification, planning, round, feedback };
+    const context = {
+      request,
+      specification,
+      planning,
+      reviewBase,
+      round,
+      feedback,
+    };
     const implementation = await capabilities.role(
       'builder',
       `读取规格与当前工作区，完成${round === 0 ? '初次实现' : '修复'}。files 列出本轮所有涉及的新增、修改和删除文件。\n${JSON.stringify(context)}`,
       round,
     );
     for (const path of implementation.files) files.add(path);
-    summaries.add(implementation.summary);
     const checks = await capabilities.checks(round);
-    const review = await capabilities.role(
-      'reviewer',
-      `读取规格与当前实际改动，对照整组检查结果审查。\n${JSON.stringify({ ...context, implementation, files: [...files], checks })}`,
-      round,
-    );
-    if (checks.passed && review.approved) {
-      await capabilities.acceptance('passed', round);
+    let review: Extract<RoleResult, { role: 'reviewer' }> | null = null;
+    if (checks.passed) {
       await capabilities.commit(
         'implementation-commit',
         [...files],
-        `实现：${[...summaries].join('；')}`,
+        implementation.commitMessage,
         round,
       );
+      review = await capabilities.role(
+        'reviewer',
+        `依据输入指令及 GitHub issue、已提交的累计差异与整组检查结果审查。固定比较命令：git diff ${reviewBase}...HEAD。使用两个独立子 agent 分别审查 Standards 和 Spec。\n${JSON.stringify({ ...context, implementation, files: [...files], checks })}`,
+        round,
+      );
+    }
+    if (checks.passed && review?.approved) {
+      await capabilities.acceptance('passed', round);
       const documentation = await capabilities.role(
         'documenter',
         `实现已通过验收。读取规格及实际改动，更新相关项目文档。\n${JSON.stringify({ request, specification, implementation, files: [...files], checks, review })}`,

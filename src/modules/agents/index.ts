@@ -6,6 +6,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { delimiter, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 import type {
   CommandInput,
@@ -56,11 +57,28 @@ const duties: Record<Role, string> = {
   scout: '调查并提供可核查依据。业务文件只读。',
   reviewer:
     '对照规格、实际差异和检查结果审查。业务文件只读。approved=false 是正常业务结果。',
-  planner:
-    '形成或修订 Markdown 规格，说明目标、约束、验收要求、建议修改范围，可附任务文档。只修改规格和任务文档。',
+  decomposer:
+    '根据输入指令直接发布 GitHub 任务 issues，建立父子与原生阻塞关系。',
+  planner: '根据输入指令生成并直接发布 GitHub 规格 issue。',
   documenter: '根据指定变更更新项目文档，只修改有关文档。',
   builder: '按规格实施或修复，必要范围扩展必须说明原因，说明遗留问题。',
 };
+function referenceInstructions(role: Role): string {
+  if (role === 'scout' || role === 'documenter') return '';
+  const prompt = readFileSync(
+    new URL(`./prompts/${role}.md`, import.meta.url),
+    'utf8',
+  );
+  if (role !== 'builder') return prompt;
+  return [
+    prompt,
+    `以下内嵌技能及引用资料随 SOFA 发布；没有 Skill 工具时直接按这些资料执行。在输入 issue 已确认的测试边界使用 TDD，不重复请求确认。相对参考链接以此目录解析：${fileURLToPath(new URL('./prompts/', import.meta.url))}`,
+    ...['tdd.md', 'tests.md', 'mocking.md', 'codebase-design.md'].map(
+      (name) =>
+        `参考资料 ${name}:\n${readFileSync(new URL(`./prompts/${name}`, import.meta.url), 'utf8')}`,
+    ),
+  ].join('\n\n');
+}
 /** 一次角色调用拥有一个新会话；格式纠正共用此会话，保护覆盖全部 turn。 */
 export async function callAgent(options: {
   checkout: string;
@@ -74,6 +92,8 @@ export async function callAgent(options: {
 }): Promise<AgentRecord> {
   const instructions = [
     `你是 SOFA 的 ${options.role}。${duties[options.role]}`,
+    referenceInstructions(options.role),
+    '规格与任务以 GitHub issue 为唯一权威来源。目标仓库和 tracker 约定从输入指令、checkout 的 AGENTS.md 及 Git remote 获取；使用已有 GitHub 登录，默认标签 ready-for-agent。GitHub 发布后的核对补齐、issue 关闭与远端交付由外部调度 agent 负责。',
     '不要执行 Git 暂存、提交、推送等操作；提交由宿主完成。保持用户已有改动。',
     `固定保护路径不可修改、删除或在目录中新增：${JSON.stringify(options.protectedPaths)}。存在冲突请明确报告。`,
     `最终回复必须符合此 JSON 结构：${contracts[options.role]}。文件路径相对 checkout。`,

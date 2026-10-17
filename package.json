@@ -20,11 +20,12 @@
     "lint:fix": "eslint . --fix --max-warnings 0 && pnpm run check:architecture",
     "format": "prettier --write src scripts package.json \"tsconfig*.json\" eslint.config.js .prettierrc.json README.md pnpm-workspace.yaml",
     "format:check": "prettier --check src scripts package.json \"tsconfig*.json\" eslint.config.js .prettierrc.json README.md pnpm-workspace.yaml",
-    "check": "pnpm run typecheck && pnpm run lint && pnpm run format:check",
+    "check": "pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm run test",
     "dev": "tsx src/main.ts",
     "start": "node dist/main.js",
     "check:architecture": "tsx scripts/check-architecture.ts",
-    "prepack": "pnpm run build"
+    "prepack": "pnpm run build",
+    "test": "pnpm run build && node --test scripts/integration.test.ts"
   },
   "dependencies": {
     "commander": "15.0.0",

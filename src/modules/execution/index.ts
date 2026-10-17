@@ -5,6 +5,7 @@ import {
   savedQuality,
   savedCommit,
   savedAcceptance,
+  savedReviewBase,
 } from './saved.js';
 import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import { join, resolve, relative, isAbsolute } from 'node:path';
@@ -12,7 +13,11 @@ import { loadConfiguration, InputError } from '../settings/index.js';
 import { acquireCheckout } from '../locking/index.js';
 import { openHistory, errorDetails } from '../history/index.js';
 import type { History } from '../history/index.js';
-import { createCommandScope, commitFiles } from '../commands/index.js';
+import {
+  createCommandScope,
+  commitFiles,
+  readHead,
+} from '../commands/index.js';
 import { quality, roleWorkflow, delivery } from '../builtin/index.js';
 import type { QualityResult, Workflow, Acceptance } from '../builtin/index.js';
 
@@ -25,6 +30,7 @@ import type {
 } from '../commands/index.js';
 
 interface DeliveryResult {
+  reviewBase: string | null;
   acceptance: Acceptance;
   agents: { round: number; record: AgentRecord }[];
   checks: { round: number; result: QualityResult }[];
@@ -119,7 +125,13 @@ async function execute(
       options.workflow === 'quality'
         ? { passed: null, checks: [] }
         : options.workflow === 'build'
-          ? { acceptance: 'unknown', agents: [], checks: [], commits: [] }
+          ? {
+              acceptance: 'unknown',
+              reviewBase: null,
+              agents: [],
+              checks: [],
+              commits: [],
+            }
           : { agent: null, commit: null },
     error: null,
     cleanupErrors: [],
@@ -151,18 +163,10 @@ async function execute(
         summary.result.acceptance = prior.acceptance;
     }
     const configuration = loadConfiguration(checkout);
-    if (
-      options.workflow !== 'quality' &&
-      options.workflow !== 'build' &&
-      !options.request?.trim()
-    )
+    if (options.workflow !== 'quality' && !options.request?.trim())
       throw new InputError('请求不能为空');
     let target: string | undefined;
-    if (
-      options.workflow === 'plan' ||
-      options.workflow === 'document' ||
-      options.workflow === 'build'
-    ) {
+    if (options.workflow === 'document') {
       if (!options.target) throw new InputError('需要 --target');
       try {
         target = safePath(checkout, options.target);
@@ -171,15 +175,9 @@ async function execute(
       }
       if (relative(checkout, target).split('/').includes('.git'))
         throw new InputError('输出目标不能是 Git 元数据');
-      if (options.workflow !== 'document' && !target.endsWith('.md'))
-        throw new InputError('规格目标必须是 .md 文件');
       if (
-        options.workflow !== 'build' &&
         !prior?.stages.some(
-          (item) =>
-            item.key ===
-              (options.workflow === 'document' ? 'documenter' : 'planner') &&
-            item.status === 'completed',
+          (item) => item.key === 'documenter' && item.status === 'completed',
         ) &&
         configuration.protectedPaths.some(
           (path) =>
@@ -189,15 +187,8 @@ async function execute(
         )
       )
         throw new InputError('输出目标与保护清单冲突');
-    }
-    if (options.workflow === 'build') {
-      try {
-        if (!target || !statSync(target).isFile())
-          throw new Error('需要普通文件');
-      } catch (cause) {
-        throw new InputError('build 规格文件不可用', { cause });
-      }
-    }
+    } else if (options.target !== undefined)
+      throw new InputError('仅 document 接受 --target');
     options.signal.throwIfAborted();
     if (prior) history.resume({ runId, executionId, config: configuration });
     else
@@ -207,14 +198,11 @@ async function execute(
         checkout,
         workflow: options.workflow,
         request: {
+          version: 2,
           text: options.request ?? null,
           target: target ?? null,
         },
-        specification:
-          options.workflow === 'build' ||
-          options.workflow === 'plan'
-            ? (target ?? null)
-            : null,
+        specification: null,
         config: configuration,
       });
     started = true;
@@ -338,7 +326,7 @@ async function execute(
       await checks(0);
     } else {
       function files(output: RoleResult): string[] {
-        if (output.role === 'scout' || output.role === 'reviewer') return [];
+        if (!('files' in output)) return [];
         const paths = [
           ...new Set(
             output.files.map((path) => {
@@ -348,13 +336,6 @@ async function execute(
             }),
           ),
         ];
-        if (output.role === 'planner') {
-          if (
-            safePath(checkout, output.specPath) !== target ||
-            !paths.includes(target)
-          )
-            throw new Error('planner 的 specPath/files 与规格目标不一致');
-        }
         for (const path of paths) {
           const local = relative(checkout, path);
           if (!local || local.split('/').includes('.git'))
@@ -500,14 +481,22 @@ async function execute(
         observe(result);
       }
       if (options.workflow === 'build') {
-        if (!target) throw new Error('缺少规格路径');
         await delivery(
           options.workflow,
           options.request ?? '',
-          target,
           configuration.maxRepairRounds,
           {
             enteredRound: Math.max(0, ...saved.map((item) => item.round)),
+            async reviewBase() {
+              const result = await runStage(
+                'review-base',
+                async () => ({ sha: await readHead(checkout, command) }),
+                savedReviewBase,
+              );
+              if ('reviewBase' in summary.result)
+                summary.result.reviewBase = result.sha;
+              return result.sha;
+            },
             role,
             checks,
             commit,
@@ -536,12 +525,7 @@ async function execute(
         await roleWorkflow(options.workflow, options.request ?? '', target, {
           role: (name, input) => role(name, input, 0),
           commit: (paths, message) =>
-            commit(
-              options.workflow === 'plan' ? 'spec-commit' : 'document-commit',
-              paths,
-              message,
-              0,
-            ),
+            commit('document-commit', paths, message, 0),
         });
       }
     }

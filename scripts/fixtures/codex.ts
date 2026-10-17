@@ -1,0 +1,117 @@
+import { createInterface } from 'node:readline';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+interface Step {
+  role: string;
+  output?: unknown;
+  replies?: unknown[];
+  writes?: Record<string, string>;
+  fail?: boolean;
+  failAfterReply?: boolean;
+  expectedHeadMessage?: string;
+}
+// 夹具文件由集成测试生成；生产输入校验由真实 CLI 执行。
+const steps = JSON.parse(
+  readFileSync(process.env.SOFA_FIXTURE ?? '', 'utf8'),
+) as Step[];
+if (process.argv.includes('--version')) {
+  console.log('codex fixture');
+  process.exit(0);
+}
+let step: Step | undefined;
+let role = '';
+let turn = 0;
+function send(value: unknown) {
+  console.log(JSON.stringify(value));
+}
+const lines = createInterface({ input: process.stdin });
+lines.on('line', (line) => {
+  const message = JSON.parse(line) as {
+    id?: number;
+    method: string;
+    params: {
+      developerInstructions?: string;
+      sandbox?: string;
+      input?: { text: string }[];
+    };
+  };
+  if (message.method === 'initialize') send({ id: message.id, result: {} });
+  if (message.method === 'thread/start') {
+    role =
+      /你是 SOFA 的 (\w+)/.exec(
+        message.params.developerInstructions ?? '',
+      )?.[1] ?? '';
+    step = steps.shift();
+    writeFileSync(process.env.SOFA_FIXTURE ?? '', JSON.stringify(steps));
+    if (!step || step.role !== role)
+      throw new Error(`意外角色 ${role}，预期 ${step?.role}`);
+    appendFileSync(
+      process.env.SOFA_TRACE ?? '',
+      JSON.stringify({
+        role,
+        instructions: message.params.developerInstructions,
+      }) + '\n',
+    );
+    send({
+      id: message.id,
+      result: {
+        thread: { id: 'thread' },
+        sandbox: {
+          type:
+            message.params.sandbox === 'read-only'
+              ? 'readOnly'
+              : 'workspaceWrite',
+        },
+        approvalPolicy: 'never',
+      },
+    });
+  }
+  if (message.method === 'turn/start') {
+    if (!step) throw new Error('缺少夹具步骤');
+    turn++;
+    const id = String(turn);
+    appendFileSync(
+      process.env.SOFA_TRACE ?? '',
+      JSON.stringify({ role, input: message.params.input }) + '\n',
+    );
+    if (turn === 1) {
+      for (const [path, content] of Object.entries(step.writes ?? {}))
+        writeFileSync(resolve(path), content);
+      if (step.expectedHeadMessage) {
+        const actual = execFileSync('git', ['log', '-1', '--format=%s'], {
+          encoding: 'utf8',
+        }).trim();
+        if (actual !== step.expectedHeadMessage)
+          throw new Error(`提交顺序错误：${actual}`);
+      }
+    }
+    if (step.fail) {
+      process.exitCode = 7;
+      lines.close();
+      process.stdin.destroy();
+      return;
+    }
+    send({ id: message.id, result: { turn: { id } } });
+    send({
+      method: 'item/completed',
+      params: {
+        threadId: 'thread',
+        turnId: id,
+        item: {
+          id: 'message',
+          type: 'agentMessage',
+          text: JSON.stringify(step.replies?.[turn - 1] ?? step.output),
+        },
+      },
+    });
+    send({
+      method: 'turn/completed',
+      params: {
+        threadId: 'thread',
+        turn: { id, status: step.failAfterReply ? 'failed' : 'completed' },
+      },
+    });
+  }
+});

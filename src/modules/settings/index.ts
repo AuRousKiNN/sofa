@@ -4,6 +4,7 @@ import { isAbsolute, relative, resolve } from 'node:path';
 export class InputError extends Error {}
 export const roles = [
   'planner',
+  'decomposer',
   'builder',
   'reviewer',
   'scout',

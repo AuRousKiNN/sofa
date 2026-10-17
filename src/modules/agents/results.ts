@@ -1,20 +1,44 @@
 import type { Role } from '../settings/index.js';
+export interface IssueReference {
+  url: string;
+  title: string;
+}
+export interface ReviewAxis {
+  summary: string;
+  findings: { finding: string; evidence: string[]; blocking: boolean }[];
+}
 export type RoleResult =
   | {
       role: 'scout';
       summary: string;
       findings: { finding: string; evidence: string[] }[];
     }
-  | { role: 'planner'; summary: string; specPath: string; files: string[] }
+  | { role: 'planner'; summary: string; issue: IssueReference }
+  | {
+      role: 'decomposer';
+      summary: string;
+      tasks: {
+        issue: IssueReference;
+        parent: string | null;
+        blockedBy: string[];
+      }[];
+    }
   | { role: 'documenter'; summary: string; files: string[] }
   | {
       role: 'builder';
+      commitMessage: string;
       summary: string;
       files: string[];
       scopeExtensions: string[];
       remainingIssues: string[];
     }
-  | { role: 'reviewer'; summary: string; approved: boolean; issues: string[] };
+  | {
+      role: 'reviewer';
+      summary: string;
+      approved: boolean;
+      standards: ReviewAxis;
+      spec: ReviewAxis;
+    };
 export function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new Error('需要 JSON 对象');
@@ -33,11 +57,14 @@ export const contracts: Record<Role, string> = {
   scout:
     '{"summary":"摘要","findings":[{"finding":"发现","evidence":["可核查依据"]}]}',
   planner:
-    '{"summary":"摘要","specPath":"规格相对路径","files":["规格及任务文档相对路径"]}',
+    '{"summary":"摘要","issue":{"url":"https://github.com/owner/repo/issues/1","title":"规格标题"}}',
+  decomposer:
+    '{"summary":"摘要","tasks":[{"issue":{"url":"https://github.com/owner/repo/issues/2","title":"任务标题"},"parent":"https://github.com/owner/repo/issues/1","blockedBy":[]}]}',
   documenter: '{"summary":"摘要","files":["文档相对路径"]}',
   builder:
-    '{"summary":"摘要","files":["改动路径"],"scopeExtensions":["扩展原因"],"remainingIssues":["遗留问题"]}',
-  reviewer: '{"summary":"摘要","approved":true,"issues":["具体问题"]}',
+    '{"summary":"摘要","commitMessage":"本轮提交消息","files":["改动路径"],"scopeExtensions":["扩展原因"],"remainingIssues":["遗留问题"]}',
+  reviewer:
+    '{"summary":"摘要","approved":true,"standards":{"summary":"规范结论","findings":[{"finding":"问题或建议","evidence":["规则与代码依据"],"blocking":false}]},"spec":{"summary":"规格结论","findings":[]}}',
 };
 /** 扫描平衡对象，兼容说明文字与围栏；不把字符串中的括号当边界。 */
 export function parseResult(role: Role, reply: string): RoleResult {
@@ -87,13 +114,28 @@ export function validateResult(role: Role, value: unknown): RoleResult {
       return {
         role,
         summary,
-        specPath: text(raw.specPath, 'specPath'),
-        files: strings(raw.files, 'files'),
+        issue: issueReference(raw.issue),
       };
+    case 'decomposer': {
+      if (!Array.isArray(raw.tasks) || !raw.tasks.length)
+        throw new Error('tasks 必须是非空数组');
+      const tasks = raw.tasks.map((value: unknown) => {
+        const item = object(value);
+        return {
+          issue: issueReference(item.issue),
+          parent: item.parent === null ? null : issueUrl(item.parent),
+          blockedBy: strings(item.blockedBy, 'blockedBy').map(issueUrl),
+        };
+      });
+      if (new Set(tasks.map((task) => task.issue.url)).size !== tasks.length)
+        throw new Error('任务 issue 重复');
+      return { role, summary, tasks };
+    }
     case 'documenter':
       return { role, summary, files: strings(raw.files, 'files') };
     case 'builder':
       return {
+        commitMessage: text(raw.commitMessage, 'commitMessage'),
         role,
         summary,
         files: strings(raw.files, 'files'),
@@ -103,12 +145,46 @@ export function validateResult(role: Role, value: unknown): RoleResult {
     case 'reviewer': {
       if (typeof raw.approved !== 'boolean')
         throw new Error('approved 必须是布尔值');
-      return {
-        role,
-        summary,
-        approved: raw.approved,
-        issues: strings(raw.issues, 'issues'),
-      };
+      const standards = reviewAxis(raw.standards),
+        spec = reviewAxis(raw.spec);
+      if (
+        raw.approved &&
+        [...standards.findings, ...spec.findings].some(
+          (finding) => finding.blocking,
+        )
+      )
+        throw new Error('存在阻塞问题时 approved 必须为 false');
+      return { role, summary, approved: raw.approved, standards, spec };
     }
   }
+}
+
+function issueReference(value: unknown): IssueReference {
+  const raw = object(value);
+  return { url: issueUrl(raw.url), title: text(raw.title, 'issue.title') };
+}
+function issueUrl(value: unknown): string {
+  const url = text(value, 'issue.url');
+  if (
+    !/^https:\/\/[^/\s?#]+\/[^/\s?#]+\/[^/\s?#]+\/issues\/[1-9]\d*$/.test(url)
+  )
+    throw new Error('issue.url 必须是完整 GitHub issue URL');
+  return url;
+}
+
+function reviewAxis(value: unknown): ReviewAxis {
+  const raw = object(value);
+  if (!Array.isArray(raw.findings)) throw new Error('findings 必须是数组');
+  const findings = raw.findings.map((value: unknown) => {
+    const item = object(value),
+      evidence = strings(item.evidence, 'evidence');
+    if (!evidence.length || typeof item.blocking !== 'boolean')
+      throw new Error('审查问题必须有依据及 blocking 判断');
+    return {
+      finding: text(item.finding, 'finding'),
+      evidence,
+      blocking: item.blocking,
+    };
+  });
+  return { summary: text(raw.summary, 'axis.summary'), findings };
 }

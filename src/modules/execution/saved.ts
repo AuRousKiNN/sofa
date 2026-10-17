@@ -34,10 +34,15 @@ export function savedRequest(
     workflow !== 'quality' &&
     workflow !== 'scout' &&
     workflow !== 'plan' &&
+    workflow !== 'decompose' &&
     workflow !== 'document' &&
     workflow !== 'build'
   )
     throw new InputError('历史工作流不受支持');
+  if (!object(value) || value.version !== 2)
+    throw new InputError(
+      '旧版运行合同不支持继续；历史记录与日志保留可查，请从当前工作区创建新 run',
+    );
   if (
     !object(value) ||
     !nullableText(value.text) ||
@@ -57,9 +62,14 @@ function agentRecord(value: unknown): value is AgentRecord {
   const settings = value.settings;
   return (
     typeof value.role === 'string' &&
-    ['planner', 'builder', 'reviewer', 'scout', 'documenter'].includes(
-      value.role,
-    ) &&
+    [
+      'planner',
+      'decomposer',
+      'builder',
+      'reviewer',
+      'scout',
+      'documenter',
+    ].includes(value.role) &&
     typeof value.input === 'string' &&
     typeof value.instructions === 'string' &&
     ['model', 'promptFile', 'prompt'].every(
@@ -186,4 +196,14 @@ export function savedAcceptance(value: unknown): {
   )
     throw new InputError('已完成验收阶段的记录无效');
   return { acceptance: value.acceptance };
+}
+
+export function savedReviewBase(value: unknown): { sha: string } {
+  if (
+    !object(value) ||
+    typeof value.sha !== 'string' ||
+    !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value.sha)
+  )
+    throw new InputError('已保存审查基准无效');
+  return { sha: value.sha };
 }
