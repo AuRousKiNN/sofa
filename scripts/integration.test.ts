@@ -1766,3 +1766,38 @@ await test('web 保留回复后进程退出且没有 turn 完成通知的诊断'
     issue,
   });
 });
+
+await test('web 发布页面、静态资源与详情直达路由，缺库仍可加载且保持 API 合同', async (t) => {
+  const f = setup(t, []);
+  const web = await startWeb(t, f);
+  const response = await fetch(web.url);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type') ?? '', /text\/html/);
+  const html = await response.text();
+  const resources = [
+    ...html.matchAll(/(?:src|href)="(\/assets\/[^" ]+)"/g),
+  ].map((match) => match[1]);
+  assert.ok(resources.some((path) => path?.endsWith('.js')));
+  assert.ok(resources.some((path) => path?.endsWith('.css')));
+  for (const path of resources) {
+    const asset = await fetch(web.url + path);
+    assert.equal(asset.status, 200);
+    assert.match(asset.headers.get('content-type') ?? '', /javascript|css/);
+    assert.ok((await asset.text()).length > 0);
+  }
+  for (const path of ['/runs/example', '/runs/example/attempts/example']) {
+    const page = await fetch(web.url + path);
+    assert.equal(page.status, 200);
+    assert.equal(await page.text(), html);
+  }
+  for (const path of [
+    '/assets/missing.js',
+    '/api/unknown',
+    '/src/main.ts',
+    '/package.json',
+  ])
+    assert.equal((await fetch(web.url + path)).status, 404);
+  assert.equal((await fetch(web.url, { method: 'POST' })).status, 405);
+  assert.equal((await web.get('/api/runs')).status, 503);
+  assert.deepEqual(readdirSync(f.home), []);
+});
