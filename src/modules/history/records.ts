@@ -1,7 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq } from 'drizzle-orm';
 import { openDatabase } from './database.js';
-import { runs, executions, stages, attempts, commands } from './schema.js';
+import {
+  runs,
+  executions,
+  stages,
+  attempts,
+  commands,
+  events,
+} from './schema.js';
 import { createQueries } from './queries.js';
 const now = () => new Date().toISOString();
 export function errorDetails(error: unknown): string {
@@ -20,6 +27,20 @@ export function openHistory(path: string) {
   return {
     ...createQueries(storage),
     close: storage.close,
+    recordEvent(
+      attemptId: string,
+      event: {
+        identity: string;
+        kind: string;
+        visible: boolean;
+        data: unknown;
+      },
+    ) {
+      db.insert(events)
+        .values({ ...event, attemptId, data: JSON.stringify(event.data) })
+        .onConflictDoNothing()
+        .run();
+    },
     start(input: {
       runId: string;
       executionId: string;

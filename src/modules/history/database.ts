@@ -57,7 +57,7 @@ export function openReadOnlyDatabase(path: string) {
   try {
     if (
       catalog(client) !== expectedCatalog() ||
-      client.prepare('PRAGMA user_version').get()?.user_version !== 1
+      client.prepare('PRAGMA user_version').get()?.user_version !== 2
     )
       throw new Error(`数据库模型不兼容：${path}`);
     return {
@@ -82,7 +82,7 @@ export function openDatabase(path: string) {
       if (catalog(client) === '[]') client.exec(sql);
       if (
         catalog(client) !== expected ||
-        client.prepare('PRAGMA user_version').get()?.user_version !== 1
+        client.prepare('PRAGMA user_version').get()?.user_version !== 2
       )
         throw new Error(
           `数据库模型不兼容：${path}；请保留旧库并为新模型准备空库`,
