@@ -1,43 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { openDatabase } from './database.js';
 import { runs, executions, stages, attempts, commands } from './schema.js';
+import { createQueries } from './queries.js';
 const now = () => new Date().toISOString();
-function usage(result: unknown): unknown {
-  if (
-    result &&
-    typeof result === 'object' &&
-    'agents' in result &&
-    Array.isArray(result.agents)
-  )
-    return result.agents.map((entry: unknown) => {
-      if (
-        !entry ||
-        typeof entry !== 'object' ||
-        !('round' in entry) ||
-        !('record' in entry)
-      )
-        return null;
-      const record = entry.record;
-      if (
-        !record ||
-        typeof record !== 'object' ||
-        !('role' in record) ||
-        !('usage' in record)
-      )
-        return null;
-      return { round: entry.round, role: record.role, usage: record.usage };
-    });
-  if (result && typeof result === 'object' && 'agent' in result) {
-    const agent = result.agent;
-    if (agent && typeof agent === 'object' && 'usage' in agent)
-      return agent.usage;
-  }
-  return null;
-}
-function json(value: string | null): unknown {
-  return value === null ? null : JSON.parse(value);
-}
 export function errorDetails(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
   const parts = [error.message];
@@ -51,64 +17,8 @@ export function errorDetails(error: unknown): string {
 export function openHistory(path: string) {
   const storage = openDatabase(path),
     db = storage.db;
-  function detail(id: string) {
-    return storage.transaction(() => {
-      const run = db.select().from(runs).where(eq(runs.id, id)).get();
-      if (!run) return null;
-      const stageRows = db
-        .select()
-        .from(stages)
-        .where(eq(stages.runId, id))
-        .all();
-      return {
-        ...run,
-        request: json(run.request),
-        result: json(run.result),
-        usage: usage(json(run.result)),
-        observation:
-          run.status === 'running'
-            ? '未确认结束；此状态不证明宿主仍存活'
-            : run.status,
-        executions: db
-          .select()
-          .from(executions)
-          .where(eq(executions.runId, id))
-          .orderBy(asc(executions.attempt))
-          .all()
-          .map((row) => ({
-            ...row,
-            config: json(row.config),
-            cleanupErrors: json(row.cleanupErrors),
-          })),
-        stages: stageRows.map((stage) => ({
-          ...stage,
-          result: json(stage.result),
-          attempts: db
-            .select()
-            .from(attempts)
-            .where(eq(attempts.stageId, stage.id))
-            .orderBy(asc(attempts.attempt))
-            .all()
-            .map((attempt) => ({
-              ...attempt,
-              result: json(attempt.result),
-              commands: db
-                .select()
-                .from(commands)
-                .where(eq(commands.attemptId, attempt.id))
-                .orderBy(asc(commands.ordinal))
-                .all()
-                .map((command) => ({
-                  ...command,
-                  args: json(command.args),
-                  result: json(command.result),
-                })),
-            })),
-        })),
-      };
-    });
-  }
   return {
+    ...createQueries(storage),
     close: storage.close,
     start(input: {
       runId: string;
@@ -317,20 +227,6 @@ export function openHistory(path: string) {
           .run();
       });
     },
-    list(checkout?: string) {
-      return db
-        .select()
-        .from(runs)
-        .where(checkout === undefined ? undefined : eq(runs.checkout, checkout))
-        .orderBy(desc(runs.startedAt))
-        .all()
-        .map((row) => ({
-          ...row,
-          request: json(row.request),
-          result: json(row.result),
-        }));
-    },
-    detail,
   };
 }
 export type History = ReturnType<typeof openHistory>;

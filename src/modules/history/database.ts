@@ -11,6 +11,27 @@ function catalog(client: DatabaseSync): string {
       .all(),
   );
 }
+function expectedCatalog(): string {
+  const reference = new DatabaseSync(':memory:');
+  try {
+    reference.exec(
+      readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'),
+    );
+    return catalog(reference);
+  } finally {
+    reference.close();
+  }
+}
+function closeAfterFailure(client: DatabaseSync, cause: unknown): never {
+  try {
+    client.close();
+  } catch (cleanup) {
+    throw new AggregateError([cause, cleanup], '数据库打开及关闭失败', {
+      cause: cleanup,
+    });
+  }
+  throw cause;
+}
 function rollback(client: DatabaseSync, cause: unknown): never {
   try {
     client.exec('ROLLBACK');
@@ -21,6 +42,33 @@ function rollback(client: DatabaseSync, cause: unknown): never {
   }
   throw cause;
 }
+function readSnapshot<T>(client: DatabaseSync, action: () => T): T {
+  client.exec('BEGIN');
+  try {
+    const result = action();
+    client.exec('COMMIT');
+    return result;
+  } catch (cause) {
+    return rollback(client, cause);
+  }
+}
+export function openReadOnlyDatabase(path: string) {
+  const client = new DatabaseSync(path, { readOnly: true, timeout: 1000 });
+  try {
+    if (
+      catalog(client) !== expectedCatalog() ||
+      client.prepare('PRAGMA user_version').get()?.user_version !== 1
+    )
+      throw new Error(`数据库模型不兼容：${path}`);
+    return {
+      db: drizzle({ client }),
+      close: () => client.close(),
+      read: <T>(action: () => T) => readSnapshot(client, action),
+    };
+  } catch (cause) {
+    return closeAfterFailure(client, cause);
+  }
+}
 /** 只初始化空库；旧库或未知 schema 明确拒绝，不覆盖历史。 */
 export function openDatabase(path: string) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -28,14 +76,7 @@ export function openDatabase(path: string) {
   try {
     client.exec('PRAGMA foreign_keys = ON');
     const sql = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
-    const reference = new DatabaseSync(':memory:');
-    let expected: string;
-    try {
-      reference.exec(sql);
-      expected = catalog(reference);
-    } finally {
-      reference.close();
-    }
+    const expected = expectedCatalog();
     client.exec('BEGIN IMMEDIATE');
     try {
       if (catalog(client) === '[]') client.exec(sql);
@@ -54,6 +95,7 @@ export function openDatabase(path: string) {
     return {
       db,
       close: () => client.close(),
+      read: <T>(action: () => T) => readSnapshot(client, action),
       transaction<T>(action: () => T): T {
         client.exec('BEGIN IMMEDIATE');
         try {
@@ -72,14 +114,7 @@ export function openDatabase(path: string) {
       },
     };
   } catch (cause) {
-    try {
-      client.close();
-    } catch (cleanup) {
-      throw new AggregateError([cause, cleanup], '数据库打开及关闭失败', {
-        cause: cleanup,
-      });
-    }
-    throw cause;
+    return closeAfterFailure(client, cause);
   }
 }
 export type Storage = ReturnType<typeof openDatabase>;

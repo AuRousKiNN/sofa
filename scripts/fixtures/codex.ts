@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 interface Step {
   role: string;
   output?: unknown;
+  usage?: unknown;
   replies?: unknown[];
   writes?: Record<string, string>;
   fail?: boolean;
@@ -106,6 +107,11 @@ lines.on('line', (line) => {
         },
       },
     });
+    if (step.usage !== undefined)
+      send({
+        method: 'thread/tokenUsage/updated',
+        params: { threadId: 'thread', turnId: id, tokenUsage: step.usage },
+      });
     send({
       method: 'turn/completed',
       params: {

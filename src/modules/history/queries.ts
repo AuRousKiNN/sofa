@@ -1,0 +1,197 @@
+import { asc, desc, eq, count } from 'drizzle-orm';
+import { openReadOnlyDatabase } from './database.js';
+import type { Storage } from './database.js';
+import { runs, executions, stages, attempts, commands } from './schema.js';
+function json(value: string | null): unknown {
+  return value === null ? null : JSON.parse(value);
+}
+/** 查询共享读取快照，不取得 SQLite 写事务。 */
+export function createQueries(storage: Pick<Storage, 'db' | 'read'>) {
+  const db = storage.db;
+  function readUsage(runId: string, workflow: string) {
+    const rows = db
+      .select({
+        stageId: stages.id,
+        round: stages.round,
+        attemptId: attempts.id,
+        executionId: attempts.executionId,
+        attempt: attempts.attempt,
+        result: attempts.result,
+      })
+      .from(stages)
+      .innerJoin(attempts, eq(attempts.stageId, stages.id))
+      .where(eq(stages.runId, runId))
+      .orderBy(asc(attempts.startedAt), asc(attempts.attempt), asc(attempts.id))
+      .all();
+    const usageByAttempt = rows.flatMap(({ result, ...identity }) => {
+      const record = json(result);
+      if (
+        !record ||
+        typeof record !== 'object' ||
+        !('role' in record) ||
+        typeof record.role !== 'string' ||
+        !('usage' in record)
+      )
+        return [];
+      return [{ ...identity, role: record.role, usage: record.usage }];
+    });
+    // 同一阶段只呈现最新已保存的角色记录；历史尝试独立返回，不累加 token。
+    const latest = new Map<string, (typeof usageByAttempt)[number]>();
+    for (const record of usageByAttempt) {
+      const previous = latest.get(record.stageId);
+      if (!previous || record.attempt > previous.attempt)
+        latest.set(record.stageId, record);
+    }
+    const usage =
+      usageByAttempt.length === 0
+        ? null
+        : workflow === 'build'
+          ? [...latest.values()].map(({ round, role, usage }) => ({
+              round,
+              role,
+              usage,
+            }))
+          : ([...latest.values()].at(-1)?.usage ?? null);
+    return { usage, usageByAttempt };
+  }
+  function detail(id: string) {
+    return storage.read(() => {
+      const run = db.select().from(runs).where(eq(runs.id, id)).get();
+      if (!run) return null;
+      const stageRows = db
+        .select()
+        .from(stages)
+        .where(eq(stages.runId, id))
+        .all();
+      return {
+        ...run,
+        request: json(run.request),
+        result: json(run.result),
+        ...readUsage(run.id, run.workflow),
+        observation:
+          run.status === 'running'
+            ? '未确认结束；此状态不证明宿主仍存活'
+            : run.status,
+        executions: db
+          .select()
+          .from(executions)
+          .where(eq(executions.runId, id))
+          .orderBy(asc(executions.attempt))
+          .all()
+          .map((row) => ({
+            ...row,
+            config: json(row.config),
+            cleanupErrors: json(row.cleanupErrors),
+          })),
+        stages: stageRows.map((stage) => ({
+          ...stage,
+          result: json(stage.result),
+          attempts: db
+            .select()
+            .from(attempts)
+            .where(eq(attempts.stageId, stage.id))
+            .orderBy(asc(attempts.attempt))
+            .all()
+            .map((attempt) => ({
+              ...attempt,
+              result: json(attempt.result),
+              commands: db
+                .select()
+                .from(commands)
+                .where(eq(commands.attemptId, attempt.id))
+                .orderBy(asc(commands.ordinal))
+                .all()
+                .map((command) => ({
+                  ...command,
+                  args: json(command.args),
+                  result: json(command.result),
+                })),
+            })),
+        })),
+      };
+    });
+  }
+  return {
+    list(checkout?: string) {
+      return db
+        .select()
+        .from(runs)
+        .where(checkout === undefined ? undefined : eq(runs.checkout, checkout))
+        .orderBy(desc(runs.startedAt))
+        .all()
+        .map((row) => ({
+          ...row,
+          request: json(row.request),
+          result: json(row.result),
+        }));
+    },
+    detail,
+    page(input: { page: number; pageSize: number; checkout?: string }) {
+      return storage.read(() => {
+        const filter =
+          input.checkout === undefined
+            ? undefined
+            : eq(runs.checkout, input.checkout);
+        const total =
+          db.select({ value: count() }).from(runs).where(filter).get()?.value ??
+          0;
+        const rows = db
+          .select()
+          .from(runs)
+          .where(filter)
+          .orderBy(desc(runs.startedAt), desc(runs.id))
+          .limit(input.pageSize)
+          .offset((input.page - 1) * input.pageSize)
+          .all();
+        return {
+          page: input.page,
+          pageSize: input.pageSize,
+          total,
+          runs: rows.map((run) => {
+            const stageProgress = {
+              total: 0,
+              completed: 0,
+              running: 0,
+              interrupted: 0,
+              pending: 0,
+            };
+            for (const row of db
+              .select({ status: stages.status, value: count() })
+              .from(stages)
+              .where(eq(stages.runId, run.id))
+              .groupBy(stages.status)
+              .all()) {
+              stageProgress[row.status] = row.value;
+              stageProgress.total += row.value;
+            }
+            return {
+              id: run.id,
+              checkout: run.checkout,
+              workflow: run.workflow,
+              request: json(run.request),
+              specification: run.specification,
+              startedAt: run.startedAt,
+              endedAt: run.endedAt,
+              elapsedMs: Math.max(
+                0,
+                Date.parse(run.endedAt ?? new Date().toISOString()) -
+                  Date.parse(run.startedAt),
+              ),
+              status: run.status,
+              acceptance: run.acceptance,
+              error: run.error,
+              stageProgress,
+              ...readUsage(run.id, run.workflow),
+            };
+          }),
+        };
+      });
+    },
+  };
+}
+/** 观测端拥有独立的真正只读连接；不建库或初始化 schema。 */
+export function openHistoryReader(path: string) {
+  const storage = openReadOnlyDatabase(path);
+  return { ...createQueries(storage), close: storage.close };
+}
+export type HistoryReader = ReturnType<typeof openHistoryReader>;

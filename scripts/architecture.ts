@@ -1,10 +1,11 @@
 import { relative, resolve, sep } from 'node:path';
 import ts from 'typescript';
 
-// 与 docs/adr/0001-foundation-module-architecture.md 的一级依赖表一致。
+// 与既定 Module 一级依赖表一致。
 const dependencies = new Map<string, readonly string[]>(
   Object.entries({
-    console: ['execution', 'history', 'settings'],
+    console: ['execution', 'history', 'settings', 'web'],
+    web: ['history'],
     execution: [
       'settings',
       'locking',
