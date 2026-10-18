@@ -7,4 +7,6 @@ CREATE TABLE stage_attempts (id TEXT PRIMARY KEY NOT NULL, stage_id TEXT NOT NUL
 CREATE UNIQUE INDEX stage_attempt_order ON stage_attempts(stage_id, attempt);
 CREATE TABLE commands (id TEXT PRIMARY KEY NOT NULL, attempt_id TEXT NOT NULL REFERENCES stage_attempts(id), ordinal INTEGER NOT NULL, name TEXT NOT NULL, command TEXT NOT NULL, args TEXT NOT NULL, cwd TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, stdout TEXT NOT NULL, stderr TEXT NOT NULL, result TEXT);
 CREATE UNIQUE INDEX command_order ON commands(attempt_id, ordinal);
-PRAGMA user_version = 1;
+CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, attempt_id TEXT NOT NULL REFERENCES stage_attempts(id), identity TEXT NOT NULL, kind TEXT NOT NULL, visible INTEGER NOT NULL, data TEXT NOT NULL);
+CREATE UNIQUE INDEX event_identity ON events(attempt_id, identity);
+PRAGMA user_version = 2;

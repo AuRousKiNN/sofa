@@ -97,3 +97,17 @@ export const commands = sqliteTable(
   },
   (t) => [uniqueIndex('command_order').on(t.attemptId, t.ordinal)],
 );
+export const events = sqliteTable(
+  'events',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    attemptId: text('attempt_id')
+      .notNull()
+      .references(() => attempts.id),
+    identity: text('identity').notNull(),
+    kind: text('kind').notNull(),
+    visible: integer('visible', { mode: 'boolean' }).notNull(),
+    data: text('data').notNull(),
+  },
+  (t) => [uniqueIndex('event_identity').on(t.attemptId, t.identity)],
+);

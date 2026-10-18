@@ -381,6 +381,10 @@ async function execute(
               directory,
               execute: command,
               record: observe,
+              activity: (event) => {
+                if (!stage) throw new Error('事件缺少阶段尝试');
+                records.recordEvent(stage.attemptId, event);
+              },
             });
             if (record.error || !record.result)
               throw new Error(record.error ?? '角色没有完整结果');

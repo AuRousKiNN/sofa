@@ -1,5 +1,10 @@
 import { createInterface } from 'node:readline';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  readFileSync,
+  writeFileSync,
+  existsSync,
+} from 'node:fs';
 import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
@@ -12,6 +17,9 @@ interface Step {
   fail?: boolean;
   failAfterReply?: boolean;
   expectedHeadMessage?: string;
+  notifications?: { method: string; params: Record<string, unknown> }[];
+  waitForFile?: string;
+  deferredNotifications?: { method: string; params: Record<string, unknown> }[];
 }
 // 夹具文件由集成测试生成；生产输入校验由真实 CLI 执行。
 const steps = JSON.parse(
@@ -95,29 +103,50 @@ lines.on('line', (line) => {
       return;
     }
     send({ id: message.id, result: { turn: { id } } });
-    send({
-      method: 'item/completed',
-      params: {
-        threadId: 'thread',
-        turnId: id,
-        item: {
-          id: 'message',
-          type: 'agentMessage',
-          text: JSON.stringify(step.replies?.[turn - 1] ?? step.output),
-        },
-      },
-    });
-    if (step.usage !== undefined)
+    for (const notification of step.notifications ?? [])
       send({
-        method: 'thread/tokenUsage/updated',
-        params: { threadId: 'thread', turnId: id, tokenUsage: step.usage },
+        ...notification,
+        params: { threadId: 'thread', turnId: id, ...notification.params },
       });
-    send({
-      method: 'turn/completed',
-      params: {
-        threadId: 'thread',
-        turn: { id, status: step.failAfterReply ? 'failed' : 'completed' },
-      },
-    });
+    const current = step;
+    function finish() {
+      for (const notification of current.deferredNotifications ?? [])
+        send({
+          ...notification,
+          params: { threadId: 'thread', turnId: id, ...notification.params },
+        });
+      send({
+        method: 'item/completed',
+        params: {
+          threadId: 'thread',
+          turnId: id,
+          item: {
+            id: 'message',
+            type: 'agentMessage',
+            text: JSON.stringify(current.replies?.[turn - 1] ?? current.output),
+          },
+        },
+      });
+      if (current.usage !== undefined)
+        send({
+          method: 'thread/tokenUsage/updated',
+          params: { threadId: 'thread', turnId: id, tokenUsage: current.usage },
+        });
+      send({
+        method: 'turn/completed',
+        params: {
+          threadId: 'thread',
+          turn: { id, status: current.failAfterReply ? 'failed' : 'completed' },
+        },
+      });
+    }
+    if (current.waitForFile) {
+      const timer = setInterval(() => {
+        if (existsSync(resolve(current.waitForFile ?? ''))) {
+          clearInterval(timer);
+          finish();
+        }
+      }, 20);
+    } else finish();
   }
 });

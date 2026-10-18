@@ -47,7 +47,8 @@ export async function serveHistory(options: {
     }
     try {
       const url = new URL(request.url ?? '/', 'http://localhost');
-      const match = /^\/api\/runs\/([^/]+)$/.exec(url.pathname);
+      const match = /^\/api\/runs\/([^/]+)(\/events)?$/.exec(url.pathname);
+      const eventQuery = match?.[2] !== undefined;
       if (url.pathname !== '/api/runs' && !match) {
         send(response, 404, {
           error: { code: 'not_found', message: '查询接口不存在' },
@@ -57,6 +58,9 @@ export async function serveHistory(options: {
       let page = 1,
         pageSize = 10,
         checkout: string | undefined;
+      let after = 0,
+        limit = 50,
+        attemptId: string | undefined;
       if (!match) {
         parameters(url.searchParams, ['page', 'pageSize', 'checkout']);
         page = integer(url.searchParams.get('page'), 1, 2147483647);
@@ -66,6 +70,18 @@ export async function serveHistory(options: {
           if (!filter.trim() || filter.includes('\0') || !isAbsolute(filter))
             throw new QueryError('checkout 必须是非空绝对路径');
           checkout = resolve(filter);
+        }
+      } else if (eventQuery) {
+        parameters(url.searchParams, ['after', 'limit', 'attemptId']);
+        const cursor = url.searchParams.get('after');
+        after =
+          cursor === '0' ? 0 : integer(cursor, 0, Number.MAX_SAFE_INTEGER);
+        limit = integer(url.searchParams.get('limit'), 50, 100);
+        const attempt = url.searchParams.get('attemptId');
+        if (attempt !== null) {
+          if (!attempt.trim() || /[\0/]/.test(attempt))
+            throw new QueryError('尝试 ID 无效');
+          attemptId = attempt;
         }
       } else parameters(url.searchParams, []);
       let id: string | undefined;
@@ -93,7 +109,13 @@ export async function serveHistory(options: {
         }
       }
       if (id !== undefined) {
-        const detail = history.detail(id);
+        const detail = eventQuery
+          ? history.events(id, {
+              after,
+              limit,
+              ...(attemptId === undefined ? {} : { attemptId }),
+            })
+          : history.detail(id);
         if (!detail)
           send(response, 404, {
             error: { code: 'run_not_found', message: `运行不存在：${id}` },

@@ -15,6 +15,8 @@ import type {
 } from '../commands/index.js';
 import type { AgentSettings, Role } from '../settings/index.js';
 import { protect } from './protection.js';
+import { activityCollector } from './activity.js';
+import type { Activity } from './activity.js';
 import type { ProtectionReport } from './protection.js';
 import { contracts, object, parseResult, text } from './results.js';
 import type { RoleResult } from './results.js';
@@ -89,6 +91,7 @@ export async function callAgent(options: {
   directory: string;
   execute: AgentCommand;
   record: (record: AgentRecord) => void;
+  activity: (activity: Activity) => void;
 }): Promise<AgentRecord> {
   const instructions = [
     `你是 SOFA 的 ${options.role}。${duties[options.role]}`,
@@ -99,6 +102,7 @@ export async function callAgent(options: {
     `最终回复必须符合此 JSON 结构：${contracts[options.role]}。文件路径相对 checkout。`,
     options.settings.prompt ?? '',
   ].join('\n');
+  const observeActivity = activityCollector(options.activity);
   const snapshot = join(options.directory, 'protected-before.json');
   const record: AgentRecord = {
     role: options.role,
@@ -280,11 +284,24 @@ export async function callAgent(options: {
                   handler(message.result);
                   continue;
                 }
+                observeActivity(message.method, message.params);
+                if (
+                  !message.params ||
+                  typeof message.params !== 'object' ||
+                  Array.isArray(message.params)
+                )
+                  continue;
                 const params = object(message.params ?? {});
                 if (params.threadId !== record.threadId) continue;
                 if (message.method === 'thread/tokenUsage/updated')
                   record.usage = params.tokenUsage ?? null;
                 if (message.method === 'item/completed') {
+                  if (
+                    !params.item ||
+                    typeof params.item !== 'object' ||
+                    Array.isArray(params.item)
+                  )
+                    continue;
                   const item = object(params.item);
                   if (
                     item.type === 'agentMessage' &&

@@ -1,13 +1,65 @@
-import { asc, desc, eq, count } from 'drizzle-orm';
+import { asc, desc, eq, count, and, gt } from 'drizzle-orm';
 import { openReadOnlyDatabase } from './database.js';
 import type { Storage } from './database.js';
-import { runs, executions, stages, attempts, commands } from './schema.js';
+import {
+  runs,
+  executions,
+  stages,
+  attempts,
+  commands,
+  events,
+} from './schema.js';
 function json(value: string | null): unknown {
   return value === null ? null : JSON.parse(value);
 }
 /** 查询共享读取快照，不取得 SQLite 写事务。 */
 export function createQueries(storage: Pick<Storage, 'db' | 'read'>) {
   const db = storage.db;
+  function activityRows(
+    runId: string,
+    input: {
+      after: number;
+      limit: number;
+      attemptId?: string;
+      recent?: boolean;
+    },
+  ) {
+    return db
+      .select({
+        id: events.id,
+        data: events.data,
+        runId: stages.runId,
+        stageId: stages.id,
+        stage: stages.key,
+        round: stages.round,
+        attemptId: attempts.id,
+        attempt: attempts.attempt,
+        executionId: attempts.executionId,
+      })
+      .from(events)
+      .innerJoin(attempts, eq(events.attemptId, attempts.id))
+      .innerJoin(stages, eq(attempts.stageId, stages.id))
+      .where(
+        and(
+          eq(stages.runId, runId),
+          eq(events.visible, true),
+          gt(events.id, input.after),
+          input.attemptId === undefined
+            ? undefined
+            : eq(attempts.id, input.attemptId),
+          input.recent ? eq(events.kind, 'tool') : undefined,
+        ),
+      )
+      .orderBy(input.recent ? desc(events.id) : asc(events.id))
+      .limit(input.limit)
+      .all()
+      .map(({ data, ...identity }) => {
+        const value = json(data);
+        if (!value || typeof value !== 'object' || Array.isArray(value))
+          throw new Error('事件记录格式无效');
+        return { ...Object.fromEntries(Object.entries(value)), ...identity };
+      });
+  }
   function readUsage(runId: string, workflow: string) {
     const rows = db
       .select({
@@ -126,6 +178,24 @@ export function createQueries(storage: Pick<Storage, 'db' | 'read'>) {
         }));
     },
     detail,
+    events(
+      runId: string,
+      input: { after: number; limit: number; attemptId?: string },
+    ) {
+      return storage.read(() => {
+        if (
+          !db.select({ id: runs.id }).from(runs).where(eq(runs.id, runId)).get()
+        )
+          return null;
+        const rows = activityRows(runId, { ...input, limit: input.limit + 1 });
+        const page = rows.slice(0, input.limit);
+        return {
+          events: page,
+          nextCursor: page.at(-1)?.id ?? input.after,
+          hasMore: rows.length > input.limit,
+        };
+      });
+    },
     page(input: { page: number; pageSize: number; checkout?: string }) {
       return storage.read(() => {
         const filter =
@@ -181,6 +251,11 @@ export function createQueries(storage: Pick<Storage, 'db' | 'read'>) {
               acceptance: run.acceptance,
               error: run.error,
               stageProgress,
+              recentTools: activityRows(run.id, {
+                after: 0,
+                limit: 3,
+                recent: true,
+              }),
               ...readUsage(run.id, run.workflow),
             };
           }),

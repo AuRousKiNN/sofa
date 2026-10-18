@@ -108,6 +108,159 @@ const issue = {
   url: 'https://github.com/example/project/issues/1',
   title: '规格',
 };
+await test(
+  'web 在角色运行中持续读取事件，工具完成使用新游标且关闭服务不影响记录',
+  { timeout: 15000 },
+  async (t) => {
+    const tool = {
+      id: 'pending',
+      type: 'commandExecution',
+      command: 'pwd',
+      status: 'inProgress',
+    };
+    const f = setup(t, [
+      {
+        role: 'planner',
+        output: { summary: '完成', issue },
+        waitForFile: 'release',
+        notifications: [
+          { method: 'item/started', params: { item: tool } },
+          {
+            method: 'item/started',
+            params: {
+              item: {
+                type: 'collabAgentToolCall',
+                id: 'child',
+                tool: 'spawnAgent',
+              },
+            },
+          },
+        ],
+        deferredNotifications: [
+          {
+            method: 'item/completed',
+            params: {
+              item: { ...tool, status: 'completed', aggregatedOutput: 'done' },
+            },
+          },
+        ],
+      },
+    ]);
+    const child = spawn(process.execPath, [cli, 'plan', '实时事件'], {
+      cwd: f.checkout,
+      env: f.env,
+      stdio: 'ignore',
+    });
+    const ended = once(child, 'exit');
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null)
+        child.kill('SIGTERM');
+      await ended;
+    });
+    const web = await startWeb(t, f);
+    let path = '',
+      initial: Record<string, unknown> | undefined;
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const list = await web.get('/api/runs');
+      if (list.status === 200 && array(list.data.runs).length) {
+        const run = object(array(list.data.runs)[0]);
+        path = `/api/runs/${String(run.id)}/events`;
+        const response = await web.get(path);
+        if (array(response.data.events).length) {
+          initial = response.data;
+          assert.equal(run.status, 'running');
+          assert.deepEqual(run.recentTools, []);
+          break;
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(initial, '角色尚未结束时应已保存协作开始事件');
+    assert.equal(array(initial.events).length, 1);
+    assert.equal(object(array(initial.events)[0]).kind, 'collaboration');
+    web.child.kill('SIGTERM');
+    await web.ended;
+    writeFileSync(join(f.checkout, 'release'), '继续');
+    await ended;
+    assert.equal(child.exitCode, 0);
+    const restarted = await startWeb(t, f);
+    const page = (
+      await restarted.get(`${path}?after=${String(initial.nextCursor)}`)
+    ).data;
+    assert.equal(array(page.events).length, 1);
+    const completed = object(array(page.events)[0]);
+    assert.equal(completed.kind, 'tool');
+    assert.equal(completed.resultSummary, 'done');
+    assert.equal(typeof completed.startedAt, 'string');
+    assert.ok(Number(completed.id) > Number(initial.nextCursor));
+  },
+);
+await test('web 工具事件离线留存，完成后可见且重复通知不重复', async (t) => {
+  const started = {
+    id: 'shell',
+    type: 'commandExecution',
+    command: 'pwd',
+    status: 'inProgress',
+  };
+  const completed = {
+    ...started,
+    status: 'completed',
+    aggregatedOutput: '/checkout',
+    exitCode: 0,
+  };
+  const f = setup(t, [
+    {
+      role: 'planner',
+      output: { summary: '已发布', issue },
+      notifications: [
+        { method: 'item/started', params: { item: started } },
+        { method: 'item/completed', params: { item: completed } },
+        { method: 'item/completed', params: { item: completed } },
+        {
+          method: 'item/started',
+          params: { item: { ...started, id: 'unfinished' } },
+        },
+      ],
+    },
+  ]);
+  const run = f.run('plan', '事件留存');
+  assert.equal(run.code, 0, run.stderr);
+  const web = await startWeb(t, f);
+  const response = await web.get(`/api/runs/${String(run.data.runId)}/events`);
+  assert.equal(response.status, 200);
+  const events = array(response.data.events).map(object);
+  assert.equal(events.length, 1);
+  const event = events[0]!;
+  assert.equal(event.name, 'commandExecution');
+  assert.equal(event.status, 'completed');
+  assert.equal(event.inputSummary, 'pwd');
+  assert.equal(event.resultSummary, '/checkout');
+  assert.equal(typeof event.startedAt, 'string');
+  assert.equal(typeof event.completedAt, 'string');
+  assert.equal(event.threadId, 'thread');
+  assert.equal(event.turnId, '1');
+  const detail = (await web.get(`/api/runs/${String(run.data.runId)}`)).data;
+  const stage = object(array(detail.stages)[0]);
+  assert.equal(event.stageId, stage.id);
+  assert.equal(event.attemptId, object(array(stage.attempts)[0]).id);
+  assert.deepEqual(
+    (
+      await web.get(
+        `/api/runs/${String(run.data.runId)}/events?after=${String(response.data.nextCursor)}`,
+      )
+    ).data.events,
+    [],
+  );
+  assert.deepEqual(
+    (await web.get(`/api/runs/${String(run.data.runId)}/events`)).data,
+    response.data,
+  );
+  assert.deepEqual(
+    object(array((await web.get('/api/runs')).data.runs)[0]).recentTools,
+    events,
+  );
+});
 await test('plan 从指令发布规格并通过 show 保留 issue 引用', (t) => {
   const f = setup(t, [
     { role: 'planner', output: { summary: '已发布', issue } },
@@ -186,6 +339,224 @@ const review = (approved = true) => ({
           },
         ],
   },
+});
+await test('web 事件隔离格式纠正 turn、恢复尝试和业务轮次，离线恢复后可增量查询', async (t) => {
+  const notifications = [
+    {
+      method: 'item/completed',
+      params: {
+        item: {
+          id: 'same',
+          type: 'commandExecution',
+          command: 'pwd',
+          status: 'completed',
+          aggregatedOutput: 'ok',
+        },
+      },
+    },
+  ];
+  const f = setup(t, [
+    {
+      role: 'builder',
+      output: builder('中断', [], '中断'),
+      failAfterReply: true,
+      notifications,
+    },
+    {
+      role: 'builder',
+      replies: [
+        { invalid: true },
+        builder('恢复', ['feature.txt'], '恢复提交'),
+      ],
+      writes: { 'feature.txt': '实现' },
+      notifications,
+    },
+    { role: 'reviewer', output: review(false), notifications },
+    {
+      role: 'builder',
+      output: builder('修复', ['feature.txt'], '修复提交'),
+      writes: { 'feature.txt': '修复' },
+      notifications,
+    },
+    { role: 'reviewer', output: review(), notifications },
+  ]);
+  const first = f.run('build', '事件关联');
+  assert.equal(first.code, 1);
+  const web = await startWeb(t, f),
+    path = `/api/runs/${String(first.data.runId)}/events`;
+  const before = (await web.get(path)).data;
+  assert.equal(array(before.events).length, 1);
+  web.child.kill('SIGTERM');
+  await web.ended;
+  const resumed = f.run('resume', String(first.data.runId));
+  assert.equal(resumed.code, 0, resumed.stderr);
+  const restarted = await startWeb(t, f);
+  const all = array((await restarted.get(path)).data.events).map(object);
+  assert.equal(all.length, 6);
+  assert.deepEqual(
+    all.map((e) => [e.stage, e.round, e.attempt, e.turnId]),
+    [
+      ['builder', 0, 1, '1'],
+      ['builder', 0, 2, '1'],
+      ['builder', 0, 2, '2'],
+      ['reviewer', 0, 1, '1'],
+      ['builder', 1, 1, '1'],
+      ['reviewer', 1, 1, '1'],
+    ],
+  );
+  assert.notEqual(all[0]?.executionId, all[1]?.executionId);
+  assert.equal(all[1]?.attemptId, all[2]?.attemptId);
+  const detail = (await restarted.get(`/api/runs/${String(first.data.runId)}`))
+    .data;
+  for (const event of all) {
+    const stage = array(detail.stages)
+      .map(object)
+      .find((s) => s.id === event.stageId)!;
+    assert.equal(stage.key, event.stage);
+    assert.equal(stage.round, event.round);
+    const attempt = array(stage.attempts)
+      .map(object)
+      .find((a) => a.id === event.attemptId)!;
+    assert.equal(attempt.executionId, event.executionId);
+    assert.equal(attempt.attempt, event.attempt);
+  }
+  assert.deepEqual(
+    (await restarted.get(`${path}?after=${String(before.nextCursor)}`)).data
+      .events,
+    all.slice(1),
+  );
+  assert.deepEqual(
+    (await restarted.get(`${path}?attemptId=${String(all[1]?.attemptId)}`)).data
+      .events,
+    all.slice(1, 3),
+  );
+  assert.equal(
+    array(
+      object(array((await restarted.get('/api/runs')).data.runs)[0])
+        .recentTools,
+    ).length,
+    3,
+  );
+});
+await test('web 事件跨页连续读取，子 agent 和失败工具保留实际信息，未知通知不影响执行', async (t) => {
+  const notices = [
+    {
+      method: 'item/started',
+      params: {
+        item: {
+          id: 'spawn',
+          type: 'collabAgentToolCall',
+          tool: 'spawnAgent',
+          prompt: '调查问题',
+          receiverThreadIds: ['child'],
+        },
+      },
+    },
+    {
+      method: 'item/completed',
+      params: {
+        item: {
+          id: 'spawn',
+          type: 'collabAgentToolCall',
+          tool: 'spawnAgent',
+          agentsStates: {
+            child: { status: 'completed', message: '已找到原因' },
+          },
+        },
+      },
+    },
+    {
+      method: 'item/completed',
+      params: {
+        threadId: 'child',
+        item: {
+          id: 'tool',
+          type: 'mcpToolCall',
+          tool: 'lookup',
+          arguments: { query: '原因' },
+          status: 'failed',
+          error: { message: '查询失败' },
+        },
+      },
+    },
+    {
+      method: 'item/completed',
+      params: {
+        item: {
+          id: 'tool',
+          type: 'dynamicToolCall',
+          tool: 'lookup',
+          arguments: {},
+          contentItems: [],
+          status: 'completed',
+        },
+      },
+    },
+    { method: 'unknown/future', params: { evidence: '保留未知原始通知' } },
+    { method: 'item/completed', params: { item: null } },
+  ];
+  const f = setup(t, [
+    {
+      role: 'planner',
+      output: { summary: '已发布', issue },
+      notifications: notices,
+    },
+  ]);
+  const run = f.run('plan', '协作事件');
+  assert.equal(run.code, 0, run.stderr);
+  const web = await startWeb(t, f),
+    path = `/api/runs/${String(run.data.runId)}/events`;
+  let cursor = 0;
+  const events: Record<string, unknown>[] = [];
+  for (let i = 0; i < 4; i++) {
+    const page = await web.get(`${path}?limit=1&after=${cursor}`);
+    assert.equal(page.status, 200);
+    assert.equal(array(page.data.events).length, 1);
+    assert.equal(page.data.hasMore, i < 3);
+    assert.deepEqual(
+      (await web.get(`${path}?limit=1&after=${cursor}`)).data,
+      page.data,
+    );
+    events.push(object(array(page.data.events)[0]));
+    cursor = Number(page.data.nextCursor);
+  }
+  assert.deepEqual((await web.get(`${path}?after=${cursor}`)).data.events, []);
+  assert.deepEqual(
+    events.map((e) => [e.kind, e.phase, e.threadId, e.status]),
+    [
+      ['collaboration', 'started', 'thread', null],
+      ['collaboration', 'completed', 'thread', null],
+      ['tool', 'completed', 'child', 'failed'],
+      ['tool', 'completed', 'thread', 'completed'],
+    ],
+  );
+  assert.equal(events[1]?.inputSummary, '调查问题');
+  assert.match(String(events[1]?.resultSummary), /已找到原因/);
+  assert.equal(events[2]?.startedAt, null);
+  assert.match(String(events[2]?.resultSummary), /查询失败/);
+  assert.equal(new Set(events.map((e) => e.attemptId)).size, 1);
+  for (const query of [
+    'after=-1',
+    'after=1.5',
+    'after=',
+    'after=9007199254740992',
+    'limit=0',
+    'limit=101',
+    'limit=1&limit=2',
+    'unused=1',
+    'attemptId=',
+  ])
+    assert.equal((await web.get(`${path}?${query}`)).status, 400);
+  assert.equal((await web.get('/api/runs/missing/events')).status, 404);
+  const detail = f.run('show', String(run.data.runId)).data;
+  const commands = array(
+    object(array(object(array(detail.stages)[0]).attempts)[0]).commands,
+  ).map(object);
+  const protocol = commands.find((c) => array(c.args).includes('app-server'))!;
+  assert.match(
+    readFileSync(String(protocol.stdout), 'utf8'),
+    /保留未知原始通知/,
+  );
 });
 await test('build 使用 builder 消息提交实现与相关文档，固定基准审查通过即完成', (t) => {
   const f = setup(t, [
