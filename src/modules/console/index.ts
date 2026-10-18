@@ -1,10 +1,17 @@
-import { closeSync, openSync, readSync, realpathSync } from 'node:fs';
+import {
+  closeSync,
+  openSync,
+  readSync,
+  realpathSync,
+  existsSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { Command, CommanderError, InvalidArgumentError } from 'commander';
 import { executeWorkflow, resumeWorkflow } from '../execution/index.js';
-import { openHistory, errorDetails } from '../history/index.js';
-import type { History } from '../history/index.js';
+import { openHistoryReader, errorDetails } from '../history/index.js';
+import type { HistoryReader } from '../history/index.js';
+import { serveHistory } from '../web/index.js';
 import { InputError } from '../settings/index.js';
 function number(value: string): number {
   if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))
@@ -16,13 +23,15 @@ export async function runCli(args: string[]): Promise<number> {
   const program = new Command()
     .name('sofa')
     .description(
-      '在已有 checkout 执行内置工作流；支持 plan、decompose、build、scout、quality、resume 与全局查询',
+      '在已有 checkout 执行内置工作流；支持 plan、decompose、build、scout、quality、resume、web 与全局查询',
     )
     .exitOverride();
   let exitCode = 0;
   const print = (value: unknown) => console.log(JSON.stringify(value, null, 2));
-  function query<T>(action: (history: History) => T): T {
-    const history = openHistory(join(dataRoot, 'sofa.db'));
+  function query<T>(action: (history: HistoryReader | null) => T): T {
+    const path = join(dataRoot, 'sofa.db');
+    if (!existsSync(path)) return action(null);
+    const history = openHistoryReader(path);
     try {
       return action(history);
     } finally {
@@ -110,6 +119,41 @@ export async function runCli(args: string[]): Promise<number> {
     .description('在原 checkout 使用当前配置恢复；复用已完成阶段并追加尝试')
     .action((id: string) => launch('resume', { cwd: '.' }, id));
   program
+    .command('web')
+    .description('启动本机只读 HTTP 运行查询；远程访问使用 SSH 隧道')
+    .option(
+      '--port <number>',
+      '监听端口（0 自动分配，最大 65535；仅监听 127.0.0.1）',
+      number,
+      4317,
+    )
+    .action(async (options: { port: number }) => {
+      if (options.port > 65535) throw new InputError('--port 必须为 0–65535');
+      const controller = new AbortController();
+      let interrupted: 'SIGINT' | 'SIGTERM' | undefined;
+      const stop = (signal: 'SIGINT' | 'SIGTERM') => {
+        interrupted ??= signal;
+        controller.abort();
+      };
+      const sigint = () => stop('SIGINT'),
+        sigterm = () => stop('SIGTERM');
+      process.on('SIGINT', sigint);
+      process.on('SIGTERM', sigterm);
+      try {
+        await serveHistory({
+          databasePath: join(dataRoot, 'sofa.db'),
+          port: options.port,
+          signal: controller.signal,
+          ready: (url) => print({ url }),
+        });
+        exitCode =
+          interrupted === 'SIGINT' ? 130 : interrupted === 'SIGTERM' ? 143 : 0;
+      } finally {
+        process.off('SIGINT', sigint);
+        process.off('SIGTERM', sigterm);
+      }
+    });
+  program
     .command('runs')
     .description('查询全局历史，或按 checkout 绝对路径筛选')
     .option('--cwd <path>', 'checkout 路径（移动前的历史也可按原路径查询）')
@@ -128,14 +172,14 @@ export async function runCli(args: string[]): Promise<number> {
             throw cause;
         }
       }
-      print(query((history) => history.list(checkout)));
+      print(query((history) => history?.list(checkout) ?? []));
     });
   program
     .command('show')
     .argument('<run-id>')
     .description('查询阶段、尝试、命令、配置快照和错误（JSON）')
     .action((id: string) => {
-      const result = query((history) => history.detail(id));
+      const result = query((history) => history?.detail(id) ?? null);
       if (!result) throw new InputError(`运行不存在：${id}`);
       print(result);
     });
@@ -161,7 +205,7 @@ export async function runCli(args: string[]): Promise<number> {
           throw new InputError('--stream 必须为 stdout 或 stderr');
         if (options.limit < 1 || options.limit > 1048576)
           throw new InputError('--limit 必须为 1–1048576');
-        const run = query((history) => history.detail(id));
+        const run = query((history) => history?.detail(id) ?? null);
         if (!run) throw new InputError(`运行不存在：${id}`);
         const commands = run.stages.flatMap((stage) =>
           stage.attempts.flatMap((attempt) => attempt.commands),
