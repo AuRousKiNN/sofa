@@ -1,15 +1,14 @@
-import {
-  closeSync,
-  openSync,
-  readSync,
-  realpathSync,
-  existsSync,
-} from 'node:fs';
+import { realpathSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { Command, CommanderError, InvalidArgumentError } from 'commander';
 import { executeWorkflow, resumeWorkflow } from '../execution/index.js';
-import { openHistoryReader, errorDetails } from '../history/index.js';
+import {
+  openHistoryReader,
+  errorDetails,
+  HistoryQueryError,
+  validateLogRange,
+} from '../history/index.js';
 import type { HistoryReader } from '../history/index.js';
 import { serveHistory } from '../web/index.js';
 import { InputError } from '../settings/index.js';
@@ -201,49 +200,15 @@ export async function runCli(args: string[]): Promise<number> {
           limit: number;
         },
       ) => {
-        if (options.stream !== 'stdout' && options.stream !== 'stderr')
-          throw new InputError('--stream 必须为 stdout 或 stderr');
-        if (options.limit < 1 || options.limit > 1048576)
-          throw new InputError('--limit 必须为 1–1048576');
-        const run = query((history) => history?.detail(id) ?? null);
-        if (!run) throw new InputError(`运行不存在：${id}`);
-        const commands = run.stages.flatMap((stage) =>
-          stage.attempts.flatMap((attempt) => attempt.commands),
-        );
-        if (!options.command) {
-          print(
-            commands.map((command) => ({
-              id: command.id,
-              name: command.name,
-              stdout: command.stdout,
-              stderr: command.stderr,
-            })),
-          );
-          return;
-        }
-        const command = commands.find(
-          (command) => command.id === options.command,
-        );
-        if (!command)
-          throw new InputError(`本运行中不存在命令：${options.command}`);
-        const path = realpathSync(command[options.stream]);
-        const base = realpathSync(join(dataRoot, 'runs', run.id));
-        const tail = relative(base, path);
-        if (
-          !tail ||
-          tail === '..' ||
-          tail.startsWith('../') ||
-          resolve(base, tail) !== path
-        )
-          throw new InputError('日志引用超出运行目录');
-        const fd = openSync(path, 'r');
-        try {
-          const buffer = Buffer.alloc(options.limit);
-          const size = readSync(fd, buffer, 0, buffer.length, options.offset);
-          process.stdout.write(buffer.subarray(0, size));
-        } finally {
-          closeSync(fd);
-        }
+        validateLogRange(options);
+        query((history) => {
+          if (!history) throw new InputError(`运行不存在：${id}`);
+          if (!options.command) print(history.logCommands(id));
+          else
+            process.stdout.write(
+              history.readLog(id, { ...options, command: options.command }),
+            );
+        });
       },
     );
   try {
@@ -251,7 +216,9 @@ export async function runCli(args: string[]): Promise<number> {
   } catch (cause) {
     if (cause instanceof CommanderError) return cause.exitCode === 0 ? 0 : 2;
     console.error(errorDetails(cause));
-    return cause instanceof InputError ? 2 : 1;
+    return cause instanceof InputError || cause instanceof HistoryQueryError
+      ? 2
+      : 1;
   }
   return exitCode;
 }

@@ -341,6 +341,8 @@ async function execute(
         let entry: { round: number; record: AgentRecord } | undefined;
         function observe(record: AgentRecord) {
           stageResult = record;
+          if (stage && !stageFinished)
+            records.recordAttempt(stage.attemptId, record);
           if ('agents' in summary.result) {
             if (entry) entry.record = record;
             else {

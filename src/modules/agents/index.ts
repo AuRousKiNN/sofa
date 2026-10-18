@@ -153,6 +153,7 @@ export async function callAgent(options: {
     const decoder = new StringDecoder('utf8');
     const pending = new Map<number, (result: unknown) => void>();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let turnRecord: AgentRecord['turns'][number] | undefined;
     let reply = '',
       activeTurn: string | null = null;
     const messages = new Map<string, string>();
@@ -175,6 +176,7 @@ export async function callAgent(options: {
     }
     function turn(prompt: string) {
       reply = '';
+      turnRecord = undefined;
       activeTurn = null;
       messages.clear();
       request(
@@ -312,21 +314,26 @@ export async function callAgent(options: {
                     if (typeof item.text === 'string')
                       messages.set(id, item.text);
                     reply = [...messages.values()].at(-1) ?? '';
+                    if (!turnRecord) {
+                      turnRecord = { reply, validationError: null };
+                      record.turns.push(turnRecord);
+                    } else turnRecord.reply = reply;
+                    save();
                   }
                 }
                 if (message.method === 'turn/completed') {
                   const completed = object(params.turn);
                   if (activeTurn !== null && completed.id !== activeTurn)
                     continue;
+                  const attempt = turnRecord ?? {
+                    reply,
+                    validationError: null,
+                  };
+                  if (!turnRecord) record.turns.push(attempt);
                   if (completed.status !== 'completed')
                     throw new Error(
                       `Codex turn 未完成：${JSON.stringify(completed)}`,
                     );
-                  const attempt = {
-                    reply,
-                    validationError: null as string | null,
-                  };
-                  record.turns.push(attempt);
                   try {
                     record.result = parseResult(options.role, reply);
                   } catch (cause) {
