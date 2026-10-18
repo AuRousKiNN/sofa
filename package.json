@@ -25,7 +25,10 @@
     "start": "node dist/main.js",
     "check:architecture": "tsx scripts/check-architecture.ts",
     "prepack": "pnpm run build",
-    "test": "pnpm run build && node --test scripts/integration.test.ts"
+    "test": "pnpm run build && node --test scripts/integration.test.ts",
+    "demo:seed": "tsx scripts/demo-web.ts seed",
+    "demo:web": "pnpm run build && tsx scripts/demo-web.ts serve",
+    "demo:run": "tsx scripts/demo-web.ts run"
   },
   "dependencies": {
     "commander": "15.0.0",
@@ -37,9 +40,11 @@
     "@types/node": "24.19.2",
     "eslint": "10.12.0",
     "prettier": "3.9.10",
+    "tsx": "4.23.15",
     "typescript": "6.0.3",
     "typescript-eslint": "8.71.1",
-    "tsx": "4.23.15"
+    "vite": "8.3.4",
+    "zod": "4.6.7"
   },
   "types": "./dist/index.d.ts",
   "exports": {

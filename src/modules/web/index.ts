@@ -1,3 +1,4 @@
+import { serveStatic } from './static.js';
 import { createServer } from 'node:http';
 import type { ServerResponse } from 'node:http';
 import { isAbsolute, resolve } from 'node:path';
@@ -52,6 +53,7 @@ export async function serveHistory(options: {
     }
     try {
       const url = new URL(request.url ?? '/', 'http://localhost');
+      if (serveStatic(url.pathname, response)) return;
       const match =
         /^\/api\/runs\/([^/]+)(\/(?:events|logs)|\/attempts\/([^/]+))?$/.exec(
           url.pathname,

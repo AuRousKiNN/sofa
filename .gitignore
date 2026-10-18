@@ -8,3 +8,9 @@
 node_modules/
 dist/
 *.tsbuildinfo
+
+# 本地动态 UI 演示数据库与日志
+.sofa-demo/
+
+# 本地打包产物
+sofa-*.tgz
