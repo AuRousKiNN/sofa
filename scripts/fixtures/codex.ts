@@ -16,6 +16,7 @@ interface Step {
   writes?: Record<string, string>;
   fail?: boolean;
   failAfterReply?: boolean;
+  exitAfterReply?: boolean;
   expectedHeadMessage?: string;
   notifications?: { method: string; params: Record<string, unknown> }[];
   waitForFile?: string;
@@ -127,6 +128,12 @@ lines.on('line', (line) => {
           },
         },
       });
+      if (current.exitAfterReply) {
+        process.exitCode = 7;
+        lines.close();
+        process.stdin.destroy();
+        return;
+      }
       if (current.usage !== undefined)
         send({
           method: 'thread/tokenUsage/updated',

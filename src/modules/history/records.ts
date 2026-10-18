@@ -1,3 +1,4 @@
+import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq } from 'drizzle-orm';
 import { openDatabase } from './database.js';
@@ -25,7 +26,7 @@ export function openHistory(path: string) {
   const storage = openDatabase(path),
     db = storage.db;
   return {
-    ...createQueries(storage),
+    ...createQueries(storage, dirname(path)),
     close: storage.close,
     recordEvent(
       attemptId: string,
@@ -156,6 +157,12 @@ export function openHistory(path: string) {
           attempt: (previous?.attempt ?? 0) + 1,
         };
       });
+    },
+    recordAttempt(attemptId: string, result: unknown) {
+      db.update(attempts)
+        .set({ result: JSON.stringify(result) })
+        .where(and(eq(attempts.id, attemptId), eq(attempts.status, 'running')))
+        .run();
     },
     finishStage(
       stage: { stageId: string; attemptId: string },

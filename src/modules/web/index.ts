@@ -1,7 +1,12 @@
 import { createServer } from 'node:http';
 import type { ServerResponse } from 'node:http';
 import { isAbsolute, resolve } from 'node:path';
-import { openHistoryReader, errorDetails } from '../history/index.js';
+import {
+  openHistoryReader,
+  errorDetails,
+  HistoryQueryError,
+  validateLogRange,
+} from '../history/index.js';
 import type { HistoryReader } from '../history/index.js';
 
 class QueryError extends Error {}
@@ -47,8 +52,13 @@ export async function serveHistory(options: {
     }
     try {
       const url = new URL(request.url ?? '/', 'http://localhost');
-      const match = /^\/api\/runs\/([^/]+)(\/events)?$/.exec(url.pathname);
-      const eventQuery = match?.[2] !== undefined;
+      const match =
+        /^\/api\/runs\/([^/]+)(\/(?:events|logs)|\/attempts\/([^/]+))?$/.exec(
+          url.pathname,
+        );
+      const eventQuery = match?.[2] === '/events';
+      const logQuery = match?.[2] === '/logs';
+      const attemptPath = match?.[3];
       if (url.pathname !== '/api/runs' && !match) {
         send(response, 404, {
           error: { code: 'not_found', message: '查询接口不存在' },
@@ -61,6 +71,10 @@ export async function serveHistory(options: {
       let after = 0,
         limit = 50,
         attemptId: string | undefined;
+      let command: string | null = null;
+      let stream = 'stdout',
+        offset = 0,
+        logLimit = 65536;
       if (!match) {
         parameters(url.searchParams, ['page', 'pageSize', 'checkout']);
         page = integer(url.searchParams.get('page'), 1, 2147483647);
@@ -83,6 +97,16 @@ export async function serveHistory(options: {
             throw new QueryError('尝试 ID 无效');
           attemptId = attempt;
         }
+      } else if (logQuery) {
+        parameters(url.searchParams, ['command', 'stream', 'offset', 'limit']);
+        command = url.searchParams.get('command');
+        if (command !== null && !command.trim())
+          throw new QueryError('命令 ID 无效');
+        stream = url.searchParams.get('stream') ?? 'stdout';
+        const value = url.searchParams.get('offset');
+        offset = value === '0' ? 0 : integer(value, 0, Number.MAX_SAFE_INTEGER);
+        logLimit = integer(url.searchParams.get('limit'), 65536, 1048576);
+        validateLogRange({ stream, offset, limit: logLimit });
       } else parameters(url.searchParams, []);
       let id: string | undefined;
       if (match) {
@@ -93,6 +117,16 @@ export async function serveHistory(options: {
         }
         if (!id.trim() || /[\0/]/.test(id))
           throw new QueryError('运行 ID 无效');
+      }
+      let selectedAttempt: string | undefined;
+      if (attemptPath !== undefined) {
+        try {
+          selectedAttempt = decodeURIComponent(attemptPath);
+        } catch {
+          throw new QueryError('尝试 ID 编码无效');
+        }
+        if (!selectedAttempt.trim() || /[\0/]/.test(selectedAttempt))
+          throw new QueryError('尝试 ID 无效');
       }
       // 缺库时保持服务可用；后续执行建立数据库后，同一服务可再次查询。
       if (!history) {
@@ -108,7 +142,28 @@ export async function serveHistory(options: {
           return;
         }
       }
-      if (id !== undefined) {
+      if (id !== undefined && selectedAttempt !== undefined) {
+        send(response, 200, history.attempt(id, selectedAttempt));
+      } else if (id !== undefined && logQuery) {
+        if (command === null)
+          send(response, 200, { commands: history.logCommands(id) });
+        else {
+          const bytes = history.readLog(id, {
+            command,
+            stream,
+            offset,
+            limit: logLimit,
+          });
+          send(response, 200, {
+            command,
+            stream,
+            offset,
+            bytesRead: bytes.length,
+            nextOffset: offset + bytes.length,
+            text: bytes.toString('utf8'),
+          });
+        }
+      } else if (id !== undefined) {
         const detail = eventQuery
           ? history.events(id, {
               after,
@@ -132,12 +187,27 @@ export async function serveHistory(options: {
           }),
         );
     } catch (cause) {
-      send(response, cause instanceof QueryError ? 400 : 500, {
-        error: {
-          code: cause instanceof QueryError ? 'invalid_query' : 'query_failed',
-          message: errorDetails(cause),
+      send(
+        response,
+        cause instanceof HistoryQueryError
+          ? cause.code.endsWith('_not_found')
+            ? 404
+            : 400
+          : cause instanceof QueryError
+            ? 400
+            : 500,
+        {
+          error: {
+            code:
+              cause instanceof HistoryQueryError
+                ? cause.code
+                : cause instanceof QueryError
+                  ? 'invalid_query'
+                  : 'query_failed',
+            message: errorDetails(cause),
+          },
         },
-      });
+      );
     }
   });
   try {

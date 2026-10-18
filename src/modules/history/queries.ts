@@ -1,3 +1,5 @@
+import { dirname } from 'node:path';
+import { HistoryQueryError, readLogBytes, validateLogRange } from './logs.js';
 import { asc, desc, eq, count, and, gt } from 'drizzle-orm';
 import { openReadOnlyDatabase } from './database.js';
 import type { Storage } from './database.js';
@@ -13,7 +15,10 @@ function json(value: string | null): unknown {
   return value === null ? null : JSON.parse(value);
 }
 /** 查询共享读取快照，不取得 SQLite 写事务。 */
-export function createQueries(storage: Pick<Storage, 'db' | 'read'>) {
+export function createQueries(
+  storage: Pick<Storage, 'db' | 'read'>,
+  dataRoot: string,
+) {
   const db = storage.db;
   function activityRows(
     runId: string,
@@ -106,6 +111,38 @@ export function createQueries(storage: Pick<Storage, 'db' | 'read'>) {
           : ([...latest.values()].at(-1)?.usage ?? null);
     return { usage, usageByAttempt };
   }
+  function attemptDetail(attempt: typeof attempts.$inferSelect) {
+    return {
+      ...attempt,
+      result: json(attempt.result),
+      commands: db
+        .select()
+        .from(commands)
+        .where(eq(commands.attemptId, attempt.id))
+        .orderBy(asc(commands.ordinal))
+        .all()
+        .map((command) => ({
+          ...command,
+          args: json(command.args),
+          result: json(command.result),
+        })),
+    };
+  }
+  function findAttempt(runId: string, attemptId: string) {
+    const row = db
+      .select({ attempt: attempts, stage: stages, execution: executions })
+      .from(attempts)
+      .innerJoin(stages, eq(attempts.stageId, stages.id))
+      .innerJoin(executions, eq(attempts.executionId, executions.id))
+      .where(and(eq(stages.runId, runId), eq(attempts.id, attemptId)))
+      .get();
+    if (!row)
+      throw new HistoryQueryError(
+        'attempt_not_found',
+        `本运行中不存在尝试：${attemptId}`,
+      );
+    return row;
+  }
   function detail(id: string) {
     return storage.read(() => {
       const run = db.select().from(runs).where(eq(runs.id, id)).get();
@@ -144,23 +181,34 @@ export function createQueries(storage: Pick<Storage, 'db' | 'read'>) {
             .where(eq(attempts.stageId, stage.id))
             .orderBy(asc(attempts.attempt))
             .all()
-            .map((attempt) => ({
-              ...attempt,
-              result: json(attempt.result),
-              commands: db
-                .select()
-                .from(commands)
-                .where(eq(commands.attemptId, attempt.id))
-                .orderBy(asc(commands.ordinal))
-                .all()
-                .map((command) => ({
-                  ...command,
-                  args: json(command.args),
-                  result: json(command.result),
-                })),
-            })),
+            .map(attemptDetail),
         })),
       };
+    });
+  }
+  function logCommands(runId: string) {
+    return storage.read(() => {
+      if (
+        !db.select({ id: runs.id }).from(runs).where(eq(runs.id, runId)).get()
+      )
+        throw new HistoryQueryError('run_not_found', `运行不存在：${runId}`);
+      return db
+        .select({
+          id: commands.id,
+          name: commands.name,
+          stdout: commands.stdout,
+          stderr: commands.stderr,
+        })
+        .from(commands)
+        .innerJoin(attempts, eq(commands.attemptId, attempts.id))
+        .innerJoin(stages, eq(attempts.stageId, stages.id))
+        .where(eq(stages.runId, runId))
+        .orderBy(
+          asc(commands.startedAt),
+          asc(commands.ordinal),
+          asc(commands.id),
+        )
+        .all();
     });
   }
   return {
@@ -178,6 +226,64 @@ export function createQueries(storage: Pick<Storage, 'db' | 'read'>) {
         }));
     },
     detail,
+    logCommands,
+    attempt(runId: string, attemptId: string) {
+      return storage.read(() => {
+        if (
+          !db.select({ id: runs.id }).from(runs).where(eq(runs.id, runId)).get()
+        )
+          throw new HistoryQueryError('run_not_found', `运行不存在：${runId}`);
+        const { attempt, stage, execution } = findAttempt(runId, attemptId);
+        const base = db
+          .select({ result: stages.result })
+          .from(stages)
+          .where(
+            and(
+              eq(stages.runId, runId),
+              eq(stages.key, 'review-base'),
+              eq(stages.round, 0),
+            ),
+          )
+          .get();
+        return {
+          runId,
+          stage: {
+            id: stage.id,
+            key: stage.key,
+            round: stage.round,
+            status: stage.status,
+          },
+          attempt: attemptDetail(attempt),
+          execution: {
+            ...execution,
+            config: json(execution.config),
+            cleanupErrors: json(execution.cleanupErrors),
+          },
+          reviewBase: json(base?.result ?? null),
+        };
+      });
+    },
+    readLog(
+      runId: string,
+      input: { command: string; stream: string; offset: number; limit: number },
+    ) {
+      const stream = validateLogRange(input);
+      const command = logCommands(runId).find(
+        (row) => row.id === input.command,
+      );
+      if (!command)
+        throw new HistoryQueryError(
+          'command_not_found',
+          `本运行中不存在命令：${input.command}`,
+        );
+      return readLogBytes(
+        dataRoot,
+        runId,
+        command[stream],
+        input.offset,
+        input.limit,
+      );
+    },
     events(
       runId: string,
       input: { after: number; limit: number; attemptId?: string },
@@ -187,6 +293,7 @@ export function createQueries(storage: Pick<Storage, 'db' | 'read'>) {
           !db.select({ id: runs.id }).from(runs).where(eq(runs.id, runId)).get()
         )
           return null;
+        if (input.attemptId !== undefined) findAttempt(runId, input.attemptId);
         const rows = activityRows(runId, { ...input, limit: input.limit + 1 });
         const page = rows.slice(0, input.limit);
         return {
@@ -267,6 +374,6 @@ export function createQueries(storage: Pick<Storage, 'db' | 'read'>) {
 /** 观测端拥有独立的真正只读连接；不建库或初始化 schema。 */
 export function openHistoryReader(path: string) {
   const storage = openReadOnlyDatabase(path);
-  return { ...createQueries(storage), close: storage.close };
+  return { ...createQueries(storage, dirname(path)), close: storage.close };
 }
 export type HistoryReader = ReturnType<typeof openHistoryReader>;

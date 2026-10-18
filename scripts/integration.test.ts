@@ -13,6 +13,7 @@ import {
   lstatSync,
   realpathSync,
   readlinkSync,
+  symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -179,6 +180,19 @@ await test(
     assert.ok(initial, '角色尚未结束时应已保存协作开始事件');
     assert.equal(array(initial.events).length, 1);
     assert.equal(object(array(initial.events)[0]).kind, 'collaboration');
+    const event = object(array(initial.events)[0]);
+    const diagnostic = await web.get(
+      `/api/runs/${String(event.runId)}/attempts/${String(event.attemptId)}`,
+    );
+    assert.equal(diagnostic.status, 200);
+    const attempt = object(diagnostic.data.attempt);
+    assert.equal(attempt.status, 'running');
+    assert.equal(attempt.endedAt, null);
+    const record = object(attempt.result);
+    assert.equal(record.input, '实时事件');
+    assert.equal(record.threadId, 'thread');
+    assert.equal(record.result, null);
+    assert.ok(record.actual);
     web.child.kill('SIGTERM');
     await web.ended;
     writeFileSync(join(f.checkout, 'release'), '继续');
@@ -469,6 +483,73 @@ await test('web 事件隔离格式纠正 turn、恢复尝试和业务轮次，�
   assert.equal(all[1]?.attemptId, all[2]?.attemptId);
   const detail = (await restarted.get(`/api/runs/${String(first.data.runId)}`))
     .data;
+  assert.equal(array(detail.executions).length, 2);
+  const executions = array(detail.executions).map(object);
+  assert.deepEqual(
+    executions.map((e) => e.status),
+    ['interrupted', 'completed'],
+  );
+  for (const stage of array(detail.stages).map(object)) {
+    for (const attempt of array(stage.attempts).map(object)) {
+      const response = await restarted.get(
+        `/api/runs/${String(first.data.runId)}/attempts/${String(attempt.id)}`,
+      );
+      assert.equal(response.status, 200);
+      assert.equal(response.data.runId, first.data.runId);
+      assert.equal(object(response.data.stage).id, stage.id);
+      assert.equal(object(response.data.stage).round, stage.round);
+      assert.deepEqual(response.data.attempt, attempt);
+      assert.deepEqual(
+        response.data.execution,
+        executions.find((e) => e.id === attempt.executionId),
+      );
+      assert.equal(object(response.data.reviewBase).sha, f.base);
+      if (stage.key === 'builder') {
+        const record = object(attempt.result);
+        assert.equal(record.role, 'builder');
+        assert.match(String(record.input), /事件关联/);
+        assert.match(String(record.instructions), /SOFA 的 builder/);
+        assert.equal(record.threadId, 'thread');
+        assert.equal(record.usage, null);
+        assert.ok(record.actual);
+        assert.ok(record.settings);
+        if (attempt.status === 'interrupted') {
+          assert.match(String(record.error), /Codex turn 未完成/);
+          assert.match(String(object(array(record.turns)[0]).reply), /中断/);
+          assert.equal(record.result, null);
+        }
+        if (attempt.attempt === 2) {
+          const turns = array(record.turns).map(object);
+          assert.equal(turns.length, 2);
+          assert.ok(turns[0]?.validationError);
+          assert.equal(turns[1]?.validationError, null);
+          assert.equal(object(record.result).commitMessage, '恢复提交');
+        }
+      }
+      if (stage.key === 'quality') {
+        const checks = array(object(attempt.result).checks).map(object);
+        assert.equal(object(checks[0]?.result).exitCode, 0);
+        assert.equal(object(checks[0]?.command).command, process.execPath);
+      }
+      if (stage.key === 'reviewer') {
+        const result = object(object(attempt.result).result);
+        assert.equal(result.approved, stage.round === 1);
+        assert.ok(result.standards);
+        assert.ok(result.spec);
+      }
+      if (stage.key === 'implementation-commit')
+        assert.match(String(object(attempt.result).commit), /^[0-9a-f]{40}$/);
+    }
+  }
+  assert.equal(
+    (
+      await restarted.get(
+        `/api/runs/${String(first.data.runId)}/attempts/missing`,
+      )
+    ).status,
+    404,
+  );
+  assert.equal((await restarted.get(`${path}?attemptId=missing`)).status, 404);
   for (const event of all) {
     const stage = array(detail.stages)
       .map(object)
@@ -777,7 +858,7 @@ await test('提交失败恢复复用 builder 消息和检查，通过后才调�
   );
   assert.equal(object(resumed.data.result).reviewBase, f.base);
 });
-await test('实现提交后 reviewer 中断，恢复保留最初基准并使用当前角色配置', (t) => {
+await test('实现提交后 reviewer 中断，恢复保留最初基准并使用当前角色配置', async (t) => {
   const f = setup(t, [
     {
       role: 'builder',
@@ -792,12 +873,51 @@ await test('实现提交后 reviewer 中断，恢复保留最初基准并使用�
   const head = f.git('rev-parse', 'HEAD');
   assert.notEqual(head, f.base);
   writeFileSync(join(f.checkout, 'review-prompt.md'), '本次恢复的新提示词');
-  config(f, { roles: { reviewer: { promptFile: 'review-prompt.md' } } });
+  config(f, {
+    roles: {
+      reviewer: {
+        promptFile: 'review-prompt.md',
+        model: 'test-model',
+        reasoningEffort: 'high',
+      },
+    },
+  });
   const resumed = f.run('resume', String(first.data.runId));
   assert.equal(resumed.code, 0, resumed.stderr);
   assert.equal(object(resumed.data.result).reviewBase, f.base);
   assert.equal(f.git('rev-parse', 'HEAD'), head);
   const detail = f.run('show', String(first.data.runId)).data;
+  const web = await startWeb(t, f);
+  const path = `/api/runs/${String(first.data.runId)}`;
+  assert.deepEqual((await web.get(path)).data, detail);
+  const executions = array(detail.executions).map(object);
+  for (const stage of array(detail.stages).map(object)) {
+    const attempts = array(stage.attempts).map(object);
+    if (
+      stage.key === 'builder' ||
+      stage.key === 'quality' ||
+      stage.key === 'implementation-commit'
+    ) {
+      assert.equal(attempts.length, 1);
+      assert.equal(attempts[0]?.executionId, executions[0]?.id);
+    }
+    if (stage.key !== 'reviewer') continue;
+    for (const [index, attempt] of attempts.entries()) {
+      const response = await web.get(`${path}/attempts/${String(attempt.id)}`);
+      assert.equal(response.status, 200);
+      assert.equal(object(response.data.execution).id, executions[index]?.id);
+      const record = object(object(response.data.attempt).result);
+      if (index === 0) {
+        assert.ok(record.error);
+        assert.doesNotMatch(String(record.instructions), /本次恢复的新提示词/);
+      } else {
+        assert.equal(object(record.settings).model, 'test-model');
+        assert.equal(object(record.settings).reasoningEffort, 'high');
+        assert.match(String(record.instructions), /本次恢复的新提示词/);
+        assert.equal(object(record.result).approved, true);
+      }
+    }
+  }
   const stage = stages(detail, 'reviewer')[0];
   assert.equal(array(stage?.attempts).length, 2);
   assert.match(
@@ -1212,6 +1332,26 @@ await test(
       writer.exec('BEGIN IMMEDIATE');
       const detail = await web.get(`/api/runs/${String(run.data.runId)}`);
       assert.equal(detail.status, 200);
+      const path = `/api/runs/${String(run.data.runId)}`;
+      const attempt = object(
+        array(object(array(detail.data.stages)[0]).attempts)[0],
+      );
+      assert.equal(
+        (await web.get(`${path}/attempts/${String(attempt.id)}`)).status,
+        200,
+      );
+      const command = object(
+        array((await web.get(`${path}/logs`)).data.commands)[0],
+      );
+      assert.equal(
+        (await web.get(`${path}/logs?command=${String(command.id)}`)).status,
+        200,
+      );
+      assert.equal(
+        (await web.get(`${path}/events?attemptId=${String(attempt.id)}`))
+          .status,
+        200,
+      );
       assert.equal((await web.get('/api/runs')).data.total, 1);
       assert.equal(f.run('show', String(run.data.runId)).code, 0);
       assert.equal(f.run('runs').code, 0);
@@ -1453,3 +1593,176 @@ await test(
     );
   },
 );
+
+await test('web 日志按命令和字节范围读取，与 CLI 输出一致', async (t) => {
+  const f = setup(t, []);
+  writeFileSync(
+    join(f.checkout, 'sofa.json'),
+    JSON.stringify({
+      version: 1,
+      quality: [
+        {
+          name: '日志检查',
+          command: process.execPath,
+          args: [
+            '-e',
+            'process.stdout.write("abcdef");process.stderr.write("failure")',
+          ],
+        },
+      ],
+    }),
+  );
+  const run = f.run('quality');
+  assert.equal(run.code, 0, run.stderr);
+  const web = await startWeb(t, f);
+  const path = `/api/runs/${String(run.data.runId)}`;
+  const logs = await web.get(`${path}/logs`);
+  assert.equal(logs.status, 200);
+  const command = object(array(logs.data.commands)[0]);
+  const query = `command=${String(command.id)}&offset=1&limit=3`;
+  const chunk = await web.get(`${path}/logs?${query}`);
+  assert.equal(chunk.status, 200);
+  assert.equal(chunk.data.text, 'bcd');
+  assert.equal(chunk.data.bytesRead, 3);
+  assert.equal(chunk.data.nextOffset, 4);
+  const stderr = await web.get(`${path}/logs?${query}&stream=stderr`);
+  assert.equal(stderr.data.text, 'ail');
+  const raw = spawnSync(
+    process.execPath,
+    [
+      cli,
+      'logs',
+      String(run.data.runId),
+      '--command',
+      String(command.id),
+      '--offset',
+      '1',
+      '--limit',
+      '3',
+    ],
+    { cwd: f.checkout, env: f.env },
+  );
+  assert.equal(raw.status, 0);
+  assert.equal(raw.stdout.toString(), chunk.data.text);
+  assert.equal(
+    (await web.get(`${path}/logs?command=${String(command.id)}&offset=999`))
+      .data.bytesRead,
+    0,
+  );
+});
+
+await test('web 与 CLI 拒绝跨运行命令、未知尝试、越界日志引用及无效范围', async (t) => {
+  const f = setup(t, []);
+  const first = f.run('quality'),
+    second = f.run('quality');
+  const web = await startWeb(t, f);
+  const path = `/api/runs/${String(first.data.runId)}`;
+  const otherPath = `/api/runs/${String(second.data.runId)}`;
+  const command = object(
+    array((await web.get(`${path}/logs`)).data.commands)[0],
+  );
+  const other = object(
+    array((await web.get(`${otherPath}/logs`)).data.commands)[0],
+  );
+  const detail = (await web.get(otherPath)).data;
+  const attempt = object(array(object(array(detail.stages)[0]).attempts)[0]);
+  for (const route of [
+    `attempts/${String(attempt.id)}`,
+    `events?attemptId=${String(attempt.id)}`,
+  ]) {
+    const response = await web.get(`${path}/${route}`);
+    assert.equal(response.status, 404);
+    assert.equal(object(response.data.error).code, 'attempt_not_found');
+  }
+  const wrong = await web.get(`${path}/logs?command=${String(other.id)}`);
+  assert.equal(wrong.status, 404);
+  assert.equal(object(wrong.data.error).code, 'command_not_found');
+  assert.equal(
+    f.run('logs', String(first.data.runId), '--command', String(other.id)).code,
+    2,
+  );
+  for (const query of [
+    'offset=-1',
+    'offset=1.2',
+    'offset=9007199254740992',
+    'limit=0',
+    'limit=1048577',
+    'stream=stdin',
+    'command=',
+    'offset=0&offset=1',
+    'unknown=x',
+  ]) {
+    assert.equal((await web.get(`${path}/logs?${query}`)).status, 400, query);
+  }
+  assert.equal((await web.get('/api/runs/missing/logs')).status, 404);
+  assert.equal(
+    (await web.get('/api/runs/missing/attempts/missing')).status,
+    404,
+  );
+  assert.equal((await web.get(`${path}/attempts/%ZZ`)).status, 400);
+  assert.equal((await web.get(`${path}/attempts/%2F`)).status, 400);
+  const outside = join(f.root, 'outside.log');
+  writeFileSync(outside, '不得读取');
+  rmSync(String(command.stdout));
+  symlinkSync(outside, String(command.stdout));
+  const escaped = await web.get(`${path}/logs?command=${String(command.id)}`);
+  assert.equal(escaped.status, 400);
+  assert.equal(object(escaped.data.error).code, 'invalid_log');
+  assert.doesNotMatch(JSON.stringify(escaped.data), /不得读取/);
+  const cliResult = f.run(
+    'logs',
+    String(first.data.runId),
+    '--command',
+    String(command.id),
+  );
+  assert.equal(cliResult.code, 2);
+  assert.match(cliResult.stderr, /日志引用超出运行目录/);
+});
+
+await test('web 拒绝 FIFO 日志且仍能响应其他查询', async (t) => {
+  const f = setup(t, []);
+  const run = f.run('quality');
+  const web = await startWeb(t, f);
+  const path = `/api/runs/${String(run.data.runId)}`;
+  const command = object(
+    array((await web.get(`${path}/logs`)).data.commands)[0],
+  );
+  rmSync(String(command.stdout));
+  execFileSync('mkfifo', [String(command.stdout)]);
+  try {
+    const response = await web.get(
+      `${path}/logs?command=${String(command.id)}`,
+    );
+    assert.equal(response.status, 400);
+    assert.equal(object(response.data.error).code, 'invalid_log');
+    assert.equal((await web.get('/api/runs')).status, 200);
+  } finally {
+    // 错误实现可能阻塞在 FIFO 打开，强制结束以确保回归失败也能收尾。
+    web.child.kill('SIGKILL');
+    await web.ended;
+  }
+});
+
+await test('web 保留回复后进程退出且没有 turn 完成通知的诊断', async (t) => {
+  const f = setup(t, [
+    {
+      role: 'planner',
+      output: { summary: '已发布', issue },
+      exitAfterReply: true,
+    },
+  ]);
+  const run = f.run('plan', '中断诊断');
+  assert.equal(run.data.status, 'interrupted');
+  const web = await startWeb(t, f);
+  const path = `/api/runs/${String(run.data.runId)}`;
+  const detail = (await web.get(path)).data;
+  const attempt = object(array(object(array(detail.stages)[0]).attempts)[0]);
+  const response = await web.get(`${path}/attempts/${String(attempt.id)}`);
+  const record = object(object(response.data.attempt).result);
+  assert.match(String(record.error), /Codex 进程提前结束/);
+  assert.equal(record.result, null);
+  assert.deepEqual(JSON.parse(String(object(array(record.turns)[0]).reply)), {
+    summary: '已发布',
+    issue,
+  });
+});
