@@ -17,6 +17,7 @@ import type { AgentSettings, Role } from '../settings/index.js';
 import { protect } from './protection.js';
 import { activityCollector } from './activity.js';
 import type { Activity } from './activity.js';
+export type { Activity } from './activity.js';
 import type { ProtectionReport } from './protection.js';
 import { contracts, object, parseResult, text } from './results.js';
 import type { RoleResult } from './results.js';

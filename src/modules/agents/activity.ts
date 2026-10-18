@@ -41,6 +41,7 @@ const tools = new Set([
   'imageView',
   'imageGeneration',
 ]);
+const collaborationItems = new Set(['collabAgentToolCall', 'subAgentActivity']);
 /** 一次角色调用独占关联状态；turn 和 thread 身份参与匹配。 */
 export function activityCollector(save: (activity: Activity) => void) {
   const starts = new Map<
@@ -58,7 +59,7 @@ export function activityCollector(save: (activity: Activity) => void) {
       !params ||
       !item ||
       !type ||
-      (!tools.has(type) && type !== 'collabAgentToolCall')
+      (!tools.has(type) && !collaborationItems.has(type))
     )
       return;
     const threadId = string(params.threadId),
@@ -73,13 +74,17 @@ export function activityCollector(save: (activity: Activity) => void) {
       threadId && turnId && itemId ? null : ++anonymous,
     ]);
     const phase = method === 'item/started' ? 'started' : 'completed';
-    const identity = JSON.stringify([key, phase]);
+    const identity = JSON.stringify([
+      key,
+      phase,
+      type === 'subAgentActivity' ? string(item.kind) : null,
+    ]);
     if (seen.has(identity)) return;
     const at = new Date().toISOString();
     if (phase === 'started') starts.set(key, { at, item });
     const start = starts.get(key);
     const combined = { ...start?.item, ...item };
-    const kind = type === 'collabAgentToolCall' ? 'collaboration' : 'tool';
+    const kind = collaborationItems.has(type) ? 'collaboration' : 'tool';
     save({
       identity,
       kind,
@@ -91,7 +96,7 @@ export function activityCollector(save: (activity: Activity) => void) {
         turnId,
         itemId,
         name: string(item.tool) ?? type,
-        status: string(item.status),
+        status: string(type === 'subAgentActivity' ? item.kind : item.status),
         observedAt: at,
         startedAt: start?.at ?? null,
         completedAt: phase === 'completed' ? at : null,
@@ -99,6 +104,7 @@ export function activityCollector(save: (activity: Activity) => void) {
           combined.command ??
             combined.arguments ??
             combined.prompt ??
+            combined.revisedPrompt ??
             combined.query ??
             combined.changes ??
             combined.path,
@@ -107,6 +113,7 @@ export function activityCollector(save: (activity: Activity) => void) {
           phase === 'completed'
             ? summary(
                 item.error ??
+                  item.failure ??
                   item.aggregatedOutput ??
                   item.result ??
                   item.contentItems ??

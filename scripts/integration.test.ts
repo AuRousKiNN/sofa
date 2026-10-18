@@ -340,6 +340,67 @@ const review = (approved = true) => ({
         ],
   },
 });
+await test('web 保留子 agent 生命周期状态及图像生成失败摘要', async (t) => {
+  const f = setup(t, [
+    {
+      role: 'planner',
+      output: { summary: '完成', issue },
+      notifications: [
+        ...[
+          'started',
+          'interacted',
+          'interrupted',
+          'completed',
+          'completed',
+        ].map((kind) => ({
+          method: 'item/completed',
+          params: {
+            item: {
+              type: 'subAgentActivity',
+              id: 'lifecycle',
+              agentThreadId: 'child',
+              agentPath: '/root/research',
+              kind,
+            },
+          },
+        })),
+        {
+          method: 'item/completed',
+          params: {
+            item: {
+              type: 'imageGeneration',
+              id: 'image',
+              status: 'failed',
+              revisedPrompt: '绘制活动图',
+              result: '',
+              failure: { message: '生成失败' },
+            },
+          },
+        },
+      ],
+    },
+  ]);
+  const run = f.run('plan', '可见协作状态');
+  assert.equal(run.code, 0, run.stderr);
+  const web = await startWeb(t, f);
+  const events = array(
+    (await web.get(`/api/runs/${String(run.data.runId)}/events`)).data.events,
+  ).map(object);
+  assert.equal(events.length, 5);
+  assert.deepEqual(
+    events
+      .slice(0, 4)
+      .map((e) => [e.kind, e.status, object(e.details).agentThreadId]),
+    [
+      ['collaboration', 'started', 'child'],
+      ['collaboration', 'interacted', 'child'],
+      ['collaboration', 'interrupted', 'child'],
+      ['collaboration', 'completed', 'child'],
+    ],
+  );
+  assert.equal(events[4]?.inputSummary, '绘制活动图');
+  assert.match(String(events[4]?.resultSummary), /生成失败/);
+});
 await test('web 事件隔离格式纠正 turn、恢复尝试和业务轮次，离线恢复后可增量查询', async (t) => {
   const notifications = [
     {
