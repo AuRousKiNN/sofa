@@ -23,7 +23,6 @@ export type RoleResult =
         blockedBy: string[];
       }[];
     }
-  | { role: 'documenter'; summary: string; files: string[] }
   | {
       role: 'builder';
       commitMessage: string;
@@ -60,7 +59,6 @@ export const contracts: Record<Role, string> = {
     '{"summary":"摘要","issue":{"url":"https://github.com/owner/repo/issues/1","title":"规格标题"}}',
   decomposer:
     '{"summary":"摘要","tasks":[{"issue":{"url":"https://github.com/owner/repo/issues/2","title":"任务标题"},"parent":"https://github.com/owner/repo/issues/1","blockedBy":[]}]}',
-  documenter: '{"summary":"摘要","files":["文档相对路径"]}',
   builder:
     '{"summary":"摘要","commitMessage":"本轮提交消息","files":["改动路径"],"scopeExtensions":["扩展原因"],"remainingIssues":["遗留问题"]}',
   reviewer:
@@ -131,8 +129,6 @@ export function validateResult(role: Role, value: unknown): RoleResult {
         throw new Error('任务 issue 重复');
       return { role, summary, tasks };
     }
-    case 'documenter':
-      return { role, summary, files: strings(raw.files, 'files') };
     case 'builder':
       return {
         commitMessage: text(raw.commitMessage, 'commitMessage'),

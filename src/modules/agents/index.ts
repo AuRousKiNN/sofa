@@ -60,11 +60,11 @@ const duties: Record<Role, string> = {
   decomposer:
     '根据输入指令直接发布 GitHub 任务 issues，建立父子与原生阻塞关系。',
   planner: '根据输入指令生成并直接发布 GitHub 规格 issue。',
-  documenter: '根据指定变更更新项目文档，只修改有关文档。',
-  builder: '按规格实施或修复，必要范围扩展必须说明原因，说明遗留问题。',
+  builder:
+    '按规格实施或修复，同时更新相关项目文档；必要范围扩展必须说明原因，说明遗留问题。',
 };
 function referenceInstructions(role: Role): string {
-  if (role === 'scout' || role === 'documenter') return '';
+  if (role === 'scout') return '';
   const prompt = readFileSync(
     new URL(`./prompts/${role}.md`, import.meta.url),
     'utf8',

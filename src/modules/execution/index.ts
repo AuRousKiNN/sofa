@@ -38,7 +38,6 @@ interface DeliveryResult {
 }
 interface RoleWorkflowResult {
   agent: AgentRecord | null;
-  commit: CommitResult | null;
 }
 export interface ExecutionSummary {
   runId: string;
@@ -87,7 +86,6 @@ export function executeWorkflow(
   options: ExecutionOptions & {
     workflow: Workflow;
     request?: string;
-    target?: string;
   },
 ): Promise<ExecutionSummary> {
   return execute(options);
@@ -97,7 +95,6 @@ async function execute(
     workflow: Workflow;
     resumeRunId?: string;
     request?: string;
-    target?: string;
   },
 ): Promise<ExecutionSummary> {
   if (process.platform !== 'darwin' && process.platform !== 'linux')
@@ -132,7 +129,7 @@ async function execute(
               checks: [],
               commits: [],
             }
-          : { agent: null, commit: null },
+          : { agent: null },
     error: null,
     cleanupErrors: [],
     logs: join(options.dataRoot, 'runs', runId),
@@ -165,30 +162,6 @@ async function execute(
     const configuration = loadConfiguration(checkout);
     if (options.workflow !== 'quality' && !options.request?.trim())
       throw new InputError('请求不能为空');
-    let target: string | undefined;
-    if (options.workflow === 'document') {
-      if (!options.target) throw new InputError('需要 --target');
-      try {
-        target = safePath(checkout, options.target);
-      } catch (cause) {
-        throw new InputError(String(cause));
-      }
-      if (relative(checkout, target).split('/').includes('.git'))
-        throw new InputError('输出目标不能是 Git 元数据');
-      if (
-        !prior?.stages.some(
-          (item) => item.key === 'documenter' && item.status === 'completed',
-        ) &&
-        configuration.protectedPaths.some(
-          (path) =>
-            target === path ||
-            target?.startsWith(`${path}/`) ||
-            path.startsWith(`${target}/`),
-        )
-      )
-        throw new InputError('输出目标与保护清单冲突');
-    } else if (options.target !== undefined)
-      throw new InputError('仅 document 接受 --target');
     options.signal.throwIfAborted();
     if (prior) history.resume({ runId, executionId, config: configuration });
     else
@@ -200,7 +173,6 @@ async function execute(
         request: {
           version: 2,
           text: options.request ?? null,
-          target: target ?? null,
         },
         specification: null,
         config: configuration,
@@ -354,7 +326,7 @@ async function execute(
               cause instanceof Error &&
               'code' in cause &&
               cause.code === 'ENOENT' &&
-              (output.role === 'documenter' || output.role === 'builder')
+              output.role === 'builder'
             ))
               throw cause;
           }
@@ -442,7 +414,7 @@ async function execute(
             );
             if (entry) entry.result = result;
             else summary.result.commits.push({ key, round, result });
-          } else if ('commit' in summary.result) summary.result.commit = result;
+          }
         }
         const result = await runStage(
           key,
@@ -522,10 +494,8 @@ async function execute(
           },
         );
       } else {
-        await roleWorkflow(options.workflow, options.request ?? '', target, {
+        await roleWorkflow(options.workflow, options.request ?? '', {
           role: (name, input) => role(name, input, 0),
-          commit: (paths, message) =>
-            commit('document-commit', paths, message, 0),
         });
       }
     }

@@ -8,7 +8,6 @@ export const roles = [
   'builder',
   'reviewer',
   'scout',
-  'documenter',
 ] as const;
 export type Role = (typeof roles)[number];
 export interface AgentSettings {

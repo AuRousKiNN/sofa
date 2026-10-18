@@ -181,35 +181,35 @@ const review = (approved = true) => ({
         ],
   },
 });
-await test('build 使用 builder 消息提交后再审查固定基准，并独立提交文档', (t) => {
+await test('build 使用 builder 消息提交实现与相关文档，固定基准审查通过即完成', (t) => {
   const f = setup(t, [
     {
       role: 'builder',
-      writes: { 'feature.txt': '实现\n' },
-      output: builder('实现功能', ['feature.txt'], '实现：新增功能'),
+      writes: { 'feature.txt': '实现\n', 'README.md': '使用新功能\n' },
+      output: builder(
+        '实现功能',
+        ['feature.txt', 'README.md'],
+        '实现：新增功能',
+      ),
     },
     {
       role: 'reviewer',
       expectedHeadMessage: '实现：新增功能',
       output: review(),
     },
-    {
-      role: 'documenter',
-      writes: { 'README.md': '使用新功能\n' },
-      output: { summary: '使用说明', files: ['README.md'] },
-    },
   ]);
   const result = f.run('build', `实施 ${issue.url}`);
   assert.equal(result.code, 0, result.stderr);
   assert.equal(result.data.acceptance, 'passed');
   assert.equal(object(result.data.result).reviewBase, f.base);
-  assert.equal(
-    f.git('log', '-2', '--format=%s'),
-    '文档：使用说明\n实现：新增功能',
-  );
+  assert.equal(result.data.status, 'completed');
+  assert.equal(f.git('log', '-1', '--format=%s'), '实现：新增功能');
+  assert.equal(f.git('show', 'HEAD:README.md'), '使用新功能');
+  assert.equal(f.git('status', '--porcelain'), '');
   const trace = readFileSync(f.trace, 'utf8');
   assert.match(trace, new RegExp(`git diff ${f.base}\\.\\.\\.HEAD`));
   assert.match(trace, /Implement the work described/);
+  assert.match(trace, /同时更新相关项目文档/);
   assert.match(trace, /smell baseline/);
   assert.match(trace, /Standards/);
   assert.match(trace, /Spec/);
@@ -225,8 +225,6 @@ await test('build 使用 builder 消息提交后再审查固定基准，并独�
       'implementation-commit',
       'reviewer',
       'acceptance',
-      'documenter',
-      'document-commit',
     ].sort(),
   );
 });
@@ -323,7 +321,6 @@ await test('提交失败恢复复用 builder 消息和检查，通过后才调�
       expectedHeadMessage: '保存的提交消息',
       output: review(),
     },
-    { role: 'documenter', output: { summary: '文档无需变化', files: [] } },
   ]);
   const hook = join(f.checkout, '.git/hooks/pre-commit');
   writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
@@ -351,7 +348,6 @@ await test('实现提交后 reviewer 中断，恢复保留最初基准并使用�
     },
     { role: 'reviewer', fail: true },
     { role: 'reviewer', expectedHeadMessage: '实现提交', output: review() },
-    { role: 'documenter', output: { summary: '无文档变动', files: [] } },
   ]);
   const first = f.run('build', `实施 ${issue.url}`);
   assert.equal(first.data.status, 'interrupted');
@@ -375,37 +371,6 @@ await test('实现提交后 reviewer 中断，恢复保留最初基准并使用�
     1,
   );
 });
-await test('文档角色与提交分别中断后，恢复保持 passed 验收且不重做实现', (t) => {
-  const f = setup(t, [
-    {
-      role: 'builder',
-      writes: { 'feature.txt': '实现' },
-      output: builder('实现', ['feature.txt'], '实现提交'),
-    },
-    { role: 'reviewer', output: review() },
-    { role: 'documenter', fail: true },
-    {
-      role: 'documenter',
-      writes: { 'README.md': '文档更新' },
-      output: { summary: '更新文档', files: ['README.md'] },
-    },
-  ]);
-  const first = f.run('build', `实施 ${issue.url}`);
-  assert.equal(first.data.acceptance, 'passed');
-  assert.equal(first.data.status, 'interrupted');
-  const hook = join(f.checkout, '.git/hooks/pre-commit');
-  writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-  const second = f.run('resume', String(first.data.runId));
-  assert.equal(second.data.acceptance, 'passed');
-  assert.equal(second.data.status, 'interrupted');
-  rmSync(hook);
-  const third = f.run('resume', String(first.data.runId));
-  assert.equal(third.code, 0, third.stderr);
-  const detail = f.run('show', String(first.data.runId)).data;
-  assert.equal(array(stages(detail, 'documenter')[0]?.attempts).length, 2);
-  assert.equal(array(stages(detail, 'document-commit')[0]?.attempts).length, 2);
-  assert.equal(array(stages(detail, 'reviewer')[0]?.attempts).length, 1);
-});
 await test('builder 缺少提交消息及 reviewer 阻塞却批准时在同会话纠正', (t) => {
   const invalidReview = review(false);
   invalidReview.approved = true;
@@ -427,7 +392,6 @@ await test('builder 缺少提交消息及 reviewer 阻塞却批准时在同会�
       ],
     },
     { role: 'reviewer', replies: [invalidReview, suggestion] },
-    { role: 'documenter', output: { summary: '无需变动', files: [] } },
   ]);
   const result = f.run('build', `实施 ${issue.url}`);
   assert.equal(result.code, 0, result.stderr);
@@ -463,7 +427,7 @@ await test('发布得到 issue 后保护核查失败，保留结果并恢复已�
   assert.match(String(record.error), /保护/);
   assert.ok(array(f.run('logs', String(result.data.runId)).raw).length);
 });
-await test('scout、quality 与 document 独立入口仍可执行及查询', (t) => {
+await test('scout 与 quality 独立入口仍可执行及查询', (t) => {
   const f = setup(t, [
     {
       role: 'scout',
@@ -472,20 +436,27 @@ await test('scout、quality 与 document 独立入口仍可执行及查询', (t)
         findings: [{ finding: '已存在功能', evidence: ['README.md'] }],
       },
     },
-    {
-      role: 'documenter',
-      writes: { 'README.md': '独立更新' },
-      output: { summary: '独立更新', files: ['README.md'] },
-    },
   ]);
   const scout = f.run('scout', '调查当前实现');
   assert.equal(scout.code, 0, scout.stderr);
   const quality = f.run('quality');
   assert.equal(quality.code, 0, quality.stderr);
   assert.equal(quality.data.acceptance, 'unknown');
-  const doc = f.run('document', '更新说明', '--target', 'README.md');
-  assert.equal(doc.code, 0, doc.stderr);
-  assert.equal(f.git('log', '-1', '--format=%s'), '文档：独立更新');
+  assert.equal(f.git('rev-parse', 'HEAD'), f.base);
+});
+await test('移除文档入口、目标参数与文档角色配置', (t) => {
+  const f = setup(t, []);
+  const command = f.run('document', '更新说明', '--target', 'README.md');
+  assert.equal(command.code, 2);
+  assert.match(command.stderr, /unknown command 'document'/);
+  const target = f.run('scout', '调查', '--target', 'README.md');
+  assert.equal(target.code, 2);
+  assert.match(target.stderr, /unknown option '--target'/);
+  config(f, { roles: { documenter: {} } });
+  const configured = f.run('quality');
+  assert.equal(configured.code, 2);
+  assert.match(configured.stderr, /roles.documenter 是未知字段/);
+  assert.equal(f.git('rev-parse', 'HEAD'), f.base);
 });
 await test('进入修复轮次后中断，降低上限仍完成该轮且沿用审查基准', (t) => {
   const f = setup(t, [
@@ -494,7 +465,6 @@ await test('进入修复轮次后中断，降低上限仍完成该轮且沿用�
     { role: 'builder', fail: true },
     { role: 'builder', output: builder('完成已进入的修复', [], '修复提交') },
     { role: 'reviewer', output: review() },
-    { role: 'documenter', output: { summary: '文档无需变动', files: [] } },
   ]);
   const first = f.run('build', `实施 ${issue.url}`);
   assert.equal(first.data.status, 'interrupted');

@@ -30,17 +30,15 @@ export async function quality(
 }
 export type { CheckCommand } from '../settings/index.js';
 
-export type RoleWorkflow = 'scout' | 'plan' | 'decompose' | 'document';
+export type RoleWorkflow = 'scout' | 'plan' | 'decompose';
 export async function roleWorkflow(
   workflow: RoleWorkflow,
   request: string,
-  target: string | undefined,
   capabilities: {
     role(
-      role: 'scout' | 'planner' | 'decomposer' | 'documenter',
+      role: 'scout' | 'planner' | 'decomposer',
       input: string,
     ): Promise<import('../agents/index.js').RoleResult>;
-    commit(files: string[], message: string): Promise<void>;
   },
 ): Promise<void> {
   const role =
@@ -48,16 +46,8 @@ export async function roleWorkflow(
       ? 'planner'
       : workflow === 'decompose'
         ? 'decomposer'
-        : workflow === 'document'
-          ? 'documenter'
-          : 'scout';
-  const result = await capabilities.role(
-    role,
-    `${request}${target ? `\n输出目标（checkout 内绝对路径）：${target}` : ''}`,
-  );
-  const files = 'files' in result ? result.files : [];
-  if (workflow === 'document')
-    await capabilities.commit(files, `文档：${result.summary}`);
+        : 'scout';
+  await capabilities.role(role, request);
 }
 
 export type DeliveryWorkflow = 'build';
@@ -128,17 +118,6 @@ export async function delivery(
     }
     if (checks.passed && review?.approved) {
       await capabilities.acceptance('passed', round);
-      const documentation = await capabilities.role(
-        'documenter',
-        `实现已通过验收。读取规格及实际改动，更新相关项目文档。\n${JSON.stringify({ request, specification, implementation, files: [...files], checks, review })}`,
-        round,
-      );
-      await capabilities.commit(
-        'document-commit',
-        documentation.files,
-        `文档：${documentation.summary}`,
-        round,
-      );
       return;
     }
     feedback = { implementation, checks, review };

@@ -28,14 +28,12 @@ export function savedRequest(
 ): {
   workflow: Workflow;
   request?: string;
-  target?: string;
 } {
   if (
     workflow !== 'quality' &&
     workflow !== 'scout' &&
     workflow !== 'plan' &&
     workflow !== 'decompose' &&
-    workflow !== 'document' &&
     workflow !== 'build'
   )
     throw new InputError('历史工作流不受支持');
@@ -43,16 +41,11 @@ export function savedRequest(
     throw new InputError(
       '旧版运行合同不支持继续；历史记录与日志保留可查，请从当前工作区创建新 run',
     );
-  if (
-    !object(value) ||
-    !nullableText(value.text) ||
-    !nullableText(value.target)
-  )
+  if (!object(value) || !nullableText(value.text))
     throw new InputError('历史请求格式无效');
   return {
     workflow,
     ...(value.text === null ? {} : { request: value.text }),
-    ...(value.target === null ? {} : { target: value.target }),
   };
 }
 /** 持久化 JSON 先校验完整记录形状；业务结果复用角色自己的校验器。 */
@@ -62,14 +55,9 @@ function agentRecord(value: unknown): value is AgentRecord {
   const settings = value.settings;
   return (
     typeof value.role === 'string' &&
-    [
-      'planner',
-      'decomposer',
-      'builder',
-      'reviewer',
-      'scout',
-      'documenter',
-    ].includes(value.role) &&
+    ['planner', 'decomposer', 'builder', 'reviewer', 'scout'].includes(
+      value.role,
+    ) &&
     typeof value.input === 'string' &&
     typeof value.instructions === 'string' &&
     ['model', 'promptFile', 'prompt'].every(
