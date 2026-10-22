@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import {
+  existsSync,
   mkdtempSync,
   mkdirSync,
   writeFileSync,
@@ -105,6 +106,111 @@ function setup(
   }
   return { root, checkout, home, scenario, trace, git, base, run, env };
 }
+await test('setup 创建完整配置、采用角色模型且待配置 quality 不会通过', async (t) => {
+  const f = setup(t, []);
+  const path = join(f.checkout, 'sofa.json');
+  rmSync(path);
+  const result = f.run('setup');
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.data.path, realpathSync(path));
+  assert.equal(existsSync(join(f.home, '.sofa')), false);
+  assert.equal(readFileSync(f.trace, 'utf8'), '');
+  const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
+  const config = object(raw);
+  assert.deepEqual(Object.keys(config).sort(), [
+    'defaults',
+    'maxRepairRounds',
+    'protectedPaths',
+    'quality',
+    'roles',
+    'version',
+  ]);
+  assert.deepEqual(config.defaults, {
+    model: 'gpt-6.1-sol',
+    reasoningEffort: 'medium',
+    promptFile: null,
+  });
+  const expectedRoles = {
+    planner: {
+      model: 'gpt-6-astra',
+      reasoningEffort: 'high',
+      promptFile: null,
+    },
+    decomposer: {
+      model: 'gpt-6-astra',
+      reasoningEffort: 'high',
+      promptFile: null,
+    },
+    builder: {
+      model: 'gpt-6.1-sol',
+      reasoningEffort: 'medium',
+      promptFile: null,
+    },
+    reviewer: {
+      model: 'gpt-6-astra',
+      reasoningEffort: 'medium',
+      promptFile: null,
+    },
+    scout: { model: 'gpt-6-sol', reasoningEffort: 'high', promptFile: null },
+  };
+  assert.deepEqual(config.roles, expectedRoles);
+  assert.equal(config.maxRepairRounds, 2);
+  assert.deepEqual(config.protectedPaths, []);
+  assert.deepEqual(Object.keys(object(array(config.quality)[0])).sort(), [
+    'args',
+    'command',
+    'cwd',
+    'name',
+    'timeoutMs',
+  ]);
+  const { loadConfiguration } =
+    await import('../dist/modules/settings/index.js');
+  const loaded = loadConfiguration(f.checkout);
+  for (const [role, value] of Object.entries(loaded.roles)) {
+    assert.equal('promptFile' in value, false, role);
+    assert.equal('prompt' in value, false, role);
+  }
+  assert.equal(loaded.quality[0]?.timeoutMs, undefined);
+  const quality = f.run('quality');
+  assert.equal(quality.code, 1, quality.stderr);
+  assert.equal(quality.data.status, 'completed');
+  assert.equal(object(quality.data.result).passed, false);
+  config.quality = [
+    {
+      name: '已确认检查',
+      command: process.execPath,
+      args: ['-e', 'process.exit(0)'],
+      cwd: '.',
+      timeoutMs: 1000,
+    },
+  ];
+  writeFileSync(path, JSON.stringify(config));
+  assert.equal(f.run('quality').code, 0);
+});
+
+await test('setup 支持 --cwd，拒绝覆盖文件及符号链接并诊断无效目录', (t) => {
+  const f = setup(t, []);
+  const path = join(f.checkout, 'sofa.json');
+  const before = readFileSync(path, 'utf8');
+  assert.equal(f.run('setup').code, 2);
+  assert.equal(readFileSync(path, 'utf8'), before);
+  const target = join(f.root, 'new-project');
+  mkdirSync(target);
+  assert.equal(f.run('setup', '--cwd', target).code, 0);
+  assert.equal(readFileSync(path, 'utf8'), before);
+  rmSync(join(target, 'sofa.json'));
+  symlinkSync(path, join(target, 'sofa.json'));
+  assert.equal(f.run('setup', '--cwd', target).code, 2);
+  assert.equal(readFileSync(path, 'utf8'), before);
+  assert.equal(lstatSync(join(target, 'sofa.json')).isSymbolicLink(), true);
+  rmSync(join(target, 'sofa.json'));
+  symlinkSync(join(target, 'missing.json'), join(target, 'sofa.json'));
+  assert.equal(f.run('setup', '--cwd', target).code, 2);
+  assert.equal(existsSync(join(target, 'missing.json')), false);
+  assert.equal(f.run('setup', '--cwd', path).code, 2);
+  assert.equal(f.run('setup', '--cwd', join(f.root, 'missing')).code, 2);
+});
+
 const issue = {
   url: 'https://github.com/example/project/issues/1',
   title: '规格',

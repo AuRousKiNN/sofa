@@ -1,0 +1,26 @@
+# 调整配置
+
+读取目标 checkout 的 `sofa.json` 和用户要求，保留未涉及的设置。缺少文件且用户要求初始化时，转到[初始化项目](setup.md)。
+
+## 配置范围
+
+| 字段 | 用途与约束 |
+| --- | --- |
+| `version` | 当前为 `1` |
+| `defaults` | 通用 `model`、`reasoningEffort`、`promptFile` |
+| `roles` | planner、decomposer、builder、reviewer、scout 的字段覆盖；未覆盖字段继承 defaults |
+| `quality` | 非空检查数组；每项提供 name、command，可配置 args、cwd、timeoutMs，检查名唯一 |
+| `maxRepairRounds` | 初次实施之外的业务修复轮数，非负整数 |
+| `protectedPaths` | checkout 内的相对文件或目录路径，不解释 glob |
+
+`reasoningEffort` 支持 minimal、low、medium、high、xhigh。`promptFile` 指向 checkout 内实际存在的相对文件，`null` 与省略相同；没有提示词覆盖时使用内置提示词。模型标识沿用用户选择，实际可用性由本机 Codex 调用核对。
+
+quality 通过 command 和 args 直接启动进程，shell 语法需显式使用 shell。cwd 默认 `.`，必须是 checkout 内存在的目录；timeoutMs 为正整数，`null` 或省略表示不限时。args 默认 `[]`。
+
+## 修改流程
+
+1. 将用户要求映射到具体字段。提示词覆盖先读取对应文件，路径保持相对 checkout。
+2. 用户已经明确指定的配置直接修改；需要根据仓库推荐 quality 时，按[初始化项目](setup.md)中的仓库检查与确认步骤处理，确认具体推荐后写入。
+3. 检查 JSON、字段、路径和命令，保留其他配置及用户已有修改。报告改动及生效范围：新运行或 resume 会重新读取配置，已完成阶段仍按恢复规则复用。
+
+配置检查本身不需要启动业务工作流。用户要求验证 quality 时运行 `sofa quality`；模型与提示词是否实际调用过，按执行事实报告。

@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 
 export class InputError extends Error {}
@@ -107,7 +107,7 @@ function settings(value: unknown, checkout: string, at: string): AgentSettings {
       throw new InputError(`${at}.reasoningEffort 无效`);
     result.reasoningEffort = effort;
   }
-  if (raw.promptFile !== undefined) {
+  if (raw.promptFile !== undefined && raw.promptFile !== null) {
     result.promptFile = inside(
       checkout,
       raw.promptFile,
@@ -169,7 +169,7 @@ export function loadConfiguration(directory: string): Configuration {
           command: text(item.command, `${at}.command`),
           args: strings(item.args ?? [], `${at}.args`),
           cwd,
-          ...(item.timeoutMs === undefined
+          ...(item.timeoutMs === undefined || item.timeoutMs === null
             ? {}
             : { timeoutMs: integer(item.timeoutMs, `${at}.timeoutMs`, 1) }),
         };
@@ -192,6 +192,78 @@ export function loadConfiguration(directory: string): Configuration {
   } catch (cause) {
     if (cause instanceof InputError) throw cause;
     throw new InputError(`无法读取 checkout 配置：${directory}/sofa.json`, {
+      cause,
+    });
+  }
+}
+
+/** 创建完整可编辑模板；排他创建避免覆盖已有文件或符号链接。 */
+export function setupConfiguration(directory: string): { path: string } {
+  try {
+    const checkout = realpathSync(resolve(directory));
+    if (!statSync(checkout).isDirectory())
+      throw new InputError('checkout 必须是目录');
+    const path = resolve(checkout, 'sofa.json');
+    const configuration = {
+      version: 1,
+      defaults: {
+        model: 'gpt-6.1-sol',
+        reasoningEffort: 'medium',
+        promptFile: null,
+      },
+      roles: {
+        planner: {
+          model: 'gpt-6-astra',
+          reasoningEffort: 'high',
+          promptFile: null,
+        },
+        decomposer: {
+          model: 'gpt-6-astra',
+          reasoningEffort: 'high',
+          promptFile: null,
+        },
+        builder: {
+          model: 'gpt-6.1-sol',
+          reasoningEffort: 'medium',
+          promptFile: null,
+        },
+        reviewer: {
+          model: 'gpt-6-astra',
+          reasoningEffort: 'medium',
+          promptFile: null,
+        },
+        scout: {
+          model: 'gpt-6-sol',
+          reasoningEffort: 'high',
+          promptFile: null,
+        },
+      },
+      quality: [
+        {
+          name: '待配置质量检查',
+          command: 'node',
+          args: [
+            '-e',
+            'console.error("请先确认并配置 sofa.json 中的 quality 命令"); process.exit(1)',
+          ],
+          cwd: '.',
+          timeoutMs: null,
+        },
+      ],
+      maxRepairRounds: 2,
+      protectedPaths: [],
+    };
+    writeFileSync(path, JSON.stringify(configuration, null, 2) + '\n', {
+      flag: 'wx',
+    });
+    return { path };
+  } catch (cause) {
+    if (cause instanceof InputError) throw cause;
+    if (cause instanceof Error && 'code' in cause && cause.code === 'EEXIST')
+      throw new InputError('sofa.json 已存在，保留原配置；请编辑现有文件', {
+        cause,
+      });
+    throw new InputError(`无法创建 checkout 配置：${directory}/sofa.json`, {
       cause,
     });
   }

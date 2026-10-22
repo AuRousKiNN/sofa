@@ -11,7 +11,7 @@ import {
 } from '../history/index.js';
 import type { HistoryReader } from '../history/index.js';
 import { serveHistory } from '../web/index.js';
-import { InputError } from '../settings/index.js';
+import { InputError, setupConfiguration } from '../settings/index.js';
 function number(value: string): number {
   if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))
     throw new InvalidArgumentError('需要非负整数');
@@ -22,7 +22,7 @@ export async function runCli(args: string[]): Promise<number> {
   const program = new Command()
     .name('sofa')
     .description(
-      '在已有 checkout 执行内置工作流；支持 plan、decompose、build、scout、quality、resume、web 与全局查询',
+      '在已有 checkout 执行内置工作流；支持 setup、plan、decompose、build、scout、quality、resume、web 与全局查询',
     )
     .exitOverride();
   let exitCode = 0;
@@ -83,6 +83,16 @@ export async function runCli(args: string[]): Promise<number> {
       process.off('SIGTERM', sigterm);
     }
   }
+  program
+    .command('setup')
+    .description('创建包含全部配置项的 sofa.json，保留已有文件')
+    .option('--cwd <path>', 'checkout 目录', '.')
+    .action((options: { cwd: string }) => {
+      print(setupConfiguration(options.cwd));
+      console.error(
+        '请根据仓库实际确认 quality 命令后写入 sofa.json；模板检查会失败。',
+      );
+    });
   program
     .command('quality')
     .description('执行 sofa.json 中的全部质量检查')
