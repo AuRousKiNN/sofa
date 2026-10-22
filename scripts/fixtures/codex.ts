@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 
 interface Step {
   role: string;
+  threadError?: string;
   approvalsReviewer?: string;
   output?: unknown;
   usage?: unknown;
@@ -43,6 +44,7 @@ lines.on('line', (line) => {
     id?: number;
     method: string;
     params: {
+      config?: Record<string, unknown>;
       developerInstructions?: string;
       sandbox?: string;
       approvalPolicy?: string;
@@ -65,11 +67,19 @@ lines.on('line', (line) => {
       JSON.stringify({
         role,
         instructions: message.params.developerInstructions,
+        config: message.params.config,
         sandbox: message.params.sandbox,
         approvalPolicy: message.params.approvalPolicy,
         approvalsReviewer: message.params.approvalsReviewer,
       }) + '\n',
     );
+    if (step.threadError) {
+      send({
+        id: message.id,
+        error: { code: -32602, message: step.threadError },
+      });
+      return;
+    }
     send({
       id: message.id,
       result: {

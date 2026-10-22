@@ -11,6 +11,7 @@ export const roles = [
 ] as const;
 export type Role = (typeof roles)[number];
 export interface AgentSettings {
+  subagents?: boolean;
   model?: string;
   reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
   promptFile?: string;
@@ -92,8 +93,13 @@ function inside(
 }
 function settings(value: unknown, checkout: string, at: string): AgentSettings {
   const raw = object(value, at);
-  keys(raw, ['model', 'reasoningEffort', 'promptFile'], at);
+  keys(raw, ['model', 'reasoningEffort', 'promptFile', 'subagents'], at);
   const result: AgentSettings = {};
+  if (raw.subagents !== undefined) {
+    if (typeof raw.subagents !== 'boolean')
+      throw new InputError(`${at}.subagents 必须是布尔值`);
+    result.subagents = raw.subagents;
+  }
   if (raw.model !== undefined) result.model = text(raw.model, `${at}.model`);
   if (raw.reasoningEffort !== undefined) {
     const effort = raw.reasoningEffort;
@@ -140,7 +146,10 @@ export function loadConfiguration(directory: string): Configuration {
       'sofa.json',
     );
     if (raw.version !== 1) throw new InputError('sofa.json.version 必须为 1');
-    const defaults = settings(raw.defaults ?? {}, checkout, 'defaults');
+    const defaults = {
+      subagents: true,
+      ...settings(raw.defaults ?? {}, checkout, 'defaults'),
+    };
     const configuredRoles = object(raw.roles ?? {}, 'roles');
     keys(configuredRoles, [...roles], 'roles');
     const roleSettings: Configuration['roles'] = {};
@@ -210,32 +219,38 @@ export function setupConfiguration(directory: string): { path: string } {
         model: 'gpt-6.1-sol',
         reasoningEffort: 'medium',
         promptFile: null,
+        subagents: true,
       },
       roles: {
         planner: {
           model: 'gpt-6-astra',
           reasoningEffort: 'high',
           promptFile: null,
+          subagents: true,
         },
         decomposer: {
           model: 'gpt-6-astra',
           reasoningEffort: 'high',
           promptFile: null,
+          subagents: true,
         },
         builder: {
           model: 'gpt-6.1-sol',
           reasoningEffort: 'medium',
           promptFile: null,
+          subagents: true,
         },
         reviewer: {
           model: 'gpt-6-astra',
           reasoningEffort: 'medium',
           promptFile: null,
+          subagents: true,
         },
         scout: {
           model: 'gpt-6-sol',
           reasoningEffort: 'high',
           promptFile: null,
+          subagents: true,
         },
       },
       quality: [

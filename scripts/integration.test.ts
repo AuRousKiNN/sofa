@@ -129,29 +129,39 @@ await test('setup 创建完整配置、采用角色模型且待配置 quality �
     model: 'gpt-6.1-sol',
     reasoningEffort: 'medium',
     promptFile: null,
+    subagents: true,
   });
   const expectedRoles = {
     planner: {
       model: 'gpt-6-astra',
       reasoningEffort: 'high',
       promptFile: null,
+      subagents: true,
     },
     decomposer: {
       model: 'gpt-6-astra',
       reasoningEffort: 'high',
       promptFile: null,
+      subagents: true,
     },
     builder: {
       model: 'gpt-6.1-sol',
       reasoningEffort: 'medium',
       promptFile: null,
+      subagents: true,
     },
     reviewer: {
       model: 'gpt-6-astra',
       reasoningEffort: 'medium',
       promptFile: null,
+      subagents: true,
     },
-    scout: { model: 'gpt-6-sol', reasoningEffort: 'high', promptFile: null },
+    scout: {
+      model: 'gpt-6-sol',
+      reasoningEffort: 'high',
+      promptFile: null,
+      subagents: true,
+    },
   };
   assert.deepEqual(config.roles, expectedRoles);
   assert.equal(config.maxRepairRounds, 2);
@@ -486,6 +496,16 @@ await test('写入角色默认使用 Approve for me，只读角色保留原有�
       )
         continue;
       const actual = object(object(stage.result).actual);
+      if (stage.key === 'reviewer') {
+        assert.match(
+          String(object(stage.result).instructions),
+          /Spawn the Standards and Spec sub-agents in parallel/,
+        );
+        assert.doesNotMatch(
+          String(object(stage.result).instructions),
+          /\{\{review_execution\}\}/,
+        );
+      }
       const readonly = stage.key === 'scout' || stage.key === 'reviewer';
       assert.equal(actual.approvalPolicy, readonly ? 'never' : 'on-request');
       assert.equal(actual.approvalsReviewer, readonly ? 'user' : 'auto_review');
@@ -503,10 +523,182 @@ await test('写入角色默认使用 Approve for me，只读角色保留原有�
   assert.equal(starts.length, 5);
   for (const entry of starts) {
     const readonly = entry.role === 'scout' || entry.role === 'reviewer';
+    assert.deepEqual(entry.config, { 'agents.enabled': true });
     assert.equal(entry.sandbox, readonly ? 'read-only' : 'workspace-write');
     assert.equal(entry.approvalPolicy, readonly ? 'never' : 'on-request');
     assert.equal(entry.approvalsReviewer, readonly ? undefined : 'auto_review');
   }
+});
+await test('subagents 按角色覆盖默认值，scout 保留只读调查规则及空结果', async (t) => {
+  const cases = [
+    { values: {}, expected: true },
+    { values: { defaults: { subagents: false } }, expected: false },
+    {
+      values: {
+        defaults: { subagents: false },
+        roles: { scout: { subagents: true } },
+      },
+      expected: true,
+    },
+    {
+      values: {
+        defaults: { subagents: true },
+        roles: { scout: { subagents: false } },
+      },
+      expected: false,
+    },
+    { values: { roles: { scout: {} } }, expected: true },
+  ];
+  const f = setup(
+    t,
+    cases.map(() => ({
+      role: 'scout',
+      output: { summary: '没有相关实现', findings: [] },
+    })),
+  );
+  const { savedAgent } = await import('../dist/modules/execution/saved.js');
+  for (const { values, expected } of cases) {
+    config(f, { defaults: {}, roles: {}, ...values });
+    const run = f.run('scout', '定位实现');
+    assert.equal(run.code, 0, run.stderr);
+    const detail = f.run('show', String(run.data.runId)).data;
+    const record = object(stages(detail, 'scout')[0]?.result);
+    assert.equal(object(record.settings).subagents, expected);
+    assert.equal('subagents' in object(record.actual), false);
+    const snapshot = object(object(array(detail.executions)[0]).config);
+    const snapshotSettings = object(
+      object(snapshot.roles).scout ?? snapshot.defaults,
+    );
+    assert.equal(snapshotSettings.subagents, expected);
+    assert.deepEqual(object(record.result).findings, []);
+    const instructions = String(record.instructions);
+    assert.match(instructions, /Give exact paths/);
+    assert.match(instructions, /exit status/);
+    assert.match(instructions, /Never create, modify, or delete files/);
+    assert.match(instructions, /SOFA scout JSON contract/);
+    assert.match(instructions, /host stores the report in the run record/);
+    if (expected) {
+      assert.match(instructions, /不同线索或目录/);
+      assert.match(instructions, /自包含的只读调查/);
+      assert.match(instructions, /等待所有已创建的子 agent 汇报/);
+      assert.match(instructions, /几次搜索/);
+      assert.match(instructions, /不显式指定子 agent 的模型或推理强度/);
+    } else {
+      assert.match(instructions, /子 agent 能力已关闭/);
+      assert.doesNotMatch(instructions, /同时调查不同线索/);
+    }
+    const legacy = { ...record, settings: { ...object(record.settings) } };
+    delete legacy.settings.subagents;
+    assert.equal('subagents' in savedAgent(legacy, 'scout').settings, false);
+    assert.throws(
+      () =>
+        savedAgent(
+          {
+            ...record,
+            settings: { ...object(record.settings), subagents: null },
+          },
+          'scout',
+        ),
+      /记录无效/,
+    );
+  }
+  const starts = readFileSync(f.trace, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => object(JSON.parse(line) as unknown))
+    .filter((entry) => entry.instructions !== undefined);
+  assert.deepEqual(
+    starts.map((entry) => entry.config),
+    cases.map(({ expected }) => ({ 'agents.enabled': expected })),
+  );
+});
+await test('subagents 非布尔值在启动前拒绝，不调用 Codex', (t) => {
+  const f = setup(t, []);
+  for (const value of [null, 'false', 0, {}, []]) {
+    for (const values of [
+      { defaults: { subagents: value }, roles: {} },
+      { defaults: {}, roles: { scout: { subagents: value } } },
+    ]) {
+      config(f, values);
+      const run = f.run('scout', '不应执行');
+      assert.equal(run.code, 2, run.stderr);
+      assert.match(run.stderr, /subagents 必须是布尔值/);
+    }
+  }
+  assert.equal(readFileSync(f.trace, 'utf8'), '');
+  assert.deepEqual(f.run('runs').raw, []);
+});
+await test('关闭 reviewer 委派仍分别审查两维，builder 可独立开启且不等待子活动配对', async (t) => {
+  const f = setup(t, [
+    {
+      role: 'builder',
+      output: builder('已有实现', [], '无需改动'),
+      notifications: [
+        {
+          method: 'item/completed',
+          params: {
+            item: {
+              id: 'unpaired',
+              type: 'subAgentActivity',
+              kind: 'started',
+              agentThreadId: 'child',
+            },
+          },
+        },
+      ],
+    },
+    { role: 'reviewer', output: review() },
+  ]);
+  config(f, {
+    defaults: { subagents: false },
+    roles: { builder: { subagents: true } },
+  });
+  const run = f.run('build', '审查已有实现');
+  assert.equal(run.code, 0, run.stderr);
+  const detail = f.run('show', String(run.data.runId)).data;
+  const reviewer = object(stages(detail, 'reviewer')[0]?.result);
+  assert.equal(object(reviewer.settings).subagents, false);
+  assert.match(
+    String(reviewer.instructions),
+    /Complete the Standards review and then the Spec review in the current thread/,
+  );
+  assert.doesNotMatch(
+    String(reviewer.instructions),
+    /Spawn the Standards|\{\{review_execution\}\}/,
+  );
+  assert.ok(object(reviewer.result).standards);
+  assert.ok(object(reviewer.result).spec);
+  const web = await startWeb(t, f);
+  const events = array(
+    (await web.get(`/api/runs/${String(run.data.runId)}/events`)).data.events,
+  ).map(object);
+  assert.equal(events.length, 1);
+  assert.equal(events[0]?.status, 'started');
+  const starts = readFileSync(f.trace, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => object(JSON.parse(line) as unknown))
+    .filter((entry) => entry.instructions !== undefined);
+  assert.deepEqual(
+    starts.map((entry) => [entry.role, entry.config]),
+    [
+      ['builder', { 'agents.enabled': true }],
+      ['reviewer', { 'agents.enabled': false }],
+    ],
+  );
+});
+await test('Codex 拒绝角色开关时保存错误，不静默重试或启动 turn', (t) => {
+  const f = setup(t, [
+    { role: 'scout', threadError: 'unsupported agents.enabled' },
+  ]);
+  const run = f.run('scout', '验证开关');
+  assert.equal(run.code, 1, run.stderr);
+  const detail = f.run('show', String(run.data.runId)).data;
+  const record = object(stages(detail, 'scout')[0]?.result);
+  assert.match(String(record.error), /unsupported agents.enabled/);
+  assert.equal(object(record.settings).subagents, true);
+  assert.deepEqual(record.turns, []);
+  assert.doesNotMatch(readFileSync(f.trace, 'utf8'), /"input":/);
 });
 await test('Codex 未采用自动审批时在执行 turn 前拒绝写入角色调用', (t) => {
   const f = setup(t, [
@@ -1049,6 +1241,7 @@ await test('实现提交后 reviewer 中断，恢复保留最初基准并使用�
       reviewer: {
         promptFile: 'review-prompt.md',
         model: 'test-model',
+        subagents: false,
         reasoningEffort: 'high',
       },
     },
@@ -1080,9 +1273,11 @@ await test('实现提交后 reviewer 中断，恢复保留最初基准并使用�
       const record = object(object(response.data.attempt).result);
       if (index === 0) {
         assert.ok(record.error);
+        assert.equal(object(record.settings).subagents, true);
         assert.doesNotMatch(String(record.instructions), /本次恢复的新提示词/);
       } else {
         assert.equal(object(record.settings).model, 'test-model');
+        assert.equal(object(record.settings).subagents, false);
         assert.equal(object(record.settings).reasoningEffort, 'high');
         assert.match(String(record.instructions), /本次恢复的新提示词/);
         assert.equal(object(record.result).approved, true);

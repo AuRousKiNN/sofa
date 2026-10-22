@@ -63,6 +63,8 @@ function agentRecord(value: unknown): value is AgentRecord {
     ['model', 'promptFile', 'prompt'].every(
       (key) => settings[key] === undefined || typeof settings[key] === 'string',
     ) &&
+    (settings.subagents === undefined ||
+      typeof settings.subagents === 'boolean') &&
     (settings.reasoningEffort === undefined ||
       (typeof settings.reasoningEffort === 'string' &&
         ['minimal', 'low', 'medium', 'high', 'xhigh'].includes(

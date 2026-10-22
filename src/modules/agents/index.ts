@@ -66,12 +66,18 @@ const duties: Record<Role, string> = {
   builder:
     '按规格实施或修复，同时更新相关项目文档；必要范围扩展必须说明原因，说明遗留问题。',
 };
-function referenceInstructions(role: Role): string {
-  if (role === 'scout') return '';
+function referenceInstructions(role: Role, subagents: boolean): string {
   const prompt = readFileSync(
     new URL(`./prompts/${role}.md`, import.meta.url),
     'utf8',
   );
+  if (role === 'reviewer')
+    return prompt.replace(
+      '{{review_execution}}',
+      subagents
+        ? 'Spawn the Standards and Spec sub-agents in parallel, each with a self-contained brief below. Wait for both reports and aggregate them in this parent thread.'
+        : 'Complete the Standards review and then the Spec review in the current thread using the separate briefs below. Keep their findings independent and aggregate both reports. Subagents are disabled.',
+    );
   if (role !== 'builder') return prompt;
   return [
     prompt,
@@ -81,6 +87,13 @@ function referenceInstructions(role: Role): string {
         `参考资料 ${name}:\n${readFileSync(new URL(`./prompts/${name}`, import.meta.url), 'utf8')}`,
     ),
   ].join('\n\n');
+}
+function subagentInstructions(role: Role, enabled: boolean): string {
+  if (!enabled)
+    return '子 agent 能力已关闭，在当前线程完成任务；内嵌参考资料及项目提示词中的委派步骤均在当前线程执行，不创建或调用子 agent。';
+  if (role === 'scout')
+    return '可以使用 Codex 原生子 agent，同时调查不同线索或目录。给每个子 agent 一项自包含的只读调查任务，要求返回发现和依据；不显式指定子 agent 的模型或推理强度，沿用 Codex 的配置。等待所有已创建的子 agent 汇报后，再综合结果并返回最终 JSON。子任务失败或无法提供证据时，明确说明调查缺口。如果几次搜索就能解决问题，直接在当前线程完成，无需委派。';
+  return '可以按任务需要使用 Codex 原生子 agent；当前角色负责综合委派结果并返回最终报告。具体角色、模型、权限、并发和生命周期由 Codex 配置及运行时管理。';
 }
 /** 一次角色调用拥有一个新会话；格式纠正共用此会话，保护覆盖全部 turn。 */
 export async function callAgent(options: {
@@ -94,9 +107,11 @@ export async function callAgent(options: {
   record: (record: AgentRecord) => void;
   activity: (activity: Activity) => void;
 }): Promise<AgentRecord> {
+  const subagents = options.settings.subagents ?? true;
   const instructions = [
     `你是 SOFA 的 ${options.role}。${duties[options.role]}`,
-    referenceInstructions(options.role),
+    referenceInstructions(options.role, subagents),
+    subagentInstructions(options.role, subagents),
     '规格与任务以 GitHub issue 为唯一权威来源。目标仓库和 tracker 约定从输入指令、checkout 的 AGENTS.md 及 Git remote 获取；使用已有 GitHub 登录，默认标签 ready-for-agent。GitHub 发布后的核对补齐、issue 关闭与远端交付由外部调度 agent 负责。',
     '不要执行 Git 暂存、提交、推送等操作；提交由宿主完成。保持用户已有改动。',
     `固定保护路径不可修改、删除或在目录中新增：${JSON.stringify(options.protectedPaths)}。存在冲突请明确报告。`,
@@ -109,7 +124,7 @@ export async function callAgent(options: {
     role: options.role,
     input: options.request,
     instructions,
-    settings: options.settings,
+    settings: { ...options.settings, subagents },
     executable: null,
     version: null,
     threadId: null,
@@ -216,6 +231,7 @@ export async function callAgent(options: {
                   'thread/start',
                   {
                     cwd: options.checkout,
+                    config: { 'agents.enabled': subagents },
                     approvalPolicy,
                     ...(!readonly ? { approvalsReviewer: 'auto_review' } : {}),
                     sandbox: readonly ? 'read-only' : 'workspace-write',

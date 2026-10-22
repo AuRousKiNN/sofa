@@ -4,16 +4,18 @@
 
 ## 配置范围
 
-| 字段 | 用途与约束 |
-| --- | --- |
-| `version` | 当前为 `1` |
-| `defaults` | 通用 `model`、`reasoningEffort`、`promptFile` |
-| `roles` | planner、decomposer、builder、reviewer、scout 的字段覆盖；未覆盖字段继承 defaults |
-| `quality` | 非空检查数组；每项提供 name、command，可配置 args、cwd、timeoutMs，检查名唯一 |
-| `maxRepairRounds` | 初次实施之外的业务修复轮数，非负整数 |
-| `protectedPaths` | checkout 内的相对文件或目录路径，不解释 glob |
+| 字段              | 用途与约束                                                                        |
+| ----------------- | --------------------------------------------------------------------------------- |
+| `version`         | 当前为 `1`                                                                        |
+| `defaults`        | 通用 `model`、`reasoningEffort`、`promptFile`、`subagents`                        |
+| `roles`           | planner、decomposer、builder、reviewer、scout 的字段覆盖；未覆盖字段继承 defaults |
+| `quality`         | 非空检查数组；每项提供 name、command，可配置 args、cwd、timeoutMs，检查名唯一     |
+| `maxRepairRounds` | 初次实施之外的业务修复轮数，非负整数                                              |
+| `protectedPaths`  | checkout 内的相对文件或目录路径，不解释 glob                                      |
 
 `reasoningEffort` 支持 minimal、low、medium、high、xhigh。`promptFile` 指向 checkout 内实际存在的相对文件，`null` 与省略相同；没有提示词覆盖时使用内置提示词。模型标识沿用用户选择，实际可用性由本机 Codex 调用核对。
+
+`subagents` 只接受布尔值，角色设置覆盖 defaults，最终默认 `true`。`false` 关闭原生 agent 工具，角色在当前线程完成工作；reviewer 仍分别完成 Standards 和 Spec。SOFA 只传递能力开关，并发及子 agent 生命周期由 Codex 管理。修改仅对新运行或 resume 的新尝试生效，历史缺少该字段时保持未记录。
 
 quality 通过 command 和 args 直接启动进程，shell 语法需显式使用 shell。cwd 默认 `.`，必须是 checkout 内存在的目录；timeoutMs 为正整数，`null` 或省略表示不限时。args 默认 `[]`。
 
