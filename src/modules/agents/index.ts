@@ -194,6 +194,7 @@ export async function callAgent(options: {
       );
     }
     const readonly = options.role === 'scout' || options.role === 'reviewer';
+    const approvalPolicy = readonly ? 'never' : 'on-request';
 
     try {
       const execution = await options.execute(
@@ -215,7 +216,8 @@ export async function callAgent(options: {
                   'thread/start',
                   {
                     cwd: options.checkout,
-                    approvalPolicy: 'never',
+                    approvalPolicy,
+                    ...(!readonly ? { approvalsReviewer: 'auto_review' } : {}),
                     sandbox: readonly ? 'read-only' : 'workspace-write',
                     developerInstructions: instructions,
                     ...(options.settings.model
@@ -232,7 +234,8 @@ export async function callAgent(options: {
                     if (
                       sandbox.type !==
                         (readonly ? 'readOnly' : 'workspaceWrite') ||
-                      actual.approvalPolicy !== 'never'
+                      actual.approvalPolicy !== approvalPolicy ||
+                      (!readonly && actual.approvalsReviewer !== 'auto_review')
                     )
                       throw new Error('Codex 未采用请求的权限设置');
                     record.actual = {
@@ -243,6 +246,7 @@ export async function callAgent(options: {
                         actual.reasoningEffort,
                       sandbox: actual.sandbox,
                       approvalPolicy: actual.approvalPolicy,
+                      approvalsReviewer: actual.approvalsReviewer,
                       cwd: actual.cwd,
                     };
                     save();

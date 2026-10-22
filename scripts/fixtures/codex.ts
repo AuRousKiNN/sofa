@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 
 interface Step {
   role: string;
+  approvalsReviewer?: string;
   output?: unknown;
   usage?: unknown;
   replies?: unknown[];
@@ -44,6 +45,8 @@ lines.on('line', (line) => {
     params: {
       developerInstructions?: string;
       sandbox?: string;
+      approvalPolicy?: string;
+      approvalsReviewer?: string;
       input?: { text: string }[];
     };
   };
@@ -62,6 +65,9 @@ lines.on('line', (line) => {
       JSON.stringify({
         role,
         instructions: message.params.developerInstructions,
+        sandbox: message.params.sandbox,
+        approvalPolicy: message.params.approvalPolicy,
+        approvalsReviewer: message.params.approvalsReviewer,
       }) + '\n',
     );
     send({
@@ -74,7 +80,9 @@ lines.on('line', (line) => {
               ? 'readOnly'
               : 'workspaceWrite',
         },
-        approvalPolicy: 'never',
+        approvalPolicy: message.params.approvalPolicy,
+        approvalsReviewer:
+          step.approvalsReviewer ?? message.params.approvalsReviewer ?? 'user',
       },
     });
   }

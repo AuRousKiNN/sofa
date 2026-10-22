@@ -460,6 +460,71 @@ const review = (approved = true) => ({
         ],
   },
 });
+await test('写入角色默认使用 Approve for me，只读角色保留原有权限并记录实际配置', (t) => {
+  const f = setup(t, [
+    { role: 'planner', output: { summary: '规划', issue } },
+    {
+      role: 'decomposer',
+      output: {
+        summary: '拆分',
+        tasks: [{ issue, parent: null, blockedBy: [] }],
+      },
+    },
+    { role: 'builder', output: builder('实现', [], '实现') },
+    { role: 'reviewer', output: review() },
+    { role: 'scout', output: { summary: '调查', findings: [] } },
+  ]);
+  for (const workflow of ['plan', 'decompose', 'build', 'scout']) {
+    const result = f.run(workflow, '验证角色权限');
+    assert.equal(result.code, 0, result.stderr);
+    const detail = f.run('show', String(result.data.runId)).data;
+    for (const stage of array(detail.stages).map(object)) {
+      if (
+        !['planner', 'decomposer', 'builder', 'reviewer', 'scout'].includes(
+          String(stage.key),
+        )
+      )
+        continue;
+      const actual = object(object(stage.result).actual);
+      const readonly = stage.key === 'scout' || stage.key === 'reviewer';
+      assert.equal(actual.approvalPolicy, readonly ? 'never' : 'on-request');
+      assert.equal(actual.approvalsReviewer, readonly ? 'user' : 'auto_review');
+      assert.equal(
+        object(actual.sandbox).type,
+        readonly ? 'readOnly' : 'workspaceWrite',
+      );
+    }
+  }
+  const starts = readFileSync(f.trace, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => object(JSON.parse(line) as unknown))
+    .filter((entry) => entry.instructions !== undefined);
+  assert.equal(starts.length, 5);
+  for (const entry of starts) {
+    const readonly = entry.role === 'scout' || entry.role === 'reviewer';
+    assert.equal(entry.sandbox, readonly ? 'read-only' : 'workspace-write');
+    assert.equal(entry.approvalPolicy, readonly ? 'never' : 'on-request');
+    assert.equal(entry.approvalsReviewer, readonly ? undefined : 'auto_review');
+  }
+});
+await test('Codex 未采用自动审批时在执行 turn 前拒绝写入角色调用', (t) => {
+  const f = setup(t, [
+    {
+      role: 'planner',
+      approvalsReviewer: 'user',
+      output: { summary: '不应执行', issue },
+    },
+  ]);
+  const result = f.run('plan', '验证权限不匹配');
+  assert.equal(result.code, 1, result.stderr);
+  const detail = f.run('show', String(result.data.runId)).data;
+  const record = object(stages(detail, 'planner')[0]?.result);
+  assert.match(String(record.error), /Codex 未采用请求的权限设置/);
+  assert.equal(record.result, null);
+  assert.deepEqual(record.turns, []);
+  assert.doesNotMatch(readFileSync(f.trace, 'utf8'), /"input":/);
+});
 await test('web 保留子 agent 生命周期状态及图像生成失败摘要', async (t) => {
   const f = setup(t, [
     {
