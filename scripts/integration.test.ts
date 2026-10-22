@@ -171,6 +171,7 @@ await test('setup 创建完整配置、采用角色模型且待配置 quality �
     'command',
     'cwd',
     'name',
+    'passWhen',
     'timeoutMs',
   ]);
   const { loadConfiguration } =
@@ -1129,11 +1130,13 @@ await test('检查失败不提交或审查；下一轮提交包括失败轮次�
   const f = setup(t, [
     {
       role: 'builder',
+      threadId: 'builder-session',
       writes: { 'first.txt': '保留' },
       output: builder('第一轮', ['first.txt'], '不应提交'),
     },
     {
       role: 'builder',
+      threadId: 'builder-session',
       writes: { 'second.txt': '修复' },
       output: builder('修复检查', ['second.txt'], '检查修复提交'),
     },
@@ -1144,6 +1147,7 @@ await test('检查失败不提交或审查；下一轮提交包括失败轮次�
     },
     {
       role: 'builder',
+      threadId: 'builder-session',
       writes: { 'second.txt': '再次修复' },
       output: builder('修复审查', ['second.txt'], '审查修复提交'),
     },
@@ -1176,6 +1180,21 @@ await test('检查失败不提交或审查；下一轮提交包括失败轮次�
   assert.equal(result.data.acceptance, 'failed');
   assert.equal(readFileSync(join(f.checkout, 'check-count'), 'utf8'), 'xxx');
   assert.equal(f.git('show', 'HEAD~1:first.txt'), '保留');
+  const calls = readFileSync(f.trace, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => object(JSON.parse(line) as unknown))
+    .filter((entry) => entry.method);
+  assert.deepEqual(
+    calls.map((entry) => [entry.role, entry.method, entry.threadId]),
+    [
+      ['builder', 'thread/start', undefined],
+      ['builder', 'thread/resume', 'builder-session'],
+      ['reviewer', 'thread/start', undefined],
+      ['builder', 'thread/resume', 'builder-session'],
+      ['reviewer', 'thread/start', undefined],
+    ],
+  );
   const detail = f.run('show', String(result.data.runId)).data;
   assert.deepEqual(
     stages(detail, 'implementation-commit').map((v) => v.round),
@@ -1402,6 +1421,15 @@ await test('进入修复轮次后中断，降低上限仍完成该轮且沿用�
     [0, 1],
   );
   assert.equal(array(stages(detail, 'builder')[1]?.attempts).length, 2);
+  const calls = readFileSync(f.trace, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => object(JSON.parse(line) as unknown))
+    .filter((entry) => entry.role === 'builder' && entry.method);
+  assert.deepEqual(
+    calls.map((entry) => entry.method),
+    ['thread/start', 'thread/resume', 'thread/start'],
+  );
 });
 await test('发布阶段的协议失败保留可取得的 issue 原始输出及错误', (t) => {
   const f = setup(t, [
@@ -2166,4 +2194,139 @@ await test('web 发布页面、静态资源与详情直达路由，缺库仍可�
   assert.equal((await fetch(web.url, { method: 'POST' })).status, 405);
   assert.equal((await web.get('/api/runs')).status, 503);
   assert.deepEqual(readdirSync(f.home), []);
+});
+
+await test('恢复 run 后审查拒绝仍复用已保存的 builder 会话', (t) => {
+  const f = setup(t, [
+    {
+      role: 'builder',
+      threadId: 'saved-builder',
+      output: builder('初次实现', [], '实现'),
+    },
+    { role: 'reviewer', fail: true },
+    { role: 'reviewer', output: review(false) },
+    {
+      role: 'builder',
+      threadId: 'saved-builder',
+      output: builder('修复', [], '修复'),
+    },
+    { role: 'reviewer', output: review() },
+  ]);
+  const first = f.run('build', '实现功能');
+  assert.equal(first.data.status, 'interrupted');
+  const resumed = f.run('resume', String(first.data.runId));
+  assert.equal(resumed.code, 0, resumed.stderr);
+  const calls = readFileSync(f.trace, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => object(JSON.parse(line) as unknown))
+    .filter((entry) => entry.role === 'builder' && entry.method);
+  assert.deepEqual(
+    calls.map((entry) => [entry.method, entry.threadId]),
+    [
+      ['thread/start', undefined],
+      ['thread/resume', 'saved-builder'],
+    ],
+  );
+});
+await test('builder 会话恢复失败记录技术中断，不静默新建会话', (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('实现', [], '实现') },
+    { role: 'reviewer', output: review(false) },
+    { role: 'builder', threadError: 'session unavailable' },
+  ]);
+  const result = f.run('build', '实现功能');
+  assert.equal(result.data.status, 'interrupted');
+  assert.match(String(result.data.error), /session unavailable/);
+  const calls = readFileSync(f.trace, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => object(JSON.parse(line) as unknown))
+    .filter((entry) => entry.role === 'builder' && entry.method);
+  assert.deepEqual(
+    calls.map((entry) => entry.method),
+    ['thread/start', 'thread/resume'],
+  );
+});
+
+await test('quality passWhen 覆盖退出码、读取输出且 false 后继续整组检查', (t) => {
+  const f = setup(t, []);
+  config(f, {
+    quality: [
+      {
+        name: '跳过',
+        command: process.execPath,
+        args: [
+          '-e',
+          'console.log(JSON.stringify({status:"skipped"})); process.exit(7)',
+        ],
+        passWhen:
+          'JSON.parse(stdout).status !== "failed" && result.exitCode === 7',
+      },
+      {
+        name: '拒绝',
+        command: process.execPath,
+        args: ['-e', 'console.error("failed")'],
+        passWhen: '!stderr.includes("failed")',
+      },
+      {
+        name: '后续',
+        command: process.execPath,
+        args: ['-e', 'process.exit(0)'],
+      },
+    ],
+  });
+  const run = f.run('quality');
+  assert.equal(run.code, 1, run.stderr);
+  assert.equal(run.data.status, 'completed');
+  assert.equal(object(run.data.result).passed, false);
+  assert.equal(array(object(run.data.result).checks).length, 3);
+  config(f, {
+    quality: [
+      {
+        name: '允许',
+        command: process.execPath,
+        args: ['-e', 'process.exit(7)'],
+        passWhen: 'result.exitCode === 7',
+      },
+    ],
+  });
+  assert.equal(f.run('quality').code, 0);
+});
+
+await test('quality passWhen 拒绝无效配置及非布尔、抛错和超时表达式', (t) => {
+  const f = setup(t, []);
+  for (const passWhen of ['', 1, 'result.']) {
+    config(f, {
+      quality: [{ name: '语法', command: process.execPath, passWhen }],
+    });
+    const run = f.run('quality');
+    assert.equal(run.code, 2);
+    assert.match(run.stderr, /passWhen/);
+  }
+  for (const passWhen of [
+    '1',
+    'JSON.parse("invalid")',
+    '(() => { while (true) {} })()',
+    'Promise.resolve(true)',
+  ]) {
+    config(f, {
+      quality: [
+        { name: '求值', command: process.execPath, args: ['-e', ''], passWhen },
+      ],
+    });
+    const run = f.run('quality');
+    assert.equal(run.data.status, 'interrupted');
+    assert.equal(object(run.data.result).passed, null);
+  }
+  config(f, {
+    quality: [
+      {
+        name: '启动失败',
+        command: 'sofa-nonexistent-check-command',
+        passWhen: 'true',
+      },
+    ],
+  });
+  assert.equal(f.run('quality').data.status, 'interrupted');
 });

@@ -7,7 +7,7 @@ import {
   savedAcceptance,
   savedReviewBase,
 } from './saved.js';
-import { mkdirSync, realpathSync, statSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, resolve, relative, isAbsolute } from 'node:path';
 import { loadConfiguration, InputError } from '../settings/index.js';
 import { acquireCheckout } from '../locking/index.js';
@@ -227,7 +227,7 @@ async function execute(
         observed.push({ name, result, command: input, stdout, stderr });
       }
       records.finishCommand(id, result);
-      return { result, stdout };
+      return { result, stdout, stderr };
     }
     async function runStage<T>(
       key: string,
@@ -278,7 +278,17 @@ async function execute(
               configuration.quality,
               async (input) => {
                 options.progress(`检查 ${input.name}`);
-                return (await command(input)).result;
+                const completed = await command(input);
+                return {
+                  ...completed.result,
+                  ...(input.passWhen === undefined ||
+                  completed.result.status !== 'exited'
+                    ? {}
+                    : {
+                        stdout: readFileSync(completed.stdout, 'utf8'),
+                        stderr: readFileSync(completed.stderr, 'utf8'),
+                      }),
+                };
               },
               result,
             );
@@ -333,6 +343,7 @@ async function execute(
         }
         return paths.map((path) => relative(checkout, path));
       }
+      let builderThreadId: string | null = null;
       async function role<R extends RoleResult['role']>(
         role: R,
         input: string,
@@ -374,10 +385,16 @@ async function execute(
             const request = previous
               ? `${input}\n技术恢复：从当前文件继续，保持业务轮次 ${round}。前次错误：${previous.error ?? '前次尝试未确认结束'}。`
               : input;
+            const reuseBuilder = role === 'builder' && round > 0 && !previous;
+            if (reuseBuilder && !builderThreadId)
+              throw new Error('上一轮 builder 缺少会话 ID，无法继续修复');
             const record = await callAgent({
               checkout,
               role,
               request,
+              ...(reuseBuilder && builderThreadId
+                ? { resumeThreadId: builderThreadId }
+                : {}),
               settings: configuration.roles[role] ?? configuration.defaults,
               protectedPaths: configuration.protectedPaths,
               directory,
@@ -402,6 +419,7 @@ async function execute(
         const result = record.result;
         if (!result || result.role !== role)
           throw new Error('角色阶段结果缺失或不匹配');
+        if (result.role === 'builder') builderThreadId = record.threadId;
         if (result.role === 'reviewer')
           options.progress(`审查结果：${result.approved ? '批准' : '拒绝'}`);
         return result as Extract<RoleResult, { role: R }>;

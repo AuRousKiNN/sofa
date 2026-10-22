@@ -95,11 +95,12 @@ function subagentInstructions(role: Role, enabled: boolean): string {
     return '可以使用 Codex 原生子 agent，同时调查不同线索或目录。给每个子 agent 一项自包含的只读调查任务，要求返回发现和依据；不显式指定子 agent 的模型或推理强度，沿用 Codex 的配置。等待所有已创建的子 agent 汇报后，再综合结果并返回最终 JSON。子任务失败或无法提供证据时，明确说明调查缺口。如果几次搜索就能解决问题，直接在当前线程完成，无需委派。';
   return '可以按任务需要使用 Codex 原生子 agent；当前角色负责综合委派结果并返回最终报告。具体角色、模型、权限、并发和生命周期由 Codex 配置及运行时管理。';
 }
-/** 一次角色调用拥有一个新会话；格式纠正共用此会话，保护覆盖全部 turn。 */
+/** 角色调用可继续已有会话；格式纠正共用此会话，保护覆盖本次全部 turn。 */
 export async function callAgent(options: {
   checkout: string;
   role: Role;
   request: string;
+  resumeThreadId?: string;
   settings: AgentSettings;
   protectedPaths: string[];
   directory: string;
@@ -228,8 +229,11 @@ export async function callAgent(options: {
               () => {
                 send({ method: 'initialized', params: {} });
                 request(
-                  'thread/start',
+                  options.resumeThreadId ? 'thread/resume' : 'thread/start',
                   {
+                    ...(options.resumeThreadId
+                      ? { threadId: options.resumeThreadId, excludeTurns: true }
+                      : {}),
                     cwd: options.checkout,
                     config: { 'agents.enabled': subagents },
                     approvalPolicy,
@@ -246,6 +250,11 @@ export async function callAgent(options: {
                       object(actual.thread).id,
                       'thread.id',
                     );
+                    if (
+                      options.resumeThreadId &&
+                      record.threadId !== options.resumeThreadId
+                    )
+                      throw new Error('Codex 未恢复请求的会话');
                     const sandbox = object(actual.sandbox);
                     if (
                       sandbox.type !==

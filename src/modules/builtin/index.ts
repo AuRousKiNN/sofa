@@ -1,3 +1,4 @@
+import { compilePassWhen } from '../settings/index.js';
 import type { RoleResult } from '../agents/index.js';
 import type { CheckCommand } from '../settings/index.js';
 import type { CommandResult, CommandInput } from '../commands/index.js';
@@ -14,18 +15,46 @@ export interface QualityResult {
 /** 非零退出属于完整业务结果；仍执行后续全部配置检查。 */
 export async function quality(
   commands: readonly CheckCommand[],
-  execute: (command: CheckCommand, ordinal: number) => Promise<CommandResult>,
+  execute: (
+    command: CheckCommand,
+    ordinal: number,
+  ) => Promise<CommandResult & { stdout?: string; stderr?: string }>,
   partial: QualityResult,
 ): Promise<QualityResult> {
+  const outcomes: boolean[] = [];
   for (const [ordinal, command] of commands.entries()) {
-    const result = await execute(command, ordinal);
+    const {
+      stdout = '',
+      stderr = '',
+      ...result
+    } = await execute(command, ordinal);
     partial.checks.push({ name: command.name, result });
     if (result.status !== 'exited' || result.cleanupErrors.length)
       throw new Error(
         `检查 ${command.name} 技术中断：${result.error ?? result.cleanupErrors.join('；')}`,
       );
+    if (command.passWhen === undefined) outcomes.push(result.exitCode === 0);
+    else {
+      try {
+        const value: unknown = compilePassWhen(
+          command.passWhen,
+        ).runInNewContext(
+          { input: JSON.stringify({ result, stdout, stderr }) },
+          {
+            timeout: 1000,
+            microtaskMode: 'afterEvaluate',
+            contextCodeGeneration: { strings: false, wasm: false },
+          },
+        );
+        if (typeof value !== 'boolean')
+          throw new Error('表达式必须返回 boolean');
+        outcomes.push(value);
+      } catch (cause) {
+        throw new Error(`检查 ${command.name} 的 passWhen 求值失败`, { cause });
+      }
+    }
   }
-  partial.passed = partial.checks.every((check) => check.result.exitCode === 0);
+  partial.passed = outcomes.every(Boolean);
   return partial;
 }
 export type { CheckCommand } from '../settings/index.js';

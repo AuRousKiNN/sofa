@@ -19,6 +19,8 @@
 
 quality 通过 command 和 args 直接启动进程，shell 语法需显式使用 shell。cwd 默认 `.`，必须是 checkout 内存在的目录；timeoutMs 为正整数，`null` 或省略表示不限时。args 默认 `[]`。
 
+每条 quality 可配置 `passWhen` JavaScript 表达式，读取 `result`、`stdout`、`stderr` 并严格返回布尔值决定通过与否，省略或为 `null` 时按退出码 0 判断，表达式错误或超时及命令技术异常均中断。
+
 ## 修改流程
 
 1. 将用户要求映射到具体字段。提示词覆盖先读取对应文件，路径保持相对 checkout。

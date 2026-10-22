@@ -11,6 +11,7 @@ import { execFileSync } from 'node:child_process';
 interface Step {
   role: string;
   threadError?: string;
+  threadId?: string;
   approvalsReviewer?: string;
   output?: unknown;
   usage?: unknown;
@@ -34,6 +35,7 @@ if (process.argv.includes('--version')) {
 }
 let step: Step | undefined;
 let role = '';
+let threadId = 'thread';
 let turn = 0;
 function send(value: unknown) {
   console.log(JSON.stringify(value));
@@ -44,6 +46,7 @@ lines.on('line', (line) => {
     id?: number;
     method: string;
     params: {
+      threadId?: string;
       config?: Record<string, unknown>;
       developerInstructions?: string;
       sandbox?: string;
@@ -53,12 +56,18 @@ lines.on('line', (line) => {
     };
   };
   if (message.method === 'initialize') send({ id: message.id, result: {} });
-  if (message.method === 'thread/start') {
+  if (['thread/start', 'thread/resume'].includes(message.method)) {
     role =
       /你是 SOFA 的 (\w+)/.exec(
         message.params.developerInstructions ?? '',
       )?.[1] ?? '';
     step = steps.shift();
+    threadId = step?.threadId ?? 'thread';
+    if (
+      message.method === 'thread/resume' &&
+      message.params.threadId !== threadId
+    )
+      throw new Error('恢复了错误的会话');
     writeFileSync(process.env.SOFA_FIXTURE ?? '', JSON.stringify(steps));
     if (!step || step.role !== role)
       throw new Error(`意外角色 ${role}，预期 ${step?.role}`);
@@ -66,6 +75,8 @@ lines.on('line', (line) => {
       process.env.SOFA_TRACE ?? '',
       JSON.stringify({
         role,
+        method: message.method,
+        threadId: message.params.threadId,
         instructions: message.params.developerInstructions,
         config: message.params.config,
         sandbox: message.params.sandbox,
@@ -83,7 +94,7 @@ lines.on('line', (line) => {
     send({
       id: message.id,
       result: {
-        thread: { id: 'thread' },
+        thread: { id: threadId },
         sandbox: {
           type:
             message.params.sandbox === 'read-only'
@@ -125,19 +136,19 @@ lines.on('line', (line) => {
     for (const notification of step.notifications ?? [])
       send({
         ...notification,
-        params: { threadId: 'thread', turnId: id, ...notification.params },
+        params: { threadId, turnId: id, ...notification.params },
       });
     const current = step;
     function finish() {
       for (const notification of current.deferredNotifications ?? [])
         send({
           ...notification,
-          params: { threadId: 'thread', turnId: id, ...notification.params },
+          params: { threadId, turnId: id, ...notification.params },
         });
       send({
         method: 'item/completed',
         params: {
-          threadId: 'thread',
+          threadId,
           turnId: id,
           item: {
             id: 'message',
@@ -155,12 +166,12 @@ lines.on('line', (line) => {
       if (current.usage !== undefined)
         send({
           method: 'thread/tokenUsage/updated',
-          params: { threadId: 'thread', turnId: id, tokenUsage: current.usage },
+          params: { threadId, turnId: id, tokenUsage: current.usage },
         });
       send({
         method: 'turn/completed',
         params: {
-          threadId: 'thread',
+          threadId,
           turn: { id, status: current.failAfterReply ? 'failed' : 'completed' },
         },
       });

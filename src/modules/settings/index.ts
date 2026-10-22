@@ -1,7 +1,18 @@
+import { Script } from 'node:vm';
 import { readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 
 export class InputError extends Error {}
+
+/** 配置是可信的本地代码；这里只校验表达式语法，不执行检查条件。 */
+export function compilePassWhen(expression: string): Script {
+  return new Script(
+    `"use strict"; const { result, stdout, stderr } = JSON.parse(input);
+(${expression}
+)`,
+    { filename: 'quality.passWhen' },
+  );
+}
 export const roles = [
   'planner',
   'decomposer',
@@ -18,6 +29,7 @@ export interface AgentSettings {
   prompt?: string;
 }
 export interface CheckCommand {
+  passWhen?: string;
   name: string;
   command: string;
   args: string[];
@@ -166,14 +178,30 @@ export function loadConfiguration(directory: string): Configuration {
       (value: unknown, index: number): CheckCommand => {
         const at = `quality[${index}]`,
           item = object(value, at);
-        keys(item, ['name', 'command', 'args', 'cwd', 'timeoutMs'], at);
+        keys(
+          item,
+          ['name', 'command', 'args', 'cwd', 'timeoutMs', 'passWhen'],
+          at,
+        );
         const name = text(item.name, `${at}.name`);
         if (names.has(name)) throw new InputError(`${at}.name 重复：${name}`);
         names.add(name);
         const cwd = inside(checkout, item.cwd ?? '.', `${at}.cwd`, true);
         if (!statSync(cwd).isDirectory())
           throw new InputError(`${at}.cwd 必须是目录`);
+        const passWhen =
+          item.passWhen === undefined || item.passWhen === null
+            ? undefined
+            : text(item.passWhen, `${at}.passWhen`);
+        if (passWhen !== undefined) {
+          try {
+            compilePassWhen(passWhen);
+          } catch (cause) {
+            throw new InputError(`${at}.passWhen 表达式语法无效`, { cause });
+          }
+        }
         return {
+          ...(passWhen === undefined ? {} : { passWhen }),
           name,
           command: text(item.command, `${at}.command`),
           args: strings(item.args ?? [], `${at}.args`),
@@ -263,6 +291,7 @@ export function setupConfiguration(directory: string): { path: string } {
           ],
           cwd: '.',
           timeoutMs: null,
+          passWhen: null,
         },
       ],
       maxRepairRounds: 2,
