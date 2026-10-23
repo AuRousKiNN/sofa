@@ -72,7 +72,10 @@ export async function roleWorkflow(
 ): Promise<void> {
   if (workflow === 'plan-decompose') {
     const planning = await capabilities.role('planner', request);
-    await capabilities.role('decomposer', planning.issue.url);
+    await capabilities.role(
+      'decomposer',
+      `拆分规格 issue ${planning.issue.url}，在该仓库发布全部任务 issues，添加 ready-for-agent 标签，建立父子和原生阻塞关系。`,
+    );
     return;
   }
   const role =

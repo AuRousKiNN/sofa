@@ -411,7 +411,7 @@ await test('plan 从指令发布规格并通过 show 保留 issue 引用', (t) =
   assert.match(trace, /ready-for-agent/);
   assert.doesNotMatch(trace, /Check with the user that these seams/);
 });
-await test('plan-decompose 将规划 issue URL 作为拆分输入并保留两个角色结果与用量', (t) => {
+await test('plan-decompose 明确要求发布全部任务并传入规格 issue，保留两个角色结果与用量', (t) => {
   const tasks = [
     {
       issue: { ...issue, url: 'https://github.com/example/project/issues/2' },
@@ -446,7 +446,11 @@ await test('plan-decompose 将规划 issue URL 作为拆分输入并保留两个
     ['planner', 'decomposer'],
   );
   assert.equal(agents[0]?.input, request);
-  assert.equal(agents[1]?.input, issue.url);
+  const decompositionInput = String(agents[1]?.input);
+  assert.ok(decompositionInput.includes(issue.url));
+  assert.match(decompositionInput, /发布全部任务 issues/);
+  assert.match(decompositionInput, /ready-for-agent/);
+  assert.match(decompositionInput, /父子和原生阻塞关系/);
   assert.deepEqual(object(agents[0]?.result).issue, issue);
   assert.deepEqual(object(agents[1]?.result).tasks, tasks);
   const expectedUsage = [
@@ -486,10 +490,9 @@ await test('plan-decompose 规划失败时不启动拆分，恢复后继续串�
   assert.equal(resumed.code, 0, resumed.stderr);
   const detail = f.run('show', String(first.data.runId)).data;
   assert.equal(array(stages(detail, 'planner')[0]?.attempts).length, 2);
-  assert.equal(
-    object(stages(detail, 'decomposer')[0]?.result).input,
-    issue.url,
-  );
+  const input = String(object(stages(detail, 'decomposer')[0]?.result).input);
+  assert.ok(input.includes(issue.url));
+  assert.match(input, /发布全部任务 issues/);
 });
 await test('plan-decompose 拆分中断后恢复复用规格，不重复规划', (t) => {
   const tasks = [
@@ -513,7 +516,9 @@ await test('plan-decompose 拆分中断后恢复复用规格，不重复规划',
   assert.equal(array(stages(detail, 'planner')[0]?.attempts).length, 1);
   assert.equal(array(stages(detail, 'decomposer')[0]?.attempts).length, 2);
   const input = String(object(stages(detail, 'decomposer')[0]?.result).input);
-  assert.ok(input.startsWith(issue.url + '\n技术恢复：'));
+  assert.ok(input.includes(issue.url));
+  assert.match(input, /发布全部任务 issues/);
+  assert.match(input, /\n技术恢复：/);
   assert.deepEqual(
     array(object(resumed.data.result).agents).map(
       (entry) => object(object(entry).record).role,

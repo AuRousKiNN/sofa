@@ -15,7 +15,7 @@
 
 这些入口接受 `--cwd <path>`，默认当前目录，不向父目录搜索配置。除 quality 外，指令不能为空。规格与任务使用 GitHub issue 引用，不添加本地 `--spec`、`--ticket` 或 `--target` 参数。
 
-输入应保留用户目标、约束、相关 issue 和验收要求。GitHub 仓库及 tracker 上下文可从请求、AGENTS.md 与 Git remote 确定；只有缺少会影响执行的信息时才向用户澄清。
+向工作流传递简洁指令即可。GitHub 仓库及 tracker 上下文可从请求、AGENTS.md 与 Git remote 确定；只有缺少会影响执行的信息时才向用户澄清。
 
 ## 启动与等待
 
