@@ -29,10 +29,12 @@ import type {
   CommitResult,
 } from '../commands/index.js';
 
-interface DeliveryResult {
+interface AgentWorkflowResult {
+  agents: { round: number; record: AgentRecord }[];
+}
+interface DeliveryResult extends AgentWorkflowResult {
   reviewBase: string | null;
   acceptance: Acceptance;
-  agents: { round: number; record: AgentRecord }[];
   checks: { round: number; result: QualityResult }[];
   commits: { key: string; round: number; result: CommitResult }[];
 }
@@ -45,7 +47,8 @@ export interface ExecutionSummary {
   workflow: Workflow;
   status: 'completed' | 'interrupted';
   acceptance: Acceptance;
-  result: QualityResult | RoleWorkflowResult | DeliveryResult;
+  result:
+    QualityResult | RoleWorkflowResult | AgentWorkflowResult | DeliveryResult;
   error: string | null;
   cleanupErrors: string[];
   logs: string;
@@ -129,7 +132,9 @@ async function execute(
               checks: [],
               commits: [],
             }
-          : { agent: null },
+          : options.workflow === 'plan-decompose'
+            ? { agents: [] }
+            : { agent: null },
     error: null,
     cleanupErrors: [],
     logs: join(options.dataRoot, 'runs', runId),
@@ -265,7 +270,7 @@ async function execute(
     async function checks(round: number): Promise<QualityResult> {
       const result: QualityResult = { passed: null, checks: [] };
       if (options.workflow === 'quality') summary.result = result;
-      else if ('agents' in summary.result)
+      else if ('commits' in summary.result)
         summary.result.checks.push({ round, result });
       const completed = await runStage(
         'quality',

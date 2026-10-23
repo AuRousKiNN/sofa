@@ -15,7 +15,7 @@
 
 `reasoningEffort` 支持 minimal、low、medium、high、xhigh。`promptFile` 指向 checkout 内实际存在的相对文件，`null` 与省略相同；没有提示词覆盖时使用内置提示词。模型标识沿用用户选择，实际可用性由本机 Codex 调用核对。
 
-`subagents` 只接受布尔值，角色设置覆盖 defaults，最终默认 `true`。`false` 关闭原生 agent 工具，角色在当前线程完成工作；reviewer 仍分别完成 Standards 和 Spec。SOFA 只传递能力开关，并发及子 agent 生命周期由 Codex 管理。修改仅对新运行或 resume 的新尝试生效，历史缺少该字段时保持未记录。
+`subagents` 控制是否允许使用子 agent，只接受布尔值，角色设置覆盖 defaults，默认 `true`。修改对新运行或 resume 后继续执行的部分生效。
 
 quality 通过 command 和 args 直接启动进程，shell 语法需显式使用 shell。cwd 默认 `.`，必须是 checkout 内存在的目录；timeoutMs 为正整数，`null` 或省略表示不限时。args 默认 `[]`。
 
@@ -25,6 +25,6 @@ quality 通过 command 和 args 直接启动进程，shell 语法需显式使用
 
 1. 将用户要求映射到具体字段。提示词覆盖先读取对应文件，路径保持相对 checkout。
 2. 用户已经明确指定的配置直接修改；需要根据仓库推荐 quality 时，按[初始化项目](setup.md)中的仓库检查与确认步骤处理，确认具体推荐后写入。
-3. 检查 JSON、字段、路径和命令，保留其他配置及用户已有修改。报告改动及生效范围：新运行或 resume 会重新读取配置，已完成阶段仍按恢复规则复用。
+3. 检查 JSON、字段、路径和命令，保留其他配置及用户已有修改。报告改动及生效范围：新运行或 resume 使用当前配置，已完成部分不会重新执行。
 
 配置检查本身不需要启动业务工作流。用户要求验证 quality 时运行 `sofa quality`；模型与提示词是否实际调用过，按执行事实报告。

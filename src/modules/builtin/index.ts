@@ -59,17 +59,22 @@ export async function quality(
 }
 export type { CheckCommand } from '../settings/index.js';
 
-export type RoleWorkflow = 'scout' | 'plan' | 'decompose';
+export type RoleWorkflow = 'scout' | 'plan' | 'decompose' | 'plan-decompose';
 export async function roleWorkflow(
   workflow: RoleWorkflow,
   request: string,
   capabilities: {
-    role(
-      role: 'scout' | 'planner' | 'decomposer',
+    role<R extends 'scout' | 'planner' | 'decomposer'>(
+      role: R,
       input: string,
-    ): Promise<import('../agents/index.js').RoleResult>;
+    ): Promise<Extract<RoleResult, { role: R }>>;
   },
 ): Promise<void> {
+  if (workflow === 'plan-decompose') {
+    const planning = await capabilities.role('planner', request);
+    await capabilities.role('decomposer', planning.issue.url);
+    return;
+  }
   const role =
     workflow === 'plan'
       ? 'planner'

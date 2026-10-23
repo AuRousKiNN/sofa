@@ -34,6 +34,7 @@ export function savedRequest(
     workflow !== 'scout' &&
     workflow !== 'plan' &&
     workflow !== 'decompose' &&
+    workflow !== 'plan-decompose' &&
     workflow !== 'build'
   )
     throw new InputError('历史工作流不受支持');

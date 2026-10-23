@@ -102,7 +102,8 @@ export function createQueries(
     const usage =
       usageByAttempt.length === 0
         ? null
-        : workflow === 'build'
+        : workflow === 'build' ||
+            workflow === 'plan-decompose'
           ? [...latest.values()].map(({ round, role, usage }) => ({
               round,
               role,

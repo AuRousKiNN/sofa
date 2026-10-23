@@ -22,7 +22,7 @@ export async function runCli(args: string[]): Promise<number> {
   const program = new Command()
     .name('sofa')
     .description(
-      '在已有 checkout 执行内置工作流；支持 setup、plan、decompose、build、scout、quality、resume、web 与全局查询',
+      '在已有 checkout 执行内置工作流；支持 setup、plan、decompose、plan-decompose、build、scout、quality、resume、web 与全局查询',
     )
     .exitOverride();
   let exitCode = 0;
@@ -98,7 +98,12 @@ export async function runCli(args: string[]): Promise<number> {
     .description('执行 sofa.json 中的全部质量检查')
     .option('--cwd <path>', 'checkout 目录', '.')
     .action((options: { cwd: string }) => launch('quality', options));
-  for (const workflow of ['scout', 'plan', 'decompose'] as const) {
+  for (const workflow of [
+    'scout',
+    'plan',
+    'decompose',
+    'plan-decompose',
+  ] as const) {
     const command = program
       .command(workflow)
       .argument('<request>', '调查问题、需求或变更说明')
@@ -107,7 +112,9 @@ export async function runCli(args: string[]): Promise<number> {
           ? '只读调查并返回发现与依据'
           : workflow === 'plan'
             ? '根据指令生成并发布 GitHub 规格 issue'
-            : '拆分并发布 GitHub 任务 issues 与关系',
+            : workflow === 'decompose'
+              ? '拆分并发布 GitHub 任务 issues 与关系'
+              : '先发布规格 issue，再以该 issue 为输入拆分并发布任务',
       )
       .option('--cwd <path>', 'checkout 目录', '.');
     command.action((request: string, options: { cwd: string }) =>
