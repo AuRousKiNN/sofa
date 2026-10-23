@@ -4,6 +4,7 @@ export interface IssueReference {
   title: string;
 }
 export interface ReviewAxis {
+  report: string;
   summary: string;
   findings: { finding: string; evidence: string[]; blocking: boolean }[];
 }
@@ -62,7 +63,7 @@ export const contracts: Record<Role, string> = {
   builder:
     '{"summary":"摘要","commitMessage":"本轮提交消息","files":["改动路径"],"scopeExtensions":["扩展原因"],"remainingIssues":["遗留问题"]}',
   reviewer:
-    '{"summary":"摘要","approved":true,"standards":{"summary":"规范结论","findings":[{"finding":"问题或建议","evidence":["规则与代码依据"],"blocking":false}]},"spec":{"summary":"规格结论","findings":[]}}',
+    '{"summary":"摘要","approved":true,"standards":{"report":"Standards 子 agent 的最终文字报告，原样保留","summary":"规范结论","findings":[{"finding":"问题或建议","evidence":["规则与代码依据"],"blocking":false}]},"spec":{"report":"Spec 子 agent 的最终文字报告，原样保留","summary":"规格结论","findings":[]}}',
 };
 /** 扫描平衡对象，兼容说明文字与围栏；不把字符串中的括号当边界。 */
 export function parseResult(role: Role, reply: string): RoleResult {
@@ -83,6 +84,11 @@ export function parseResult(role: Role, reply: string): RoleResult {
       else if (char === '}' && --depth === 0) {
         try {
           const raw: unknown = JSON.parse(reply.slice(start, end + 1));
+          if (role === 'reviewer') {
+            const result = object(raw);
+            for (const axis of ['standards', 'spec'])
+              text(object(result[axis]).report, `${axis}.report`);
+          }
           return validateResult(role, raw);
         } catch (cause) {
           errors.push(String(cause));
@@ -182,5 +188,16 @@ function reviewAxis(value: unknown): ReviewAxis {
       blocking: item.blocking,
     };
   });
-  return { summary: text(raw.summary, 'axis.summary'), findings };
+  const summary = text(raw.summary, 'axis.summary');
+  // 旧运行没有原始文字报告，恢复时用已保存的结论和依据生成可读报告。
+  const report =
+    raw.report === undefined
+      ? [
+          summary,
+          ...findings.map(
+            ({ finding, evidence }) => `${finding}\n${evidence.join('\n')}`,
+          ),
+        ].join('\n\n')
+      : text(raw.report, 'axis.report');
+  return { report, summary, findings };
 }

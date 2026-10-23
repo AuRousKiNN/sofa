@@ -70,8 +70,16 @@ function agentRecord(role: DemoRole, attemptId: string, completedSteps = 0) {
               role,
               summary: '模拟审查完成',
               approved: true,
-              standards: { summary: '模拟规范检查通过', findings: [] },
-              spec: { summary: '模拟需求检查通过', findings: [] },
+              standards: {
+                report: '模拟规范检查通过，未发现规范问题。',
+                summary: '模拟规范检查通过',
+                findings: [],
+              },
+              spec: {
+                report: '模拟需求检查通过，未发现规格偏差。',
+                summary: '模拟需求检查通过',
+                findings: [],
+              },
             }
           : {
               role,

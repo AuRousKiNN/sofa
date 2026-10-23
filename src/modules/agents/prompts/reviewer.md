@@ -11,7 +11,7 @@ The issue tracker should have been provided to you. Use the GitHub repository an
 
 ### 1. Pin the fixed point
 
-Use the saved reviewBase commit SHA supplied in the input. Keep it unchanged across repair rounds and resume. Read the supplied quality results and log references.
+Use the fixed-point commit SHA supplied in the input. Keep it unchanged across repair rounds and resume.
 
 Capture the diff command once: `git diff <fixed-point>...HEAD` (three-dot, so the comparison is against the merge-base). Also note the list of commits via `git log <fixed-point>..HEAD --oneline`.
 
@@ -85,4 +85,6 @@ Reporting them separately stops one axis from masking the other.
 
 ## SOFA result
 
-Preserve each axis separately in the structured result, including its summary and findings with evidence and blocking judgment. Explicit standard violations, missing requirements, implementation errors or out-of-scope changes block approval (`approved=false`). Heuristic smells remain non-blocking suggestions unless backed by a concrete rule or correctness defect; non-blocking suggestions may accompany approval. Read the check results and use the fixed three-dot diff. Do not commit, edit business files or maintain issue status.
+Copy each sub-agent's final text report verbatim into that axis's `report` string in the structured result. Preserve its wording, Markdown, code locations, reasoning and suggestions; do not rewrite, expand, merge or rerank it, and do not include its investigation transcript or tool logs. When subagents are disabled, write each axis's final text report in the current thread using the same briefs and length limits. These two `report` strings are passed directly to the builder for repair under `## Standards` and `## Spec` headings.
+
+Keep each axis's summary and findings with evidence and blocking judgment as separate metadata for SOFA's validation and observation; this metadata is not part of the builder repair input. Explicit standard violations, missing requirements, implementation errors or out-of-scope changes block approval (`approved=false`). Heuristic smells remain non-blocking suggestions unless backed by a concrete rule or correctness defect; non-blocking suggestions may accompany approval. Use the fixed three-dot diff. Do not commit, edit business files or maintain issue status.

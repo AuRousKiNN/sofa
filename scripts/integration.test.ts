@@ -573,8 +573,15 @@ const builder = (summary: string, files: string[], commitMessage: string) => ({
 const review = (approved = true) => ({
   summary: '双维度审查',
   approved,
-  standards: { summary: '规范符合', findings: [] },
+  standards: {
+    report: '未发现明确规范违规。\n判断性气味：0。',
+    summary: '规范符合',
+    findings: [],
+  },
   spec: {
+    report: approved
+      ? '未发现规格偏差。'
+      : '**[P1] 尚缺验收行为。**\nissue #1 要求保留草稿；feature.txt:12 尚未实现。建议补齐行为及回归。',
     summary: '需求符合',
     findings: approved
       ? []
@@ -987,7 +994,8 @@ await test('web 事件隔离格式纠正 turn、恢复尝试和业务轮次，�
       if (stage.key === 'builder') {
         const record = object(attempt.result);
         assert.equal(record.role, 'builder');
-        assert.match(String(record.input), /事件关联/);
+        if (stage.round === 0) assert.match(String(record.input), /事件关联/);
+        else assert.match(String(record.input), /Standards 和 Spec/);
         assert.match(String(record.instructions), /SOFA 的 builder/);
         assert.equal(record.threadId, 'thread');
         assert.equal(record.usage, null);
@@ -1213,6 +1221,15 @@ await test('build 使用 builder 消息提交实现与相关文档，固定基�
   assert.match(trace, /Standards/);
   assert.match(trace, /Spec/);
   const detail = f.run('show', String(result.data.runId));
+  const reviewer = object(stages(detail.data, 'reviewer')[0]?.result);
+  assert.equal(
+    reviewer.input,
+    `按 code-review 方法分别审查 Standards 和 Spec。\n固定审查基准：${f.base}\n差异命令：git diff ${f.base}...HEAD\n提交列表命令：git log ${f.base}..HEAD --oneline\n需求来源：\n实施 ${issue.url}`,
+  );
+  assert.doesNotMatch(
+    String(reviewer.instructions),
+    /Read the (supplied quality|check) results/,
+  );
   assert.deepEqual(
     array(detail.data.stages)
       .map((v) => object(v).key)
@@ -1321,8 +1338,27 @@ await test('检查失败不提交或审查；下一轮提交包括失败轮次�
     [1, 2],
   );
   assert.equal(stages(detail, 'quality').length, 3);
+  const builders = stages(detail, 'builder');
+  const checkRepairInput = String(object(builders[1]?.result).input);
+  assert.match(checkRepairInput, /请根据以下质量检查结果及日志修复问题/);
+  assert.deepEqual(
+    JSON.parse(checkRepairInput.split('\n').slice(1).join('\n')),
+    stages(detail, 'quality')[0]?.result,
+  );
+  const reviewRepairInput = String(object(builders[2]?.result).input);
+  assert.match(
+    reviewRepairInput,
+    /请根据以下 Standards 和 Spec 两个维度的审查报告修复问题/,
+  );
+  assert.equal(
+    reviewRepairInput,
+    `请根据以下 Standards 和 Spec 两个维度的审查报告修复问题。\n\n## Standards\n\n${review(false).standards.report}\n\n## Spec\n\n${review(false).spec.report}`,
+  );
   for (const stage of stages(detail, 'reviewer'))
-    assert.match(String(object(stage.result).input), new RegExp(f.base));
+    assert.equal(
+      String(object(stage.result).input),
+      `按 code-review 方法分别审查 Standards 和 Spec。\n固定审查基准：${f.base}\n差异命令：git diff ${f.base}...HEAD\n提交列表命令：git log ${f.base}..HEAD --oneline\n需求来源：\n实施 ${issue.url}`,
+    );
   config(f, { maxRepairRounds: 9 });
   assert.equal(f.run('resume', String(result.data.runId)).code, 2);
 });
@@ -1460,6 +1496,60 @@ await test('builder 缺少提交消息及 reviewer 阻塞却批准时在同会�
     assert.equal(array(record.turns).length, 2);
     assert.equal(record.threadId, 'thread');
   }
+});
+await test('reviewer 缺少报告原文时纠正，旧审查结果仍可恢复为可读报告', async (t) => {
+  const completed = review(false);
+  const missingStandards = {
+    ...completed,
+    standards: { summary: completed.standards.summary, findings: [] },
+  };
+  const missingSpec = { ...completed, spec: { ...completed.spec, report: '' } };
+  const f = setup(
+    t,
+    [
+      { role: 'builder', output: builder('已有实现', [], '无需改动') },
+      { role: 'reviewer', replies: [missingStandards, missingSpec, completed] },
+    ],
+    0,
+  );
+  const result = f.run('build', '检查审查报告传递');
+  assert.equal(result.data.status, 'completed');
+  const detail = f.run('show', String(result.data.runId)).data;
+  const record = object(stages(detail, 'reviewer')[0]?.result);
+  const turns = array(record.turns).map(object);
+  assert.equal(turns.length, 3);
+  assert.match(String(turns[0]?.validationError), /standards.report/);
+  assert.match(String(turns[1]?.validationError), /spec.report/);
+  assert.equal(
+    object(object(record.result).spec).report,
+    completed.spec.report,
+  );
+  assert.match(
+    String(record.instructions),
+    /Copy each sub-agent's final text report verbatim/,
+  );
+  const { savedAgent } = await import('../dist/modules/execution/saved.js');
+  const historical = savedAgent(
+    {
+      ...record,
+      result: {
+        ...object(record.result),
+        standards: { summary: completed.standards.summary, findings: [] },
+        spec: {
+          summary: completed.spec.summary,
+          findings: completed.spec.findings,
+        },
+      },
+    },
+    'reviewer',
+  );
+  const saved = historical.result;
+  assert.ok(saved?.role === 'reviewer');
+  assert.equal(saved.standards.report, '规范符合');
+  assert.equal(
+    saved.spec.report,
+    '需求符合\n\n尚缺验收行为\nissue #1 验收条件',
+  );
 });
 await test('发布得到 issue 后保护核查失败，保留结果并恢复已有用户内容', (t) => {
   const f = setup(t, [

@@ -118,13 +118,16 @@ export async function delivery(
   const reviewBase = await capabilities.reviewBase();
   const specification = planning?.issue ?? null;
   const files = new Set<string>();
-  let feedback: unknown = null;
+  let feedback: {
+    checks: QualityResult;
+    review: Extract<RoleResult, { role: 'reviewer' }> | null;
+  } | null = null;
   for (
     let round = 0;
     round <= Math.max(maxRepairRounds, capabilities.enteredRound);
     round++
   ) {
-    const context = {
+    const context: Record<string, unknown> = {
       request,
       specification,
       planning,
@@ -132,11 +135,12 @@ export async function delivery(
       round,
       feedback,
     };
-    const implementation = await capabilities.role(
-      'builder',
-      `读取规格与当前工作区，完成${round === 0 ? '初次实现' : '修复'}。files 列出本轮所有涉及的新增、修改和删除文件。\n${JSON.stringify(context)}`,
-      round,
-    );
+    const input: string = feedback
+      ? feedback.review
+        ? `请根据以下 Standards 和 Spec 两个维度的审查报告修复问题。\n\n## Standards\n\n${feedback.review.standards.report}\n\n## Spec\n\n${feedback.review.spec.report}`
+        : `请根据以下质量检查结果及日志修复问题。\n${JSON.stringify(feedback.checks)}`
+      : `读取规格与当前工作区，完成初次实现。files 列出本轮所有涉及的新增、修改和删除文件。\n${JSON.stringify(context)}`;
+    const implementation = await capabilities.role('builder', input, round);
     for (const path of implementation.files) files.add(path);
     const checks = await capabilities.checks(round);
     let review: Extract<RoleResult, { role: 'reviewer' }> | null = null;
@@ -149,7 +153,7 @@ export async function delivery(
       );
       review = await capabilities.role(
         'reviewer',
-        `依据输入指令及 GitHub issue、已提交的累计差异与整组检查结果审查。固定比较命令：git diff ${reviewBase}...HEAD。使用两个独立子 agent 分别审查 Standards 和 Spec。\n${JSON.stringify({ ...context, implementation, files: [...files], checks })}`,
+        `按 code-review 方法分别审查 Standards 和 Spec。\n固定审查基准：${reviewBase}\n差异命令：git diff ${reviewBase}...HEAD\n提交列表命令：git log ${reviewBase}..HEAD --oneline\n需求来源：\n${specification ? `规格 issue：${specification.url}` : request}`,
         round,
       );
     }
@@ -157,7 +161,7 @@ export async function delivery(
       await capabilities.acceptance('passed', round);
       return;
     }
-    feedback = { implementation, checks, review };
+    feedback = { checks, review };
     if (round >= maxRepairRounds && round >= capabilities.enteredRound) {
       await capabilities.acceptance('failed', round);
       return;
