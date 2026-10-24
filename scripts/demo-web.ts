@@ -85,7 +85,6 @@ function agentRecord(role: DemoRole, attemptId: string, completedSteps = 0) {
               role,
               summary: '模拟任务完成',
               commitMessage: '演示：无业务改动',
-              files: [],
               scopeExtensions: [],
               remainingIssues: [],
             }

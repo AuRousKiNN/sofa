@@ -1,17 +1,58 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { relative } from 'node:path';
 import type { CommandInput, CommandResult } from './types.js';
 export type CommitResult =
   | { status: 'unchanged'; files: string[] }
   | { status: 'committed'; files: string[]; commit: string | null };
-/** 调用方提供当前阶段的命令执行和观测记录；只提交选定路径。 */
+type GitCommand = (
+  input: CommandInput,
+) => Promise<{ result: CommandResult; stdout: string }>;
+
+/** 禁止 rename 合并，NUL 分隔保留空格、换行及非 ASCII 文件名。 */
+export async function readChanges(
+  checkout: string,
+  execute: GitCommand,
+): Promise<string[]> {
+  async function git(args: string[]) {
+    const execution = await execute({ command: 'git', args, cwd: checkout });
+    if (
+      execution.result.status !== 'exited' ||
+      execution.result.exitCode !== 0 ||
+      execution.result.cleanupErrors.length
+    )
+      throw new Error(
+        `无法读取工作区状态：${execution.result.error ?? execution.result.exitCode}`,
+      );
+    return readFileSync(execution.stdout, 'utf8');
+  }
+  const status = await git([
+    '--no-optional-locks',
+    'status',
+    '--porcelain=v1',
+    '-z',
+    '--untracked-files=all',
+    '--ignore-submodules=none',
+    '--no-renames',
+  ]);
+  if (!status) return [];
+  // porcelain 路径相对仓库根目录，转换为相对 checkout 后再校验保护边界。
+  const prefix = (await git(['rev-parse', '--show-prefix'])).replace(/\n$/, '');
+  return status
+    .split('\0')
+    .filter(Boolean)
+    .map((entry) => {
+      if (entry.length < 4 || entry[2] !== ' ')
+        throw new Error('Git 工作区状态格式无效');
+      return relative(prefix || '.', entry.slice(3));
+    });
+}
+
+/** 宿主校验 Git 检出的全部变化路径，再统一暂存和提交。 */
 export async function commitFiles(
   checkout: string,
-  files: string[],
   message: string,
-  execute: (
-    input: CommandInput,
-  ) => Promise<{ result: CommandResult; stdout: string }>,
+  execute: GitCommand,
+  validate: (paths: string[]) => void,
   observe: (result: CommitResult) => void,
 ): Promise<CommitResult> {
   async function git(args: string[], allowed = [0]) {
@@ -33,40 +74,18 @@ export async function commitFiles(
       text: readFileSync(execution.stdout, 'utf8').trim(),
     };
   }
-  // 多轮实施中，新建后又删除的文件已没有待交付内容；已跟踪删除仍需提交。
-  const selected: string[] = [],
-    stageable: string[] = [];
-  for (const path of [...new Set(files)]) {
-    if (existsSync(resolve(checkout, path))) {
-      selected.push(path);
-      stageable.push(path);
-      continue;
-    }
-    const tracked = await git(
-      ['ls-files', '--error-unmatch', '--', path],
-      [0, 1],
-    );
-    if (tracked.code === 0) {
-      selected.push(path);
-      stageable.push(path);
-    } else {
-      const staged = await git(['diff', '--cached', '--name-only', '--', path]);
-      if (staged.text) selected.push(path);
-    }
-  }
-  let result: CommitResult = { status: 'unchanged', files: selected };
-  if (selected.length) {
-    if (stageable.length) await git(['add', '--', ...stageable]);
-    const diff = await git(
-      ['diff', '--cached', '--quiet', '--', ...selected],
-      [0, 1],
-    );
+  const files = await readChanges(checkout, execute);
+  validate(files);
+  let result: CommitResult = { status: 'unchanged', files };
+  if (files.length) {
+    await git(['add', '--all']);
+    const diff = await git(['diff', '--cached', '--quiet'], [0, 1]);
     if (diff.code !== 0) {
-      await git(['commit', '--only', '-m', message, '--', ...selected]);
-      result = { status: 'committed', files: selected, commit: null };
+      await git(['commit', '-m', message]);
+      result = { status: 'committed', files, commit: null };
       observe(result);
       const head = await git(['rev-parse', 'HEAD']);
-      result = { status: 'committed', files: selected, commit: head.text };
+      result = { status: 'committed', files, commit: head.text };
     }
   }
   observe(result);

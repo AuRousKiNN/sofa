@@ -7,7 +7,15 @@ import {
   savedAcceptance,
   savedReviewBase,
 } from './saved.js';
-import { mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve, relative, isAbsolute } from 'node:path';
 import { loadConfiguration, InputError } from '../settings/index.js';
 import { acquireCheckout } from '../locking/index.js';
@@ -17,6 +25,7 @@ import {
   createCommandScope,
   commitFiles,
   readHead,
+  readChanges,
 } from '../commands/index.js';
 import { quality, roleWorkflow, delivery } from '../builtin/index.js';
 import type { QualityResult, Workflow, Acceptance } from '../builtin/index.js';
@@ -149,6 +158,27 @@ async function execute(
   let stageResult: unknown = null;
   let checking = false;
   try {
+    if (
+      !options.resumeRunId &&
+      (options.workflow === 'build')
+    ) {
+      const temporary = mkdtempSync(join(tmpdir(), 'sofa-preflight-'));
+      try {
+        let ordinal = 0;
+        const paths = await readChanges(checkout, async (input) => {
+          const prefix = join(temporary, String(++ordinal));
+          const stdout = `${prefix}.stdout`;
+          const result = await scope.execute(input, {
+            stdout,
+            stderr: `${prefix}.stderr`,
+          });
+          return { result, stdout };
+        });
+        if (paths.length) throw new InputError('工作区不不干净');
+      } finally {
+        rmSync(temporary, { recursive: true, force: true });
+      }
+    }
     history = openHistory(join(options.dataRoot, 'sofa.db'));
     // 锁内重新读取，避免另一次恢复已完成后仍使用准入前的快照。
     const prior = options.resumeRunId ? history.detail(runId) : null;
@@ -298,7 +328,10 @@ async function execute(
               result,
             );
           } finally {
-            result.checks = [...observed];
+            result.checks = observed.map((check, index) => {
+              const passed = result.checks[index]?.passed;
+              return { ...check, ...(passed === undefined ? {} : { passed }) };
+            });
             checking = false;
           }
         },
@@ -312,42 +345,6 @@ async function execute(
     if (options.workflow === 'quality') {
       await checks(0);
     } else {
-      function files(output: RoleResult): string[] {
-        if (!('files' in output)) return [];
-        const paths = [
-          ...new Set(
-            output.files.map((path) => {
-              if (isAbsolute(path))
-                throw new Error('角色结果中的文件必须使用相对路径');
-              return safePath(checkout, path);
-            }),
-          ),
-        ];
-        for (const path of paths) {
-          const local = relative(checkout, path);
-          if (!local || local.split('/').includes('.git'))
-            throw new Error('不能提交 checkout 根或 Git 元数据');
-          if (
-            configuration.protectedPaths.some(
-              (root) => path === root || path.startsWith(`${root}/`),
-            )
-          )
-            throw new Error(`角色结果包含保护路径：${path}`);
-          try {
-            if (!statSync(path).isFile())
-              throw new Error(`角色输出不是普通文件：${path}`);
-          } catch (cause) {
-            if (!(
-              cause instanceof Error &&
-              'code' in cause &&
-              cause.code === 'ENOENT' &&
-              output.role === 'builder'
-            ))
-              throw cause;
-          }
-        }
-        return paths.map((path) => relative(checkout, path));
-      }
       let builderThreadId: string | null = null;
       async function role<R extends RoleResult['role']>(
         role: R,
@@ -388,7 +385,7 @@ async function execute(
               .find((item) => item.key === role && item.round === round)
               ?.attempts.at(-1);
             const request = previous
-              ? `${input}\n技术恢复：从当前文件继续，保持业务轮次 ${round}。前次错误：${previous.error ?? '前次尝试未确认结束'}。`
+              ? `${input}\n技术恢复：前次尝试中断，请从当前文件继续完成任务。${role === 'builder' && round > 0 ? `原始任务：${options.request ?? ''}。` : ''}如需诊断前次中断，查看日志目录：${summary.logs}`
               : input;
             const reuseBuilder = role === 'builder' && round > 0 && !previous;
             if (reuseBuilder && !builderThreadId)
@@ -412,8 +409,6 @@ async function execute(
             });
             if (record.error || !record.result)
               throw new Error(record.error ?? '角色没有完整结果');
-            const selected = files(record.result);
-            if ('files' in record.result) record.result.files = selected;
             return record;
           },
           (value) => savedAgent(value, role),
@@ -429,12 +424,7 @@ async function execute(
           options.progress(`审查结果：${result.approved ? '批准' : '拒绝'}`);
         return result as Extract<RoleResult, { role: R }>;
       }
-      async function commit(
-        key: string,
-        paths: string[],
-        message: string,
-        round: number,
-      ) {
+      async function commit(key: string, message: string, round: number) {
         function observe(result: CommitResult) {
           stageResult = result;
           if ('commits' in summary.result) {
@@ -447,35 +437,40 @@ async function execute(
         }
         const result = await runStage(
           key,
-          () => {
-            // 复用角色输出不重新检查文件存在性；仅执行新提交时按当前保护配置校验路径。
-            for (const path of paths) {
-              const absolute = safePath(checkout, path);
-              const local = relative(checkout, absolute);
-              if (
-                isAbsolute(path) ||
-                !local ||
-                local.split('/').includes('.git') ||
-                configuration.protectedPaths.some(
-                  (root) =>
-                    absolute === root || absolute.startsWith(`${root}/`),
-                )
-              )
-                throw new Error(`提交路径无效或受保护：${path}`);
-              try {
-                if (!statSync(absolute).isFile())
-                  throw new Error(`提交路径不再是普通文件：${path}`);
-              } catch (cause) {
-                if (!(
-                  cause instanceof Error &&
-                  'code' in cause &&
-                  cause.code === 'ENOENT'
-                ))
-                  throw cause;
-              }
-            }
-            return commitFiles(checkout, paths, message, command, observe);
-          },
+          () =>
+            commitFiles(
+              checkout,
+              message,
+              command,
+              (paths) => {
+                for (const path of paths) {
+                  const absolute = safePath(checkout, path);
+                  const local = relative(checkout, absolute);
+                  if (
+                    isAbsolute(path) ||
+                    !local ||
+                    local.split('/').includes('.git') ||
+                    configuration.protectedPaths.some(
+                      (root) =>
+                        absolute === root || absolute.startsWith(`${root}/`),
+                    )
+                  )
+                    throw new Error(`提交路径无效或受保护：${path}`);
+                  try {
+                    if (!statSync(absolute).isFile())
+                      throw new Error(`提交路径不再是普通文件：${path}`);
+                  } catch (cause) {
+                    if (!(
+                      cause instanceof Error &&
+                      'code' in cause &&
+                      cause.code === 'ENOENT'
+                    ))
+                      throw cause;
+                  }
+                }
+              },
+              observe,
+            ),
           savedCommit,
           round,
         );

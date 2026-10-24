@@ -6,6 +6,7 @@ export interface QualityResult {
   passed: boolean | null;
   checks: {
     name: string;
+    passed?: boolean;
     result: CommandResult;
     command?: CommandInput;
     stdout?: string;
@@ -28,7 +29,11 @@ export async function quality(
       stderr = '',
       ...result
     } = await execute(command, ordinal);
-    partial.checks.push({ name: command.name, result });
+    const check: QualityResult['checks'][number] = {
+      name: command.name,
+      result,
+    };
+    partial.checks.push(check);
     if (result.status !== 'exited' || result.cleanupErrors.length)
       throw new Error(
         `检查 ${command.name} 技术中断：${result.error ?? result.cleanupErrors.join('；')}`,
@@ -53,6 +58,7 @@ export async function quality(
         throw new Error(`检查 ${command.name} 的 passWhen 求值失败`, { cause });
       }
     }
+    check.passed = outcomes.at(-1) ?? false;
   }
   partial.passed = outcomes.every(Boolean);
   return partial;
@@ -87,6 +93,27 @@ export async function roleWorkflow(
   await capabilities.role(role, request);
 }
 
+function checkRepairInput(result: QualityResult): string {
+  let failed = result.checks.filter(
+    (check) => !(check.passed ?? check.result.exitCode === 0),
+  );
+  // 旧记录没有逐项通过判断；整组失败但退出码均为零时保留日志以核对自定义条件。
+  if (!failed.length) failed = result.checks;
+  return [
+    '请修复以下未通过的质量检查。按需读取日志定位问题。',
+    ...failed.map((check) =>
+      [
+        `- ${check.name}：退出码 ${check.result.exitCode ?? '未知'}。`,
+        check.command?.cwd ? `  工作目录：${check.command.cwd}` : '',
+        check.stdout ? `  标准输出日志：${check.stdout}` : '',
+        check.stderr ? `  标准错误日志：${check.stderr}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    ),
+  ].join('\n');
+}
+
 export type DeliveryWorkflow = 'build';
 export type Workflow = 'quality' | RoleWorkflow | DeliveryWorkflow;
 export type Acceptance = 'unknown' | 'passed' | 'failed';
@@ -99,12 +126,7 @@ export interface DeliveryCapabilities {
     round: number,
   ): Promise<Extract<RoleResult, { role: R }>>;
   checks(round: number): Promise<QualityResult>;
-  commit(
-    key: string,
-    files: string[],
-    message: string,
-    round: number,
-  ): Promise<void>;
+  commit(key: string, message: string, round: number): Promise<void>;
   acceptance(value: 'passed' | 'failed', round: number): Promise<void>;
 }
 /** 两个交付入口共用业务循环；每次回调完成表示该阶段事实已保存。 */
@@ -117,7 +139,6 @@ export async function delivery(
   const planning: Extract<RoleResult, { role: 'planner' }> | null = null;
   const reviewBase = await capabilities.reviewBase();
   const specification = planning?.issue ?? null;
-  const files = new Set<string>();
   let feedback: {
     checks: QualityResult;
     review: Extract<RoleResult, { role: 'reviewer' }> | null;
@@ -127,27 +148,17 @@ export async function delivery(
     round <= Math.max(maxRepairRounds, capabilities.enteredRound);
     round++
   ) {
-    const context: Record<string, unknown> = {
-      request,
-      specification,
-      planning,
-      reviewBase,
-      round,
-      feedback,
-    };
     const input: string = feedback
       ? feedback.review
         ? `请根据以下 Standards 和 Spec 两个维度的审查报告修复问题。\n\n## Standards\n\n${feedback.review.standards.report}\n\n## Spec\n\n${feedback.review.spec.report}`
-        : `请根据以下质量检查结果及日志修复问题。\n${JSON.stringify(feedback.checks)}`
-      : `读取规格与当前工作区，完成初次实现。files 列出本轮所有涉及的新增、修改和删除文件。\n${JSON.stringify(context)}`;
+        : checkRepairInput(feedback.checks)
+      : `读取需求与当前工作区，完成初次实现。\n任务：\n${specification ? `实施规格 issue ${specification.url}` : request}`;
     const implementation = await capabilities.role('builder', input, round);
-    for (const path of implementation.files) files.add(path);
     const checks = await capabilities.checks(round);
     let review: Extract<RoleResult, { role: 'reviewer' }> | null = null;
     if (checks.passed) {
       await capabilities.commit(
         'implementation-commit',
-        [...files],
         implementation.commitMessage,
         round,
       );

@@ -10,4 +10,4 @@ Do not perform code review, invoke the code-review skill, or delegate review to 
 
 Once implementation and targeted verification are done, return your implementation result. The SOFA host runs the reviewer after checks and the implementation commit.
 
-Return commitMessage for this round and the files involved. The SOFA host commits after the configured checks pass; do not stage or commit yourself.
+Return commitMessage for this round. The host discovers all current changes through Git. The SOFA host commits after the configured checks pass; do not stage or commit yourself.

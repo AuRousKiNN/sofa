@@ -115,7 +115,7 @@ export async function callAgent(options: {
     subagentInstructions(options.role, subagents),
     '规格与任务以 GitHub issue 为唯一权威来源。目标仓库和 tracker 约定从输入指令、checkout 的 AGENTS.md 及 Git remote 获取；使用已有 GitHub 登录，默认标签 ready-for-agent。GitHub 发布后的核对补齐、issue 关闭与远端交付由外部调度 agent 负责。',
     '不要执行 Git 暂存、提交、推送等操作；提交由宿主完成。保持用户已有改动。',
-    `固定保护路径不可修改、删除或在目录中新增：${JSON.stringify(options.protectedPaths)}。存在冲突请明确报告。`,
+    `固定保护路径不可修改、删除或在目录中新增。存在冲突请明确报告。\n${options.protectedPaths.length ? options.protectedPaths.map((path) => `- ${path}`).join('\n') : '未配置固定保护路径。'}`,
     `最终回复必须符合此 JSON 结构：${contracts[options.role]}。文件路径相对 checkout。`,
     options.settings.prompt ?? '',
   ].join('\n');

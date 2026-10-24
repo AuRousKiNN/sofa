@@ -126,7 +126,8 @@ export function savedQuality(value: unknown): QualityResult {
     if (
       !object(check) ||
       typeof check.name !== 'string' ||
-      !commandResult(check.result)
+      !commandResult(check.result) ||
+      (check.passed !== undefined && typeof check.passed !== 'boolean')
     )
       throw new InputError('历史检查结果无效');
     let command;
@@ -160,12 +161,16 @@ export function savedQuality(value: unknown): QualityResult {
     return {
       name: check.name,
       result: check.result,
+      ...(check.passed === undefined ? {} : { passed: check.passed }),
       ...(command === undefined ? {} : { command }),
       ...(check.stdout === undefined ? {} : { stdout: check.stdout }),
       ...(check.stderr === undefined ? {} : { stderr: check.stderr }),
     };
   });
-  if (value.passed !== checks.every((check) => check.result.exitCode === 0))
+  if (
+    value.passed !==
+    checks.every((check) => check.passed ?? check.result.exitCode === 0)
+  )
     throw new InputError('历史检查判断与命令结果不一致');
   return { passed: value.passed, checks };
 }

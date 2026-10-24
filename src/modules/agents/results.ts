@@ -28,7 +28,6 @@ export type RoleResult =
       role: 'builder';
       commitMessage: string;
       summary: string;
-      files: string[];
       scopeExtensions: string[];
       remainingIssues: string[];
     }
@@ -61,7 +60,7 @@ export const contracts: Record<Role, string> = {
   decomposer:
     '{"summary":"摘要","tasks":[{"issue":{"url":"https://github.com/owner/repo/issues/2","title":"任务标题"},"parent":"https://github.com/owner/repo/issues/1","blockedBy":[]}]}',
   builder:
-    '{"summary":"摘要","commitMessage":"本轮提交消息","files":["改动路径"],"scopeExtensions":["扩展原因"],"remainingIssues":["遗留问题"]}',
+    '{"summary":"摘要","commitMessage":"本轮提交消息","scopeExtensions":["扩展原因"],"remainingIssues":["遗留问题"]}',
   reviewer:
     '{"summary":"摘要","approved":true,"standards":{"report":"Standards 子 agent 的最终文字报告，原样保留","summary":"规范结论","findings":[{"finding":"问题或建议","evidence":["规则与代码依据"],"blocking":false}]},"spec":{"report":"Spec 子 agent 的最终文字报告，原样保留","summary":"规格结论","findings":[]}}',
 };
@@ -140,7 +139,6 @@ export function validateResult(role: Role, value: unknown): RoleResult {
         commitMessage: text(raw.commitMessage, 'commitMessage'),
         role,
         summary,
-        files: strings(raw.files, 'files'),
         scopeExtensions: strings(raw.scopeExtensions, 'scopeExtensions'),
         remainingIssues: strings(raw.remainingIssues, 'remainingIssues'),
       };
