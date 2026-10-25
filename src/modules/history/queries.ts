@@ -226,6 +226,16 @@ export function createQueries(
           result: json(row.result),
         }));
     },
+    projects() {
+      return storage.read(() =>
+        db
+          .select({ checkout: runs.checkout, runCount: count() })
+          .from(runs)
+          .groupBy(runs.checkout)
+          .orderBy(asc(runs.checkout))
+          .all(),
+      );
+    },
     detail,
     logCommands,
     attempt(runId: string, attemptId: string) {

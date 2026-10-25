@@ -1879,6 +1879,15 @@ await test(
       if (i % 2 === 0) filtered.unshift(run.data.runId);
     }
     const web = await startWeb(t, f);
+    const projects = await web.get('/api/projects');
+    assert.equal(projects.status, 200);
+    assert.deepEqual(
+      projects.data.projects,
+      [realpathSync(f.checkout), realpathSync(other.checkout)]
+        .sort()
+        .map((checkout) => ({ checkout, runCount: 6 })),
+    );
+    assert.equal((await web.get('/api/projects?page=1')).status, 400);
     const first = await web.get('/api/runs');
     assert.equal(first.data.total, 12);
     assert.deepEqual(
@@ -2170,6 +2179,7 @@ await test(
     assert.equal(f.run('quality').code, 2);
     const before = [snapshot(f.home), snapshot(f.checkout)];
     const web = await startWeb(t, f);
+    assert.deepEqual((await web.get('/api/projects')).data.projects, []);
     const empty = await web.get('/api/runs');
     assert.equal(empty.status, 200);
     assert.deepEqual(empty.data, { page: 1, pageSize: 10, total: 0, runs: [] });
@@ -2459,6 +2469,7 @@ await test('web 发布页面、静态资源与详情直达路由，缺库仍可�
   ])
     assert.equal((await fetch(web.url + path)).status, 404);
   assert.equal((await fetch(web.url, { method: 'POST' })).status, 405);
+  assert.equal((await web.get('/api/projects')).status, 503);
   assert.equal((await web.get('/api/runs')).status, 503);
   assert.deepEqual(readdirSync(f.home), []);
 });

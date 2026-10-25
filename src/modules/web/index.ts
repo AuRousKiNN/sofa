@@ -58,10 +58,11 @@ export async function serveHistory(options: {
         /^\/api\/runs\/([^/]+)(\/(?:events|logs)|\/attempts\/([^/]+))?$/.exec(
           url.pathname,
         );
+      const projectQuery = url.pathname === '/api/projects';
       const eventQuery = match?.[2] === '/events';
       const logQuery = match?.[2] === '/logs';
       const attemptPath = match?.[3];
-      if (url.pathname !== '/api/runs' && !match) {
+      if (url.pathname !== '/api/runs' && !projectQuery && !match) {
         send(response, 404, {
           error: { code: 'not_found', message: '查询接口不存在' },
         });
@@ -77,7 +78,9 @@ export async function serveHistory(options: {
       let stream = 'stdout',
         offset = 0,
         logLimit = 65536;
-      if (!match) {
+      if (projectQuery) {
+        parameters(url.searchParams, []);
+      } else if (!match) {
         parameters(url.searchParams, ['page', 'pageSize', 'checkout']);
         page = integer(url.searchParams.get('page'), 1, 2147483647);
         pageSize = integer(url.searchParams.get('pageSize'), 10, 100);
@@ -144,7 +147,9 @@ export async function serveHistory(options: {
           return;
         }
       }
-      if (id !== undefined && selectedAttempt !== undefined) {
+      if (projectQuery) {
+        send(response, 200, { projects: history.projects() });
+      } else if (id !== undefined && selectedAttempt !== undefined) {
         send(response, 200, history.attempt(id, selectedAttempt));
       } else if (id !== undefined && logQuery) {
         if (command === null)
