@@ -1803,7 +1803,11 @@ async function startWeb(
       output += chunk.toString();
       if (output.includes('\n')) {
         try {
-          resolve(String(object(JSON.parse(output) as unknown).url));
+          assert.match(
+            output,
+            /^SOFA Web runs on: http:\/\/127\.0\.0\.1:\d+\n$/,
+          );
+          resolve(output.trim().slice('SOFA Web runs on: '.length));
         } catch (cause) {
           reject(cause instanceof Error ? cause : new Error(String(cause)));
         }

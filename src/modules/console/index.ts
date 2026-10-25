@@ -160,7 +160,13 @@ export async function runCli(args: string[]): Promise<number> {
           databasePath: join(dataRoot, 'sofa.db'),
           port: options.port,
           signal: controller.signal,
-          ready: (url) => print({ url }),
+          ready: (url) => {
+            const link =
+              process.stdout.isTTY && process.env.TERM !== 'dumb'
+                ? `\u001b]8;;${url}\u001b\\${url}\u001b]8;;\u001b\\`
+                : url;
+            console.log(`SOFA Web runs on: ${link}`);
+          },
         });
         exitCode =
           interrupted === 'SIGINT' ? 130 : interrupted === 'SIGTERM' ? 143 : 0;
