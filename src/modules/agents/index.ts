@@ -199,6 +199,9 @@ export async function callAgent(options: {
         'turn/start',
         {
           threadId: record.threadId,
+          ...(options.settings.fast === undefined
+            ? {}
+            : { serviceTier: options.settings.fast ? 'fast' : 'default' }),
           input: [{ type: 'text', text: prompt, text_elements: [] }],
           ...(options.settings.reasoningEffort
             ? { effort: options.settings.reasoningEffort }
@@ -235,7 +238,19 @@ export async function callAgent(options: {
                       ? { threadId: options.resumeThreadId, excludeTurns: true }
                       : {}),
                     cwd: options.checkout,
-                    config: { 'agents.enabled': subagents },
+                    config: {
+                      'agents.enabled': subagents,
+                      ...(options.settings.fast
+                        ? { 'features.fast_mode': true }
+                        : {}),
+                    },
+                    ...(options.settings.fast === undefined
+                      ? {}
+                      : {
+                          serviceTier: options.settings.fast
+                            ? 'fast'
+                            : 'default',
+                        }),
                     approvalPolicy,
                     ...(!readonly ? { approvalsReviewer: 'auto_review' } : {}),
                     sandbox: readonly ? 'read-only' : 'workspace-write',

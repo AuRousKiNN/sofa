@@ -128,6 +128,7 @@ await test('setup 创建完整配置、采用角色模型且待配置 quality �
   assert.deepEqual(config.defaults, {
     model: 'gpt-6.1-sol',
     reasoningEffort: 'medium',
+    fast: false,
     promptFile: null,
     subagents: true,
   });
@@ -135,30 +136,35 @@ await test('setup 创建完整配置、采用角色模型且待配置 quality �
     planner: {
       model: 'gpt-6-astra',
       reasoningEffort: 'high',
+      fast: false,
       promptFile: null,
       subagents: true,
     },
     decomposer: {
       model: 'gpt-6-astra',
       reasoningEffort: 'high',
+      fast: false,
       promptFile: null,
       subagents: true,
     },
     builder: {
       model: 'gpt-6.1-sol',
       reasoningEffort: 'medium',
+      fast: false,
       promptFile: null,
       subagents: true,
     },
     reviewer: {
       model: 'gpt-6-astra',
       reasoningEffort: 'medium',
+      fast: false,
       promptFile: null,
       subagents: true,
     },
     scout: {
       model: 'gpt-6-sol',
       reasoningEffort: 'high',
+      fast: false,
       promptFile: null,
       subagents: true,
     },
@@ -651,6 +657,80 @@ await test('写入角色默认使用 Approve for me，只读角色保留原有�
     assert.equal(entry.approvalPolicy, readonly ? 'never' : 'on-request');
     assert.equal(entry.approvalsReviewer, readonly ? undefined : 'auto_review');
   }
+});
+await test('fast 继承与角色覆盖传入每次 turn，历史记录兼容旧设置', async (t) => {
+  const cases = [
+    { values: {}, expected: undefined },
+    { values: { defaults: { fast: true } }, expected: true },
+    { values: { defaults: { fast: false } }, expected: false },
+    {
+      values: { defaults: { fast: true }, roles: { scout: { fast: false } } },
+      expected: false,
+    },
+    {
+      values: { defaults: { fast: false }, roles: { scout: { fast: true } } },
+      expected: true,
+    },
+  ];
+  const output = { summary: '调查完成', findings: [] };
+  const f = setup(
+    t,
+    cases.map(() => ({ role: 'scout', replies: ['invalid', output] })),
+  );
+  const { savedAgent } = await import('../dist/modules/execution/saved.js');
+  for (const { values, expected } of cases) {
+    config(f, { defaults: {}, roles: {}, ...values });
+    const run = f.run('scout', '调查 fast');
+    assert.equal(run.code, 0, run.stderr);
+    const detail = f.run('show', String(run.data.runId)).data;
+    const record = object(stages(detail, 'scout')[0]?.result);
+    assert.equal(object(record.settings).fast, expected);
+    const snapshot = object(object(array(detail.executions)[0]).config);
+    assert.equal(
+      object(object(snapshot.roles).scout ?? snapshot.defaults).fast,
+      expected,
+    );
+    const legacy = { ...record, settings: { ...object(record.settings) } };
+    delete legacy.settings.fast;
+    assert.equal(savedAgent(legacy, 'scout').settings.fast, undefined);
+    assert.throws(
+      () => savedAgent({ ...record, settings: { fast: null } }, 'scout'),
+      /记录无效/,
+    );
+  }
+  const trace = readFileSync(f.trace, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => object(JSON.parse(line) as unknown));
+  assert.deepEqual(
+    trace.map((entry) => entry.serviceTier),
+    cases.flatMap(({ expected }) =>
+      Array<string | undefined>(3).fill(
+        expected === undefined ? undefined : expected ? 'fast' : 'default',
+      ),
+    ),
+  );
+  assert.deepEqual(
+    trace
+      .filter((entry) => entry.method)
+      .map((entry) => object(entry.config)['features.fast_mode']),
+    cases.map(({ expected }) => (expected ? true : undefined)),
+  );
+});
+await test('fast 非布尔值在启动前拒绝', (t) => {
+  const f = setup(t, []);
+  for (const value of [null, 'true', 1, {}, []]) {
+    for (const values of [
+      { defaults: { fast: value } },
+      { roles: { builder: { fast: value } } },
+    ]) {
+      config(f, values);
+      const run = f.run('scout', '不应执行');
+      assert.equal(run.code, 2, run.stderr);
+      assert.match(run.stderr, /fast 必须是布尔值/);
+    }
+  }
+  assert.equal(readFileSync(f.trace, 'utf8'), '');
 });
 await test('subagents 按角色覆盖默认值，scout 保留只读调查规则及空结果', async (t) => {
   const cases = [
@@ -1376,6 +1456,8 @@ await test('检查失败不提交或审查；下一轮提交包括失败轮次�
     },
   ]);
   config(f, {
+    defaults: { fast: true },
+    roles: { reviewer: { fast: false } },
     quality: [
       {
         name: '首轮失败',
@@ -1412,6 +1494,10 @@ await test('检查失败不提交或审查；下一轮提交包括失败轮次�
       ['builder', 'thread/resume', 'builder-session'],
       ['reviewer', 'thread/start', undefined],
     ],
+  );
+  assert.deepEqual(
+    calls.map((entry) => entry.serviceTier),
+    ['fast', 'fast', 'default', 'fast', 'default'],
   );
   const detail = f.run('show', String(result.data.runId)).data;
   assert.deepEqual(
@@ -2457,7 +2543,9 @@ await test('web 发布页面、静态资源与详情直达路由，缺库仍可�
   for (const path of resources) {
     const asset = await fetch(web.url + path);
     assert.equal(asset.status, 200);
-    assert.match(asset.headers.get('content-type') ?? '', /javascript|css/);
+    const contentType = asset.headers.get('content-type') ?? '';
+    if (path?.endsWith('.js')) assert.match(contentType, /javascript/);
+    if (path?.endsWith('.css')) assert.match(contentType, /css/);
     assert.ok((await asset.text()).length > 0);
   }
   for (const path of ['/runs/example', '/runs/example/attempts/example']) {

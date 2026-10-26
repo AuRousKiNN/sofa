@@ -22,6 +22,7 @@ export const roles = [
 ] as const;
 export type Role = (typeof roles)[number];
 export interface AgentSettings {
+  fast?: boolean;
   subagents?: boolean;
   model?: string;
   reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
@@ -105,8 +106,17 @@ function inside(
 }
 function settings(value: unknown, checkout: string, at: string): AgentSettings {
   const raw = object(value, at);
-  keys(raw, ['model', 'reasoningEffort', 'promptFile', 'subagents'], at);
+  keys(
+    raw,
+    ['model', 'reasoningEffort', 'fast', 'promptFile', 'subagents'],
+    at,
+  );
   const result: AgentSettings = {};
+  if (raw.fast !== undefined) {
+    if (typeof raw.fast !== 'boolean')
+      throw new InputError(`${at}.fast 必须是布尔值`);
+    result.fast = raw.fast;
+  }
   if (raw.subagents !== undefined) {
     if (typeof raw.subagents !== 'boolean')
       throw new InputError(`${at}.subagents 必须是布尔值`);
@@ -246,6 +256,7 @@ export function setupConfiguration(directory: string): { path: string } {
       defaults: {
         model: 'gpt-6.1-sol',
         reasoningEffort: 'medium',
+        fast: false,
         promptFile: null,
         subagents: true,
       },
@@ -253,30 +264,35 @@ export function setupConfiguration(directory: string): { path: string } {
         planner: {
           model: 'gpt-6-astra',
           reasoningEffort: 'high',
+          fast: false,
           promptFile: null,
           subagents: true,
         },
         decomposer: {
           model: 'gpt-6-astra',
           reasoningEffort: 'high',
+          fast: false,
           promptFile: null,
           subagents: true,
         },
         builder: {
           model: 'gpt-6.1-sol',
           reasoningEffort: 'medium',
+          fast: false,
           promptFile: null,
           subagents: true,
         },
         reviewer: {
           model: 'gpt-6-astra',
           reasoningEffort: 'medium',
+          fast: false,
           promptFile: null,
           subagents: true,
         },
         scout: {
           model: 'gpt-6-sol',
           reasoningEffort: 'high',
+          fast: false,
           promptFile: null,
           subagents: true,
         },

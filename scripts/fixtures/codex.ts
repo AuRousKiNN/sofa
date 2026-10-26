@@ -46,6 +46,7 @@ lines.on('line', (line) => {
     id?: number;
     method: string;
     params: {
+      serviceTier?: string;
       threadId?: string;
       config?: Record<string, unknown>;
       developerInstructions?: string;
@@ -79,6 +80,7 @@ lines.on('line', (line) => {
         threadId: message.params.threadId,
         instructions: message.params.developerInstructions,
         config: message.params.config,
+        serviceTier: message.params.serviceTier,
         sandbox: message.params.sandbox,
         approvalPolicy: message.params.approvalPolicy,
         approvalsReviewer: message.params.approvalsReviewer,
@@ -113,7 +115,11 @@ lines.on('line', (line) => {
     const id = String(turn);
     appendFileSync(
       process.env.SOFA_TRACE ?? '',
-      JSON.stringify({ role, input: message.params.input }) + '\n',
+      JSON.stringify({
+        role,
+        input: message.params.input,
+        serviceTier: message.params.serviceTier,
+      }) + '\n',
     );
     if (turn === 1) {
       for (const [path, content] of Object.entries(step.writes ?? {}))
