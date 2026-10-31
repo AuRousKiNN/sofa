@@ -13,6 +13,7 @@ interface Step {
   threadError?: string;
   threadId?: string;
   approvalsReviewer?: string;
+  networkAccess?: boolean;
   output?: unknown;
   usage?: unknown;
   replies?: unknown[];
@@ -37,6 +38,7 @@ let step: Step | undefined;
 let role = '';
 let threadId = 'thread';
 let turn = 0;
+let experimentalApi = false;
 function send(value: unknown) {
   console.log(JSON.stringify(value));
 }
@@ -46,18 +48,25 @@ lines.on('line', (line) => {
     id?: number;
     method: string;
     params: {
+      capabilities?: { experimentalApi?: boolean };
       serviceTier?: string;
       threadId?: string;
       config?: Record<string, unknown>;
       developerInstructions?: string;
       sandbox?: string;
+      permissions?: string;
       approvalPolicy?: string;
       approvalsReviewer?: string;
       input?: { text: string }[];
     };
   };
-  if (message.method === 'initialize') send({ id: message.id, result: {} });
+  if (message.method === 'initialize') {
+    experimentalApi = message.params.capabilities?.experimentalApi === true;
+    send({ id: message.id, result: {} });
+  }
   if (['thread/start', 'thread/resume'].includes(message.method)) {
+    if (message.params.permissions && !experimentalApi)
+      throw new Error('权限配置需要 experimentalApi');
     role =
       /你是 SOFA 的 (\w+)/.exec(
         message.params.developerInstructions ?? '',
@@ -82,6 +91,7 @@ lines.on('line', (line) => {
         config: message.params.config,
         serviceTier: message.params.serviceTier,
         sandbox: message.params.sandbox,
+        permissions: message.params.permissions,
         approvalPolicy: message.params.approvalPolicy,
         approvalsReviewer: message.params.approvalsReviewer,
       }) + '\n',
@@ -99,9 +109,16 @@ lines.on('line', (line) => {
         thread: { id: threadId },
         sandbox: {
           type:
-            message.params.sandbox === 'read-only'
+            message.params.sandbox === 'read-only' ||
+            message.params.permissions === 'sofa-readonly'
               ? 'readOnly'
               : 'workspaceWrite',
+          networkAccess:
+            step.networkAccess ??
+            (message.params.permissions === 'sofa-readonly' ||
+              message.params.config?.[
+                'sandbox_workspace_write.network_access'
+              ] === true),
         },
         approvalPolicy: message.params.approvalPolicy,
         approvalsReviewer:

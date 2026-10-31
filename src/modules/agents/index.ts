@@ -228,7 +228,12 @@ export async function callAgent(options: {
             end = close;
             request(
               'initialize',
-              { clientInfo: { name: 'sofa', title: 'SOFA', version: '0.0.0' } },
+              {
+                clientInfo: { name: 'sofa', title: 'SOFA', version: '0.0.0' },
+                ...(readonly
+                  ? { capabilities: { experimentalApi: true } }
+                  : {}),
+              },
               () => {
                 send({ method: 'initialized', params: {} });
                 request(
@@ -240,6 +245,14 @@ export async function callAgent(options: {
                     cwd: options.checkout,
                     config: {
                       'agents.enabled': subagents,
+                      ...(readonly
+                        ? {
+                            'permissions.sofa-readonly': {
+                              filesystem: { ':root': 'read' },
+                              network: { enabled: true },
+                            },
+                          }
+                        : { 'sandbox_workspace_write.network_access': true }),
                       ...(options.settings.fast
                         ? { 'features.fast_mode': true }
                         : {}),
@@ -253,7 +266,11 @@ export async function callAgent(options: {
                         }),
                     approvalPolicy,
                     ...(!readonly ? { approvalsReviewer: 'auto_review' } : {}),
-                    sandbox: readonly ? 'read-only' : 'workspace-write',
+                    ...(readonly
+                      ? { permissions: 'sofa-readonly' }
+                      : {
+                          sandbox: 'workspace-write',
+                        }),
                     developerInstructions: instructions,
                     ...(options.settings.model
                       ? { model: options.settings.model }
@@ -274,6 +291,7 @@ export async function callAgent(options: {
                     if (
                       sandbox.type !==
                         (readonly ? 'readOnly' : 'workspaceWrite') ||
+                      sandbox.networkAccess !== true ||
                       actual.approvalPolicy !== approvalPolicy ||
                       (!readonly && actual.approvalsReviewer !== 'auto_review')
                     )

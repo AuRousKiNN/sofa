@@ -599,7 +599,7 @@ const review = (approved = true) => ({
         ],
   },
 });
-await test('写入角色默认使用 Approve for me，只读角色保留原有权限并记录实际配置', (t) => {
+await test('所有角色允许联网并保留各自文件权限和审批策略', (t) => {
   const f = setup(t, [
     { role: 'planner', output: { summary: '规划', issue } },
     {
@@ -635,6 +635,7 @@ await test('写入角色默认使用 Approve for me，只读角色保留原有�
           /\{\{review_execution\}\}/,
         );
       }
+      assert.equal(object(actual.sandbox).networkAccess, true);
       const readonly = stage.key === 'scout' || stage.key === 'reviewer';
       assert.equal(actual.approvalPolicy, readonly ? 'never' : 'on-request');
       assert.equal(actual.approvalsReviewer, readonly ? 'user' : 'auto_review');
@@ -652,8 +653,19 @@ await test('写入角色默认使用 Approve for me，只读角色保留原有�
   assert.equal(starts.length, 5);
   for (const entry of starts) {
     const readonly = entry.role === 'scout' || entry.role === 'reviewer';
-    assert.deepEqual(entry.config, { 'agents.enabled': true });
-    assert.equal(entry.sandbox, readonly ? 'read-only' : 'workspace-write');
+    assert.deepEqual(entry.config, {
+      'agents.enabled': true,
+      ...(readonly
+        ? {
+            'permissions.sofa-readonly': {
+              filesystem: { ':root': 'read' },
+              network: { enabled: true },
+            },
+          }
+        : { 'sandbox_workspace_write.network_access': true }),
+    });
+    assert.equal(entry.permissions, readonly ? 'sofa-readonly' : undefined);
+    assert.equal(entry.sandbox, readonly ? undefined : 'workspace-write');
     assert.equal(entry.approvalPolicy, readonly ? 'never' : 'on-request');
     assert.equal(entry.approvalsReviewer, readonly ? undefined : 'auto_review');
   }
@@ -811,8 +823,8 @@ await test('subagents 按角色覆盖默认值，scout 保留只读调查规则�
     .map((line) => object(JSON.parse(line) as unknown))
     .filter((entry) => entry.instructions !== undefined);
   assert.deepEqual(
-    starts.map((entry) => entry.config),
-    cases.map(({ expected }) => ({ 'agents.enabled': expected })),
+    starts.map((entry) => object(entry.config)['agents.enabled']),
+    cases.map(({ expected }) => expected),
   );
 });
 await test('subagents 非布尔值在启动前拒绝，不调用 Codex', (t) => {
@@ -883,10 +895,10 @@ await test('关闭 reviewer 委派仍分别审查两维，builder 可独立开�
     .map((line) => object(JSON.parse(line) as unknown))
     .filter((entry) => entry.instructions !== undefined);
   assert.deepEqual(
-    starts.map((entry) => [entry.role, entry.config]),
+    starts.map((entry) => [entry.role, object(entry.config)['agents.enabled']]),
     [
-      ['builder', { 'agents.enabled': true }],
-      ['reviewer', { 'agents.enabled': false }],
+      ['builder', true],
+      ['reviewer', false],
     ],
   );
 });
@@ -902,6 +914,35 @@ await test('Codex 拒绝角色开关时保存错误，不静默重试或启动 t
   assert.equal(object(record.settings).subagents, true);
   assert.deepEqual(record.turns, []);
   assert.doesNotMatch(readFileSync(f.trace, 'utf8'), /"input":/);
+});
+await test('reviewer 实际未开启网络时中断，恢复审查重新应用只读联网权限', (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('实现', '实现') },
+    { role: 'reviewer', networkAccess: false, output: review() },
+    { role: 'reviewer', output: review() },
+  ]);
+  const first = f.run('build', '验证审查网络权限');
+  assert.equal(first.code, 1, first.stderr);
+  const detail = f.run('show', String(first.data.runId)).data;
+  const record = object(stages(detail, 'reviewer')[0]?.result);
+  assert.match(String(record.error), /Codex 未采用请求的权限设置/);
+  assert.deepEqual(record.turns, []);
+  const resumed = f.run('resume', String(first.data.runId));
+  assert.equal(resumed.code, 0, resumed.stderr);
+  const trace = readFileSync(f.trace, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => object(JSON.parse(line) as unknown));
+  const reviews = trace.filter(
+    (entry) => entry.role === 'reviewer' && entry.instructions !== undefined,
+  );
+  assert.equal(reviews.length, 2);
+  assert.ok(reviews.every((entry) => entry.permissions === 'sofa-readonly'));
+  const final = f.run('show', String(first.data.runId)).data;
+  assert.deepEqual(
+    object(object(stages(final, 'reviewer')[0]?.result).actual).sandbox,
+    { type: 'readOnly', networkAccess: true },
+  );
 });
 await test('Codex 未采用自动审批时在执行 turn 前拒绝写入角色调用', (t) => {
   const f = setup(t, [
