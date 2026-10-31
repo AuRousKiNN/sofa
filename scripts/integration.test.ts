@@ -1444,6 +1444,88 @@ await test('build 使用 builder 消息提交实现与相关文档，固定基�
     ].sort(),
   );
 });
+await test('交付仅将本轮检查日志路径交给 reviewer，恢复沿用原检查证据', async (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('实现', '实现提交') },
+    { role: 'reviewer', fail: true },
+    { role: 'reviewer', output: review() },
+  ]);
+  config(f, {
+    quality: [
+      {
+        name: '自定义协议检查',
+        command: process.execPath,
+        args: [
+          '-e',
+          'console.log("custom-output"); console.error("custom-warning"); process.exit(7)',
+        ],
+        passWhen:
+          'result.exitCode === 7 && stdout.includes("custom-output")',
+      },
+      {
+        name: '任意脚本检查',
+        command: process.execPath,
+        args: ['-e', 'console.log("script-output")'],
+      },
+    ],
+  });
+  const first = f.run('build', `实施 ${issue.url}`);
+  assert.equal(first.data.status, 'interrupted');
+  const before = f.run('show', String(first.data.runId)).data;
+  const quality = object(stages(before, 'quality')[0]?.result);
+  const checks = array(quality.checks).map(object);
+  const input = String(object(stages(before, 'reviewer')[0]?.result).input);
+  assert.equal(quality.passed, true);
+  assert.equal(checks.length, 2);
+  const paths = checks.flatMap((check) => [check.stdout, check.stderr]);
+  assert.equal(
+    input.slice(input.indexOf('本轮 quality 日志：')),
+    [
+      '本轮 quality 日志：',
+      ...paths.map((path) => `- ${String(path)}`),
+    ].join('\n'),
+  );
+  for (const [index, check] of checks.entries()) {
+    for (const stream of ['stdout', 'stderr']) {
+      const path = String(check[stream]);
+      assert.equal(path, resolve(path));
+      assert.ok(path.startsWith(`${String(first.data.logs)}/`));
+      assert.ok(input.includes(path));
+      assert.equal(
+        readFileSync(path, 'utf8'),
+        stream === 'stdout'
+          ? index === 0
+            ? 'custom-output\n'
+            : 'script-output\n'
+          : index === 0
+            ? 'custom-warning\n'
+            : '',
+      );
+    }
+  }
+  config(f, {
+    quality: [
+      {
+        name: '恢复时的新配置不应执行',
+        command: process.execPath,
+        args: ['-e', 'process.exit(1)'],
+      },
+    ],
+  });
+  const resumed = f.run('resume', String(first.data.runId));
+  assert.equal(resumed.code, 0, resumed.stderr);
+  const after = f.run('show', String(first.data.runId)).data;
+  assert.deepEqual(stages(after, 'quality')[0]?.result, quality);
+  assert.equal(array(stages(after, 'quality')[0]?.attempts).length, 1);
+  const reviewer = object(stages(after, 'reviewer')[0]?.result);
+  assert.ok(String(reviewer.input).startsWith(input));
+  assert.doesNotMatch(String(reviewer.input), /恢复时的新配置不应执行/);
+  assert.match(
+    String(reviewer.instructions),
+    /Include these paths in both review briefs/,
+  );
+
+});
 function config(f: ReturnType<typeof setup>, values: Record<string, unknown>) {
   const path = join(f.checkout, 'sofa.json');
   writeFileSync(
@@ -1550,8 +1632,22 @@ await test('检查失败不提交或审查；下一轮提交包括失败轮次�
     [1, 2],
   );
   assert.equal(stages(detail, 'quality').length, 3);
-  for (const stage of stages(detail, 'reviewer'))
-    assert.match(String(object(stage.result).input), new RegExp(f.base));
+  for (const stage of stages(detail, 'reviewer')) {
+    const input = String(object(stage.result).input);
+    assert.match(input, new RegExp(f.base));
+    for (const quality of stages(detail, 'quality')) {
+      for (const check of array(object(quality.result).checks).map(object)) {
+        assert.equal(
+          input.includes(String(check.stdout)),
+          quality.round === stage.round,
+        );
+        assert.equal(
+          input.includes(String(check.stderr)),
+          quality.round === stage.round,
+        );
+      }
+    }
+  }
   config(f, { maxRepairRounds: 9 });
   assert.equal(f.run('resume', String(result.data.runId)).code, 2);
 });
@@ -2576,6 +2672,11 @@ await test('web 发布页面、静态资源与详情直达路由，缺库仍可�
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type') ?? '', /text\/html/);
   const html = await response.text();
+  assert.match(html, /href="\/favicon\.png"/);
+  const favicon = await fetch(`${web.url}/favicon.png`);
+  assert.equal(favicon.status, 200);
+  assert.match(favicon.headers.get('content-type') ?? '', /image\/png/);
+  assert.ok((await favicon.arrayBuffer()).byteLength > 0);
   const resources = [
     ...html.matchAll(/(?:src|href)="(\/assets\/[^" ]+)"/g),
   ].map((match) => match[1]);

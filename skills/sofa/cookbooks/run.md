@@ -15,9 +15,9 @@
 
 这些入口接受 `--cwd <path>`，默认当前目录，不向父目录搜索配置。除 quality 外，指令不能为空。规格与任务使用 GitHub issue 引用，不添加本地 `--spec`、`--ticket` 或 `--target` 参数。
 
-指定 issue 实现时，输入只需写 `实施 <issue url>`，例如 `sofa build "实施 https://github.com/owner/repo/issues/512"`。需求正文和实施细节由 builder 从 issue 读取；用户另有约束时一并保留。
+按 [调度边界](../SKILL.md#调度边界)原样传递用户指令。例如用户输入 `plan-decompose docs/local/director-design 只关注后端，不含剧本`，执行 `sofa plan-decompose "docs/local/director-design 只关注后端，不含剧本"`，保留原始路径和措辞。
 
-向工作流传递简洁指令即可。GitHub 仓库及 tracker 上下文可从请求、AGENTS.md 与 Git remote 确定；只有缺少会影响执行的信息时才向用户澄清。
+需求正文、GitHub 仓库及 tracker 上下文由工作流中的角色从用户引用、AGENTS.md 与 Git remote 读取。调度 agent 仅在缺少启动所需信息时向用户澄清。
 
 ## 启动与等待
 

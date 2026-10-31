@@ -25,6 +25,7 @@ export function serveStatic(
     !page &&
     !pathname.startsWith('/assets/') &&
     !pathname.startsWith('/models/') &&
+    pathname !== '/favicon.png' &&
     pathname !== '/logo.svg'
   )
     return false;

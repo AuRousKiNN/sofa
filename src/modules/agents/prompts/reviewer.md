@@ -52,6 +52,8 @@ Each smell reads _what it is_ → _how to fix_; match it against the diff:
 
 ### 4. Review both axes
 
+Read the current round's quality logs at the supplied absolute paths as needed. Include these paths in both review briefs, including when delegating to sub-agents. Report missing or unreadable logs as an evidence limitation.
+
 {{review_execution}}
 
 **Standards review brief** should include:

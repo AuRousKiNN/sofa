@@ -114,6 +114,17 @@ function checkRepairInput(result: QualityResult): string {
   ].join('\n');
 }
 
+function checkReviewInput(result: QualityResult): string {
+  return [
+    '本轮 quality 日志：',
+    ...result.checks.flatMap((check) =>
+      [check.stdout, check.stderr]
+        .filter((path) => path !== undefined)
+        .map((path) => `- ${path}`),
+    ),
+  ].join('\n');
+}
+
 export type DeliveryWorkflow = 'build';
 export type Workflow = 'quality' | RoleWorkflow | DeliveryWorkflow;
 export type Acceptance = 'unknown' | 'passed' | 'failed';
@@ -164,7 +175,7 @@ export async function delivery(
       );
       review = await capabilities.role(
         'reviewer',
-        `按 code-review 方法分别审查 Standards 和 Spec。\n固定审查基准：${reviewBase}\n差异命令：git diff ${reviewBase}...HEAD\n提交列表命令：git log ${reviewBase}..HEAD --oneline\n需求来源：\n${specification ? `规格 issue：${specification.url}` : request}`,
+        `按 code-review 方法分别审查 Standards 和 Spec。\n固定审查基准：${reviewBase}\n差异命令：git diff ${reviewBase}...HEAD\n提交列表命令：git log ${reviewBase}..HEAD --oneline\n需求来源：\n${specification ? `规格 issue：${specification.url}` : request}\n\n${checkReviewInput(checks)}`,
         round,
       );
     }
