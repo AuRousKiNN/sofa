@@ -21,6 +21,8 @@ export type { Activity } from './activity.js';
 import type { ProtectionReport } from './protection.js';
 import { contracts, object, parseResult, text } from './results.js';
 import type { RoleResult } from './results.js';
+import { inspectTurns } from './evidence.js';
+import type { SessionEvidence } from './evidence.js';
 export { safePath } from './protection.js';
 export type { RoleResult, RetroResult } from './results.js';
 export { validateResult } from './results.js';
@@ -43,10 +45,7 @@ export interface AgentRecord {
   protection: ProtectionReport;
   snapshot: string;
   error: string | null;
-  evidence?: {
-    threads: { threadId: string; turns: unknown[] }[];
-    gaps: string[];
-  };
+  evidence?: SessionEvidence;
 }
 function executable(): string {
   for (const directory of (process.env.PATH ?? '').split(delimiter)) {
@@ -209,7 +208,12 @@ export async function callAgent(options: {
       const id = ++nextId;
       pending.set(id, { handle, ...(error ? { error } : {}) });
       clearTimeout(timer);
-      timer = setTimeout(() => fail(new Error(`${method} 响应超时`)), 30000);
+      timer = setTimeout(() => {
+        pending.delete(id);
+        const timeout = new Error(`${method} 响应超时`);
+        if (error) error(timeout);
+        else fail(timeout);
+      }, 30000);
       send({ id, method, params });
     }
     function turn(prompt: string) {
@@ -239,9 +243,11 @@ export async function callAgent(options: {
         turn(options.request);
         return;
       }
-      const evidence = {
-        threads: [] as { threadId: string; turns: unknown[] }[],
-        gaps: [] as string[],
+      const evidence: SessionEvidence = {
+        threads: [],
+        references: [],
+        readableItems: 0,
+        gaps: [],
       };
       record.evidence = evidence;
       const remaining = [...options.evidenceThreads];
@@ -256,8 +262,31 @@ export async function callAgent(options: {
         }
         const thread = { threadId, turns: [] as unknown[] };
         evidence.threads.push(thread);
+        const readableBefore = evidence.readableItems;
+        function completeThread() {
+          if (evidence.readableItems === readableBefore)
+            evidence.gaps.push(
+              `${thread.threadId}：正文不可读，没有可调查的会话条目`,
+            );
+          save();
+          next();
+        }
         const cursors = new Set<string>();
         function page(cursor?: string) {
+          function unreadable(cause: unknown) {
+            const unsupported =
+              cause !== null &&
+              typeof cause === 'object' &&
+              'code' in cause &&
+              cause.code === -32601;
+            const limitation = unsupported
+              ? '能力限制：Codex 缺少 thread/turns/list 读取接口；'
+              : '';
+            evidence.gaps.push(
+              `${thread.threadId}：${limitation}${cursor || thread.turns.length ? `分页中断 cursor=${cursor ?? 'first'}` : '正文不可读'} ${cause instanceof Error ? cause.message : JSON.stringify(cause)}`,
+            );
+            completeThread();
+          }
           request(
             'thread/turns/list',
             {
@@ -270,9 +299,23 @@ export async function callAgent(options: {
               try {
                 const result = object(value);
                 if (!Array.isArray(result.data))
-                  throw new Error('缺少 turns.data');
+                  throw new Error('字段缺失 turns.data');
                 const turns: unknown[] = result.data;
+                inspectTurns(
+                  evidence,
+                  thread.threadId,
+                  turns,
+                  thread.turns.length,
+                );
                 thread.turns.push(...turns);
+                save();
+                if (
+                  result.nextCursor !== null &&
+                  (typeof result.nextCursor !== 'string' || !result.nextCursor)
+                )
+                  throw new Error(
+                    '字段缺失或无效 nextCursor，无法确认分页结束',
+                  );
                 if (
                   typeof result.nextCursor === 'string' &&
                   result.nextCursor
@@ -282,21 +325,13 @@ export async function callAgent(options: {
                   cursors.add(result.nextCursor);
                   page(result.nextCursor);
                 } else {
-                  if (!thread.turns.length)
-                    evidence.gaps.push(`${threadId}：无可读会话条目`);
-                  next();
+                  completeThread();
                 }
               } catch (cause) {
-                evidence.gaps.push(`${threadId}：${String(cause)}`);
-                next();
+                unreadable(cause);
               }
             },
-            (error) => {
-              evidence.gaps.push(
-                `${threadId}：读取失败 ${JSON.stringify(error)}`,
-              );
-              next();
-            },
+            unreadable,
           );
         }
         page();
@@ -494,7 +529,23 @@ export async function callAgent(options: {
                       `Codex turn 未完成：${JSON.stringify(completed)}`,
                     );
                   try {
-                    record.result = parseResult(options.role, reply);
+                    const result = parseResult(options.role, reply);
+                    if (result.role === 'retro' && record.evidence) {
+                      for (const finding of result.findings)
+                        for (const ref of finding.evidence)
+                          if (
+                            !record.evidence.references.some(
+                              (known) =>
+                                known.threadId === ref.threadId &&
+                                known.turnId === ref.turnId &&
+                                known.itemId === ref.itemId,
+                            )
+                          )
+                            throw new Error(
+                              `建议引用不在实际可读会话条目中：${ref.threadId}/${ref.turnId}/${ref.itemId}；只能引用输入中的 references，正文全不可读时返回取证缺口报告及空 findings`,
+                            );
+                    }
+                    record.result = result;
                   } catch (cause) {
                     attempt.validationError = String(cause);
                   }

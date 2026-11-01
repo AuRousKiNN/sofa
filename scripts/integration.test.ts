@@ -2853,6 +2853,521 @@ await test('quality passWhen 拒绝无效配置及非布尔、抛错和超时表
   assert.equal(f.run('quality').data.status, 'interrupted');
 });
 
+async function retroReport(f: ReturnType<typeof setup>, runId: string) {
+  const requested = f.run('retro', runId);
+  assert.equal(requested.code, 0, requested.stderr);
+  let shown = requested;
+  for (let i = 0; i < 100; i++) {
+    shown = f.run('show', runId, '--retro', '--json');
+    assert.equal(shown.code, 0, shown.stderr);
+    if (['reported', 'failed'].includes(String(shown.data.status))) break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(shown.data.status, 'reported', JSON.stringify(shown.data));
+  assert.deepEqual(f.run('show', runId, '--retro').data, shown.data);
+  assert.deepEqual(f.run('show', runId, '--json').data.retro, shown.data);
+  return object(shown.data.report);
+}
+
+await test('retro CLI 跨修复和恢复归并线程并引用后续页，排除其他运行', async (t) => {
+  const ref = { threadId: 'U', turnId: 'later-turn', itemId: 'tool-error' };
+  const report = {
+    summary: '工具错误需要检查',
+    report:
+      '后续页的工具错误可由自动检查提前发现。T 的条目仅归属线程，不推断属于 A 或 B。',
+    findings: [
+      { severity: 'high', finding: '增加确定性检查', evidence: [ref] },
+    ],
+  };
+  const f = setup(t, [
+    { role: 'builder', threadId: 'T', output: builder('初次实现 A', '实现') },
+    { role: 'reviewer', threadId: 'T', output: review(false) },
+    { role: 'builder', threadId: 'T', fail: true },
+    { role: 'builder', threadId: 'U', output: builder('恢复 D', '修复') },
+    { role: 'reviewer', threadId: 'U', output: review() },
+    {
+      role: 'builder',
+      threadId: 'unrelated',
+      output: builder('另一运行', '实现'),
+    },
+    { role: 'reviewer', threadId: 'unrelated', output: review() },
+    {
+      role: 'retro',
+      threadId: 'retro-self',
+      output: report,
+      evidencePages: {
+        T: {
+          first: {
+            result: {
+              data: [
+                {
+                  id: 'shared-turn',
+                  items: [
+                    {
+                      id: 'shared-item',
+                      type: 'agentMessage',
+                      text: '共享上下文',
+                    },
+                  ],
+                },
+              ],
+              nextCursor: null,
+            },
+          },
+        },
+        U: {
+          first: {
+            result: {
+              data: [
+                {
+                  id: 'early-turn',
+                  items: [
+                    {
+                      id: 'early-item',
+                      type: 'agentMessage',
+                      text: '开始恢复',
+                    },
+                  ],
+                },
+              ],
+              nextCursor: 'page-2',
+            },
+          },
+          'page-2': {
+            result: {
+              data: [
+                {
+                  id: 'later-turn',
+                  items: [
+                    {
+                      id: 'tool-error',
+                      type: 'commandExecution',
+                      status: 'failed',
+                      aggregatedOutput: '缺少导入',
+                      exitCode: 1,
+                    },
+                  ],
+                },
+              ],
+              nextCursor: null,
+            },
+          },
+        },
+      },
+    },
+  ]);
+  const built = f.run('build', '实施');
+  assert.equal(built.data.status, 'interrupted');
+  const runId = String(built.data.runId);
+  assert.equal(f.run('resume', runId).code, 0);
+  const other = f.run('build', '另一任务');
+  assert.equal(other.code, 0, other.stderr);
+  const shown = f.run('show', runId);
+  const attempts = array(shown.data.stages)
+    .map(object)
+    .flatMap((stage) =>
+      array(stage.attempts).map((value) => ({
+        stage: stage.key,
+        round: stage.round,
+        attempt: object(value),
+      })),
+    )
+    .filter(({ attempt }) => attempt.result && object(attempt.result).role);
+  const actual = await retroReport(f, runId);
+  assert.deepEqual(actual.result, { role: 'retro', ...report });
+  const evidence = object(actual.evidence);
+  assert.equal(evidence.coverage, 'complete');
+  assert.deepEqual(evidence.gaps, []);
+  assert.deepEqual(
+    array(evidence.threads).map((value) => object(value).threadId),
+    ['T', 'U'],
+  );
+  for (const thread of array(evidence.threads).map(object)) {
+    assert.deepEqual(
+      thread.attempts,
+      attempts
+        .filter(
+          ({ attempt }) => object(attempt.result).threadId === thread.threadId,
+        )
+        .map(({ stage, round, attempt }) => ({
+          stage,
+          round,
+          attemptId: attempt.id,
+        })),
+    );
+  }
+  assert.equal(array(object(array(evidence.threads)[0]).attempts).length, 3);
+  assert.equal(array(object(array(evidence.threads)[1]).attempts).length, 2);
+  assert.deepEqual(
+    array(evidence.contents).map((value) => object(value).threadId),
+    ['T', 'U'],
+  );
+  assert.ok(
+    array(evidence.references).some(
+      (value) => JSON.stringify(value) === JSON.stringify(ref),
+    ),
+  );
+  const u = object(array(evidence.contents)[1]);
+  assert.equal(array(u.turns).length, 2);
+  assert.equal(JSON.stringify(u).includes('attemptId'), false);
+  const trace = readFileSync(f.trace, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => object(JSON.parse(line)));
+  const reads = trace.filter((value) => value.method === 'thread/turns/list');
+  assert.deepEqual(
+    reads.map((value) => [
+      value.threadId,
+      value.cursor ?? null,
+      value.itemsView,
+    ]),
+    [
+      ['T', null, 'full'],
+      ['U', null, 'full'],
+      ['U', 'page-2', 'full'],
+    ],
+  );
+  const input = JSON.stringify(
+    trace.find((value) => value.role === 'retro' && value.input),
+  );
+  assert.match(input, /tool-error/);
+  assert.doesNotMatch(input, /unrelated/);
+  assert.equal(f.git('status', '--porcelain'), '');
+});
+
+await test('retro CLI 分页中断保留已读正文并说明中断游标', async (t) => {
+  const f = setup(t, [
+    { role: 'builder', threadId: 'source', output: builder('完成', '实现') },
+    { role: 'reviewer', threadId: 'source', output: review() },
+    {
+      role: 'retro',
+      evidencePages: {
+        source: {
+          first: {
+            result: {
+              data: [
+                {
+                  id: 'first-turn',
+                  items: [
+                    {
+                      id: 'first-item',
+                      type: 'agentMessage',
+                      text: '可读部分',
+                    },
+                  ],
+                },
+              ],
+              nextCursor: 'broken-page',
+            },
+          },
+          'broken-page': { error: { code: -32000, message: '存储读取中断' } },
+        },
+      },
+      output: {
+        summary: '部分可读',
+        report: '后续分页中断，仅调查首批正文。',
+        findings: [],
+      },
+    },
+  ]);
+  const built = f.run('build', '实施');
+  assert.equal(built.code, 0, built.stderr);
+  const report = await retroReport(f, String(built.data.runId));
+  const evidence = object(report.evidence);
+  assert.equal(evidence.coverage, 'partial');
+  assert.match(
+    JSON.stringify(evidence.gaps),
+    /分页中断.*broken-page.*存储读取中断/,
+  );
+  assert.deepEqual(evidence.references, [
+    { threadId: 'source', turnId: 'first-turn', itemId: 'first-item' },
+  ]);
+  assert.equal(array(object(array(evidence.contents)[0]).turns).length, 1);
+});
+
+await test('retro CLI 旧版缺少读取接口时报告能力限制并列出实际原始记录', async (t) => {
+  const f = setup(t, [
+    { role: 'builder', threadId: 'source', output: builder('完成', '实现') },
+    { role: 'reviewer', threadId: 'source', output: review() },
+    {
+      role: 'retro',
+      threadId: 'retro-self',
+      evidencePages: {
+        source: {
+          first: { error: { code: -32601, message: 'Method not found' } },
+        },
+      },
+      output: {
+        summary: '取证受限',
+        report:
+          '当前 Codex 不支持会话读取，仅有 SOFA 原始记录可核对，无法调查会话正文。',
+        findings: [],
+      },
+    },
+  ]);
+  const built = f.run('build', '实施');
+  assert.equal(built.code, 0, built.stderr);
+  const runId = String(built.data.runId);
+  const original = f.run('show', runId);
+  const report = await retroReport(f, runId);
+  const evidence = object(report.evidence);
+  assert.equal(evidence.coverage, 'unreadable');
+  assert.match(
+    JSON.stringify(evidence.gaps),
+    /能力限制.*thread\/turns\/list.*Method not found/,
+  );
+  assert.deepEqual(evidence.references, []);
+  assert.deepEqual(evidence.contents, [{ threadId: 'source', turns: [] }]);
+  assert.deepEqual(object(report.result).findings, []);
+  const materials = array(evidence.materials).map(object);
+  const attempts = array(original.data.stages)
+    .map(object)
+    .flatMap((stage) => array(stage.attempts).map(object));
+  assert.deepEqual(
+    materials
+      .filter((entry) => entry.kind === 'attempt')
+      .map((entry) => entry.attemptId),
+    attempts.filter((entry) => entry.result !== null).map((entry) => entry.id),
+  );
+  for (const entry of materials.filter((entry) => entry.kind !== 'attempt')) {
+    assert.equal(
+      readFileSync(String(entry.path), 'utf8').includes('retro-self'),
+      false,
+    );
+    const log = spawnSync(
+      process.execPath,
+      [
+        cli,
+        'logs',
+        runId,
+        '--command',
+        String(entry.commandId),
+        '--stream',
+        String(entry.kind),
+      ],
+      { cwd: f.checkout, env: f.env, encoding: 'utf8' },
+    );
+    assert.equal(log.status, 0, log.stderr);
+  }
+  const input = readFileSync(f.trace, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => object(JSON.parse(line)))
+    .find((value) => value.role === 'retro' && value.input);
+  assert.match(JSON.stringify(input), /能力限制/);
+  assert.match(JSON.stringify(input), /materials/);
+});
+
+await test('retro CLI 正文全不可读仍有可查询的取证缺口报告', async (t) => {
+  const f = setup(t, [
+    { role: 'builder', threadId: 'empty', output: builder('完成', '实现') },
+    { role: 'reviewer', threadId: 'denied', output: review() },
+    {
+      role: 'retro',
+      threadId: 'retro-self',
+      evidencePages: {
+        empty: {
+          first: {
+            result: {
+              data: [
+                { id: 'empty-turn', items: [] },
+                {
+                  id: 'blank-turn',
+                  items: [
+                    { id: 'blank-message', type: 'agentMessage', text: '' },
+                    { id: 'blank-user', type: 'userMessage', content: [] },
+                  ],
+                },
+              ],
+              nextCursor: null,
+            },
+          },
+        },
+        denied: {
+          first: { error: { code: -32000, message: '正文无访问权限' } },
+        },
+      },
+      output: {
+        summary: '会话正文无法调查',
+        report: '会话正文全部不可读，已保留原始记录与具体缺口；没有环境建议。',
+        findings: [],
+      },
+    },
+  ]);
+  const built = f.run('build', '实施');
+  assert.equal(built.code, 0, built.stderr);
+  const report = await retroReport(f, String(built.data.runId));
+  const evidence = object(report.evidence);
+  assert.equal(evidence.coverage, 'unreadable');
+  assert.deepEqual(evidence.references, []);
+  assert.match(JSON.stringify(evidence.gaps), /empty：正文不可读/);
+  assert.match(
+    JSON.stringify(evidence.gaps),
+    /denied：正文不可读.*正文无访问权限/,
+  );
+  assert.equal(array(evidence.contents).length, 2);
+  assert.match(String(object(report.result).report), /全部不可读/);
+  assert.deepEqual(object(report.result).findings, []);
+});
+
+await test('retro CLI 缺线程 ID 的历史尝试保留缺口和恢复后的可读正文', async (t) => {
+  const f = setup(t, [
+    { role: 'builder', threadError: '尚未创建会话' },
+    { role: 'builder', threadId: 'restored', output: builder('恢复', '实现') },
+    { role: 'reviewer', threadId: 'restored', output: review() },
+    {
+      role: 'retro',
+      threadId: 'retro-self',
+      output: {
+        summary: '部分可读',
+        report: '早期尝试缺少线程 ID，只调查恢复后的正文。',
+        findings: [],
+      },
+    },
+  ]);
+  const interrupted = f.run('build', '实施');
+  assert.equal(interrupted.data.status, 'interrupted');
+  const runId = String(interrupted.data.runId);
+  assert.equal(f.run('resume', runId).code, 0);
+  const stages = array(f.run('show', runId).data.stages).map(object);
+  const stage = stages.find((value) => value.key === 'builder');
+  assert.ok(stage);
+  const missing = object(array(stage.attempts)[0]);
+  const report = await retroReport(f, runId);
+  const evidence = object(report.evidence);
+  assert.equal(evidence.coverage, 'partial');
+  assert.ok(
+    array(evidence.gaps).some((gap) =>
+      String(gap).includes(`${String(missing.id)}：未记录线程 ID`),
+    ),
+  );
+  assert.deepEqual(
+    array(evidence.threads).map((value) => object(value).threadId),
+    ['restored'],
+  );
+  assert.ok(
+    array(evidence.materials)
+      .map(object)
+      .some(
+        (value) => value.kind === 'attempt' && value.attemptId === missing.id,
+      ),
+  );
+  assert.equal(array(evidence.references).length, 1);
+});
+
+await test('retro CLI 发现必须引用实际可读条目，格式纠正不能引用自身或其他运行', async (t) => {
+  const report = {
+    summary: '可核实的建议',
+    report: '可见工具错误应接入检查。',
+    findings: [
+      {
+        severity: 'high',
+        finding: '接入检查',
+        evidence: [
+          { threadId: 'source', turnId: 'source-turn', itemId: 'source-item' },
+        ],
+      },
+    ],
+  };
+  const f = setup(t, [
+    { role: 'builder', threadId: 'source', output: builder('完成', '实现') },
+    { role: 'reviewer', threadId: 'source', output: review() },
+    {
+      role: 'retro',
+      threadId: 'retro-self',
+      replies: [
+        {
+          ...report,
+          findings: [
+            {
+              severity: 'high',
+              finding: '未知会话中的建议',
+              evidence: [
+                {
+                  threadId: 'other-run',
+                  turnId: 'hidden-turn',
+                  itemId: 'hidden-item',
+                },
+              ],
+            },
+          ],
+        },
+        {
+          ...report,
+          findings: [
+            {
+              severity: 'high',
+              finding: '自我引用',
+              evidence: [
+                { threadId: 'retro-self', turnId: '1', itemId: 'message' },
+              ],
+            },
+          ],
+        },
+        report,
+      ],
+    },
+  ]);
+  const built = f.run('build', '实施');
+  assert.equal(built.code, 0, built.stderr);
+  const actual = await retroReport(f, String(built.data.runId));
+  assert.deepEqual(actual.result, { role: 'retro', ...report });
+});
+
+await test('retro CLI 在调查前标明字段缺失并保留部分正文与实际材料', async (t) => {
+  const turns = [
+    { items: [{ id: 'orphan', type: 'agentMessage', text: '轮次无 ID' }] },
+    {
+      id: 'visible-turn',
+      items: [
+        { type: 'agentMessage', text: '条目无 ID' },
+        { id: 'no-type', text: '类型缺失' },
+        { id: 'no-body', type: 'agentMessage' },
+        { id: 'visible-item', type: 'agentMessage', text: '可见材料' },
+      ],
+    },
+  ];
+  const f = setup(t, [
+    { role: 'builder', threadId: 'source', output: builder('完成', '实现') },
+    { role: 'reviewer', threadId: 'source', output: review() },
+    {
+      role: 'retro',
+      threadId: 'retro-self',
+      evidencePages: {
+        source: { first: { result: { data: turns, nextCursor: null } } },
+      },
+      output: {
+        summary: '部分可读',
+        report: '仅依据可见材料，字段不全限制调查。',
+        findings: [],
+      },
+    },
+  ]);
+  const built = f.run('build', '实施');
+  assert.equal(built.code, 0, built.stderr);
+  const report = await retroReport(f, String(built.data.runId));
+  const evidence = object(report.evidence);
+  assert.equal(evidence.coverage, 'partial');
+  assert.deepEqual(object(array(evidence.contents)[0]).turns, turns);
+  for (const field of ['id', 'type', '正文'])
+    assert.match(JSON.stringify(evidence.gaps), new RegExp(field));
+  const input = readFileSync(f.trace, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => object(JSON.parse(line)))
+    .find((entry) => entry.role === 'retro' && entry.input);
+  assert.ok(input);
+  for (const gap of array(evidence.gaps))
+    assert.ok(JSON.stringify(input.input).includes(String(gap)));
+  const materials = array(evidence.materials).map(object);
+  assert.ok(
+    materials.some((entry) => entry.kind === 'attempt' && entry.attemptId),
+  );
+  const logs = materials.filter((entry) => entry.kind === 'stdout');
+  assert.ok(logs.length > 0);
+  for (const log of logs) assert.ok(existsSync(String(log.path)));
+});
+
 await test('retro CLI 按原运行独立调查单线程并通过 show 返回实际报告与引用', async (t) => {
   const report = {
     summary: '检查接线可改进',

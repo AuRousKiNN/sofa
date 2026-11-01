@@ -17,6 +17,20 @@ const referenceSchema = z.object({
   itemId: z.string().min(1),
 });
 const evidenceSchema = z.object({
+  coverage: z.enum(['complete', 'partial', 'unreadable']).optional(),
+  materials: z
+    .array(
+      z.object({
+        stage: z.string(),
+        round: z.number().int().nonnegative(),
+        attemptId: z.string().min(1),
+        kind: z.enum(['attempt', 'stdout', 'stderr']),
+        locator: z.string().min(1),
+        path: z.string().optional(),
+        commandId: z.string().optional(),
+      }),
+    )
+    .optional(),
   threads: z.array(
     z.object({
       threadId: z.string().min(1),
@@ -87,38 +101,79 @@ function readRun(dataRoot: string, runId: string) {
     history.close();
   }
 }
-function sources(run: Run) {
+function sources(run: Run, dataRoot: string) {
   const threads = new Map<
     string,
     { stage: string; round: number; attemptId: string }[]
   >();
   const gaps: string[] = [];
-  for (const stage of run.stages)
-    for (const attempt of stage.attempts) {
-      const value = attempt.result;
-      if (!value || typeof value !== 'object' || !('role' in value)) continue;
-      if (
-        !('threadId' in value) ||
-        typeof value.threadId !== 'string' ||
-        !value.threadId
-      ) {
-        gaps.push(`${attempt.id}：未记录线程 ID`);
-        continue;
+  const materials: NonNullable<z.infer<typeof evidenceSchema>['materials']> =
+    [];
+  const history = openHistoryReader(join(dataRoot, 'sofa.db'));
+  try {
+    for (const stage of run.stages)
+      for (const attempt of stage.attempts) {
+        const identity = {
+          stage: stage.key,
+          round: stage.round,
+          attemptId: attempt.id,
+        };
+        if (attempt.result !== null)
+          materials.push({
+            ...identity,
+            kind: 'attempt',
+            locator: `sofa show ${run.id} --json → stages[${stage.id}].attempts[${attempt.id}].result`,
+          });
+        for (const command of attempt.commands)
+          for (const stream of ['stdout', 'stderr'] as const) {
+            try {
+              history.readLog(run.id, {
+                command: command.id,
+                stream,
+                offset: 0,
+                limit: 1,
+              });
+              materials.push({
+                ...identity,
+                kind: stream,
+                commandId: command.id,
+                path: command[stream],
+                locator: `sofa logs ${run.id} --command ${command.id} --stream ${stream}`,
+              });
+            } catch (cause) {
+              gaps.push(
+                `${attempt.id}/${command.id}/${stream}：SOFA 材料不可读 ${String(cause)}`,
+              );
+            }
+          }
+        const value = attempt.result;
+        if (!value || typeof value !== 'object' || !('role' in value)) continue;
+        if (
+          !('threadId' in value) ||
+          typeof value.threadId !== 'string' ||
+          !value.threadId
+        ) {
+          gaps.push(`${attempt.id}：未记录线程 ID`);
+          continue;
+        }
+        const entries = threads.get(value.threadId) ?? [];
+        entries.push({
+          stage: stage.key,
+          round: stage.round,
+          attemptId: attempt.id,
+        });
+        threads.set(value.threadId, entries);
       }
-      const entries = threads.get(value.threadId) ?? [];
-      entries.push({
-        stage: stage.key,
-        round: stage.round,
-        attemptId: attempt.id,
-      });
-      threads.set(value.threadId, entries);
-    }
+  } finally {
+    history.close();
+  }
   if (!threads.size) gaps.push('原运行没有可读取的线程 ID');
   return {
     threads: [...threads].map(([threadId, attempts]) => ({
       threadId,
       attempts,
     })),
+    materials,
     gaps,
   };
 }
@@ -184,7 +239,7 @@ export function executeRetro(options: {
     prepare(run) {
       eligible(run);
       confirmHostCompletion(options.dataRoot, run);
-      const evidence = sources(run);
+      const evidence = sources(run, options.dataRoot);
       return {
         evidenceThreads: evidence.threads.map((thread) => thread.threadId),
         request: [
@@ -192,6 +247,7 @@ export function executeRetro(options: {
           `所属会话、阶段尝试及已知缺口：${JSON.stringify(evidence)}`,
           `SOFA 证据入口：${join(options.dataRoot, 'runs', run.id)}；可使用 sofa show ${run.id} 和 sofa logs ${run.id}。`,
           '只读调查输入指定的原运行会话；排除本次 retro 自己和同工作区其他运行。建议按严重程度排序，保留 threadId / turnId / itemId 引用。',
+          '复用线程只保留线程级归属，不能将条目猜测分配给某次尝试。只根据实际可读正文提出发现；字段缺失、读取失败和分页中断均限制覆盖，禁止将部分材料描述为完整调查。没有任何会话正文可读时仍输出取证缺口报告，findings 可以为空。SOFA 材料以清单中实际可读的尝试记录和日志定位，不猜测文件路径。',
         ].join('\n'),
       };
     },
@@ -199,37 +255,28 @@ export function executeRetro(options: {
       const result = validateResult('retro', record.result);
       const evidence = record.evidence ?? {
         threads: [],
+        references: [],
+        readableItems: 0,
         gaps: ['没有会话读取结果'],
       };
-      const known = sources(run);
-      const references: { threadId: string; turnId: string; itemId: string }[] =
-        [];
+      const known = sources(run, options.dataRoot);
+      const references = evidence.references;
       const gaps = [...known.gaps, ...evidence.gaps];
-      for (const thread of evidence.threads)
-        for (const value of thread.turns) {
-          const turn = z
-            .object({ id: z.string(), items: z.array(z.unknown()) })
-            .safeParse(value);
-          if (!turn.success) {
-            gaps.push(`${thread.threadId}：轮次缺少 id 或 items`);
-            continue;
-          }
-          for (const value of turn.data.items) {
-            const item = z.object({ id: z.string().min(1) }).safeParse(value);
-            if (!item.success) {
-              gaps.push(`${thread.threadId}/${turn.data.id}：条目缺少 id`);
-              continue;
-            }
-            references.push({
-              threadId: thread.threadId,
-              turnId: turn.data.id,
-              itemId: item.data.id,
-            });
-          }
-        }
+      const coverage =
+        evidence.readableItems === 0
+          ? 'unreadable'
+          : gaps.length
+            ? 'partial'
+            : 'complete';
       return {
         result: { ...result },
-        evidence: { ...known, contents: evidence.threads, references, gaps },
+        evidence: {
+          ...known,
+          coverage,
+          contents: evidence.threads,
+          references,
+          gaps,
+        },
       };
     },
   });

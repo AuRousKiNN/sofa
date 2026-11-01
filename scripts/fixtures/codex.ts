@@ -25,6 +25,10 @@ interface Step {
   notifications?: { method: string; params: Record<string, unknown> }[];
   waitForFile?: string;
   deferredNotifications?: { method: string; params: Record<string, unknown> }[];
+  evidencePages?: Record<
+    string,
+    Record<string, { result?: unknown; error?: unknown }>
+  >;
 }
 // 夹具文件由集成测试生成；生产输入校验由真实 CLI 执行。
 const steps = JSON.parse(
@@ -49,6 +53,7 @@ lines.on('line', (line) => {
     method: string;
     params: {
       itemsView?: string;
+      cursor?: string;
       capabilities?: { experimentalApi?: boolean };
       serviceTier?: string;
       threadId?: string;
@@ -128,10 +133,26 @@ lines.on('line', (line) => {
     });
   }
   if (message.method === 'thread/turns/list') {
+    appendFileSync(
+      process.env.SOFA_TRACE ?? '',
+      JSON.stringify({ role, method: message.method, ...message.params }) +
+        '\n',
+    );
     if (message.params.itemsView !== 'full') {
       send({
         id: message.id,
         error: { code: -32602, message: '必须使用 itemsView: full' },
+      });
+      return;
+    }
+    if (step?.evidencePages) {
+      const page =
+        step.evidencePages[message.params.threadId ?? '']?.[
+          message.params.cursor ?? 'first'
+        ];
+      send({
+        id: message.id,
+        ...(page ?? { error: { code: -32602, message: '未知线程或游标' } }),
       });
       return;
     }
