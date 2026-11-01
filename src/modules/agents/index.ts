@@ -22,7 +22,7 @@ import type { ProtectionReport } from './protection.js';
 import { contracts, object, parseResult, text } from './results.js';
 import type { RoleResult } from './results.js';
 export { safePath } from './protection.js';
-export type { RoleResult } from './results.js';
+export type { RoleResult, RetroResult } from './results.js';
 export { validateResult } from './results.js';
 export type AgentCommand = (
   input: CommandInput,
@@ -43,6 +43,10 @@ export interface AgentRecord {
   protection: ProtectionReport;
   snapshot: string;
   error: string | null;
+  evidence?: {
+    threads: { threadId: string; turns: unknown[] }[];
+    gaps: string[];
+  };
 }
 function executable(): string {
   for (const directory of (process.env.PATH ?? '').split(delimiter)) {
@@ -57,6 +61,8 @@ function executable(): string {
   throw new Error('PATH 中未找到可执行的 Codex');
 }
 const duties: Record<Role, string> = {
+  retro:
+    '只读调查指定原运行的会话，按严重程度提出环境改进建议，保留实际报告与条目引用。只提出建议。',
   scout: '调查并提供可核查依据。业务文件只读。',
   reviewer:
     '对照规格、实际差异和检查结果审查。业务文件只读。approved=false 是正常业务结果。',
@@ -78,6 +84,15 @@ function referenceInstructions(role: Role, subagents: boolean): string {
         ? 'Spawn the Standards and Spec sub-agents in parallel, each with a self-contained brief below. Wait for both reports and aggregate them in this parent thread.'
         : 'Complete the Standards review and then the Spec review in the current thread using the separate briefs below. Keep their findings independent and aggregate both reports. Subagents are disabled.',
     );
+  if (role === 'retro')
+    return [
+      prompt,
+      readFileSync(
+        new URL('./prompts/writing-for-agents.md', import.meta.url),
+        'utf8',
+      ),
+      '以上为固定版本完整参考原文。指定会话为输入中的原运行会话；两份原文已内嵌，无需另行调用 Skill。依据实际可读记录调查，明确缺口；零建议也是完整报告。',
+    ].join('\n\n');
   if (role !== 'builder') return prompt;
   return [
     prompt,
@@ -101,6 +116,8 @@ export async function callAgent(options: {
   role: Role;
   request: string;
   resumeThreadId?: string;
+  evidenceThreads?: string[];
+  background?: boolean;
   settings: AgentSettings;
   protectedPaths: string[];
   directory: string;
@@ -148,7 +165,8 @@ export async function callAgent(options: {
   let verify: (() => ProtectionReport) | undefined;
   try {
     save();
-    verify = protect(options.checkout, options.protectedPaths, snapshot);
+    if (!options.background)
+      verify = protect(options.checkout, options.protectedPaths, snapshot);
     record.executable = executable();
     const version = await options.execute({
       command: record.executable,
@@ -167,7 +185,10 @@ export async function callAgent(options: {
       failure: Error | undefined,
       finished = false;
     const decoder = new StringDecoder('utf8');
-    const pending = new Map<number, (result: unknown) => void>();
+    const pending = new Map<
+      number,
+      { handle: (result: unknown) => void; error?: (error: unknown) => void }
+    >();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let turnRecord: AgentRecord['turns'][number] | undefined;
     let reply = '',
@@ -183,9 +204,10 @@ export async function callAgent(options: {
       method: string,
       params: unknown,
       handle: (result: unknown) => void,
+      error?: (error: unknown) => void,
     ) {
       const id = ++nextId;
-      pending.set(id, handle);
+      pending.set(id, { handle, ...(error ? { error } : {}) });
       clearTimeout(timer);
       timer = setTimeout(() => fail(new Error(`${method} 响应超时`)), 30000);
       send({ id, method, params });
@@ -212,7 +234,80 @@ export async function callAgent(options: {
         },
       );
     }
-    const readonly = options.role === 'scout' || options.role === 'reviewer';
+    function investigate() {
+      if (!options.evidenceThreads) {
+        turn(options.request);
+        return;
+      }
+      const evidence = {
+        threads: [] as { threadId: string; turns: unknown[] }[],
+        gaps: [] as string[],
+      };
+      record.evidence = evidence;
+      const remaining = [...options.evidenceThreads];
+      function next() {
+        const threadId = remaining.shift();
+        if (!threadId) {
+          save();
+          turn(
+            `${options.request}\n实际读取的 Codex 会话正文与缺口：\n${JSON.stringify(evidence)}`,
+          );
+          return;
+        }
+        const thread = { threadId, turns: [] as unknown[] };
+        evidence.threads.push(thread);
+        const cursors = new Set<string>();
+        function page(cursor?: string) {
+          request(
+            'thread/turns/list',
+            {
+              threadId,
+              itemsView: 'full',
+              limit: 100,
+              ...(cursor ? { cursor } : {}),
+            },
+            (value) => {
+              try {
+                const result = object(value);
+                if (!Array.isArray(result.data))
+                  throw new Error('缺少 turns.data');
+                const turns: unknown[] = result.data;
+                thread.turns.push(...turns);
+                if (
+                  typeof result.nextCursor === 'string' &&
+                  result.nextCursor
+                ) {
+                  if (cursors.has(result.nextCursor))
+                    throw new Error('分页游标重复');
+                  cursors.add(result.nextCursor);
+                  page(result.nextCursor);
+                } else {
+                  if (!thread.turns.length)
+                    evidence.gaps.push(`${threadId}：无可读会话条目`);
+                  next();
+                }
+              } catch (cause) {
+                evidence.gaps.push(`${threadId}：${String(cause)}`);
+                next();
+              }
+            },
+            (error) => {
+              evidence.gaps.push(
+                `${threadId}：读取失败 ${JSON.stringify(error)}`,
+              );
+              next();
+            },
+          );
+        }
+        page();
+      }
+      next();
+    }
+    const readonly =
+      options.role === 'scout' ||
+      options.role === 'reviewer' ||
+      options.role === 'retro' ||
+      options.background === true;
     const approvalPolicy = readonly ? 'never' : 'on-request';
 
     try {
@@ -308,7 +403,7 @@ export async function callAgent(options: {
                       cwd: actual.cwd,
                     };
                     save();
-                    turn(options.request);
+                    investigate();
                   },
                 );
               },
@@ -342,11 +437,13 @@ export async function callAgent(options: {
                   if (!handler) continue;
                   pending.delete(message.id);
                   clearTimeout(timer);
-                  if (message.error)
-                    throw new Error(
-                      `Codex 协议错误：${JSON.stringify(message.error)}`,
-                    );
-                  handler(message.result);
+                  if (message.error) {
+                    if (handler.error) handler.error(message.error);
+                    else
+                      throw new Error(
+                        `Codex 协议错误：${JSON.stringify(message.error)}`,
+                      );
+                  } else handler.handle(message.result);
                   continue;
                 }
                 observeActivity(message.method, message.params);

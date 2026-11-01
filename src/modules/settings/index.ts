@@ -19,6 +19,7 @@ export const roles = [
   'builder',
   'reviewer',
   'scout',
+  'retro',
 ] as const;
 export type Role = (typeof roles)[number];
 export interface AgentSettings {
@@ -181,6 +182,7 @@ export function loadConfiguration(directory: string): Configuration {
           ...defaults,
           ...settings(configuredRoles[role], checkout, `roles.${role}`),
         };
+    roleSettings.retro ??= { ...defaults };
     if (!Array.isArray(raw.quality) || raw.quality.length === 0)
       throw new InputError('quality 必须包含至少一个检查命令');
     const names = new Set<string>();
@@ -284,6 +286,13 @@ export function setupConfiguration(directory: string): { path: string } {
         },
         reviewer: {
           model: 'gpt-6-astra',
+          reasoningEffort: 'medium',
+          fast: false,
+          promptFile: null,
+          subagents: true,
+        },
+        retro: {
+          model: 'gpt-6.1-sol',
           reasoningEffort: 'medium',
           fast: false,
           promptFile: null,

@@ -4,8 +4,10 @@ import ts from 'typescript';
 // 与既定 Module 一级依赖表一致。
 const dependencies = new Map<string, readonly string[]>(
   Object.entries({
-    console: ['execution', 'history', 'settings', 'web'],
+    console: ['execution', 'history', 'settings', 'web', 'retro'],
     web: ['history'],
+    retro: ['background', 'history', 'settings', 'agents'],
+    background: ['history', 'settings', 'commands', 'agents'],
     execution: [
       'settings',
       'locking',

@@ -1,6 +1,8 @@
 import { realpathSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { requestRetro, retroView } from '../retro/index.js';
 import { Command, CommanderError, InvalidArgumentError } from 'commander';
 import { executeWorkflow, resumeWorkflow } from '../execution/index.js';
 import {
@@ -22,7 +24,7 @@ export async function runCli(args: string[]): Promise<number> {
   const program = new Command()
     .name('sofa')
     .description(
-      '在已有 checkout 执行内置工作流；支持 setup、plan、decompose、plan-decompose、build、scout、quality、resume、web 与全局查询',
+      '在已有 checkout 执行内置工作流；支持 setup、plan、decompose、plan-decompose、build、scout、quality、resume、retro、web 与全局查询',
     )
     .exitOverride();
   let exitCode = 0;
@@ -135,6 +137,21 @@ export async function runCli(args: string[]): Promise<number> {
     .description('在原 checkout 使用当前配置恢复；复用已完成阶段并追加尝试')
     .action((id: string) => launch('resume', { cwd: '.' }, id));
   program
+    .command('retro')
+    .argument('<run-id>', '原 build 运行 ID')
+    .description('请求一次独立的只读后台复盘；重复请求复用认领或报告')
+    .action(async (runId: string) => {
+      print(
+        await requestRetro({
+          dataRoot,
+          runId,
+          worker: fileURLToPath(
+            new URL('../../background-main.js', import.meta.url),
+          ),
+        }),
+      );
+    });
+  program
     .command('web')
     .description('启动本机只读 HTTP 运行查询；远程访问使用 SSH 隧道')
     .option(
@@ -199,11 +216,16 @@ export async function runCli(args: string[]): Promise<number> {
   program
     .command('show')
     .argument('<run-id>')
-    .description('查询阶段、尝试、命令、配置快照和错误（JSON）')
-    .action((id: string) => {
-      const result = query((history) => history?.detail(id) ?? null);
-      if (!result) throw new InputError(`运行不存在：${id}`);
-      print(result);
+    .description('查询 build 结果、复盘状态、阶段尝试与配置快照（JSON）')
+    .option('--retro', '读取原运行的复盘')
+    .option('--json', '返回完整 JSON（默认输出格式）')
+    .action((id: string, options: { retro?: boolean }) => {
+      query((history) => {
+        const result = history?.detail(id);
+        if (!history || !result) throw new InputError(`运行不存在：${id}`);
+        const retro = retroView(history.background(id, 'retro'));
+        print(options.retro ? retro : { ...result, retro });
+      });
     });
   program
     .command('logs')

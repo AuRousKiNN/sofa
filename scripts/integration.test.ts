@@ -161,6 +161,13 @@ await test('setup 创建完整配置、采用角色模型且待配置 quality �
       promptFile: null,
       subagents: true,
     },
+    retro: {
+      model: 'gpt-6.1-sol',
+      reasoningEffort: 'medium',
+      fast: false,
+      promptFile: null,
+      subagents: true,
+    },
     scout: {
       model: 'gpt-6-sol',
       reasoningEffort: 'high',
@@ -1710,7 +1717,8 @@ await test('实现提交后 reviewer 中断，恢复保留最初基准并使用�
   assert.equal(resumed.code, 0, resumed.stderr);
   assert.equal(object(resumed.data.result).reviewBase, f.base);
   assert.equal(f.git('rev-parse', 'HEAD'), head);
-  const detail = f.run('show', String(first.data.runId)).data;
+  const { retro, ...detail } = f.run('show', String(first.data.runId)).data;
+  assert.deepEqual(retro, { status: 'none', state: null, report: null });
   const web = await startWeb(t, f);
   const path = `/api/runs/${String(first.data.runId)}`;
   assert.deepEqual((await web.get(path)).data, detail);
@@ -2076,7 +2084,9 @@ await test(
     assert.equal(typeof summary.elapsedMs, 'number');
     const detail = await web.get(`/api/runs/${String(run.data.runId)}`);
     assert.equal(detail.status, 200);
-    assert.deepEqual(detail.data, f.run('show', String(run.data.runId)).data);
+    const { retro, ...cliDetail } = f.run('show', String(run.data.runId)).data;
+    assert.deepEqual(retro, { status: 'none', state: null, report: null });
+    assert.deepEqual(detail.data, cliDetail);
     assert.equal(
       array(object(array(detail.data.stages)[0]).attempts).length,
       1,
@@ -2841,4 +2851,351 @@ await test('quality passWhen 拒绝无效配置及非布尔、抛错和超时表
     ],
   });
   assert.equal(f.run('quality').data.status, 'interrupted');
+});
+
+await test('retro CLI 按原运行独立调查单线程并通过 show 返回实际报告与引用', async (t) => {
+  const report = {
+    summary: '检查接线可改进',
+    report: '实际复盘正文：把机械性导入错误交给现有检查。',
+    findings: [
+      {
+        severity: 'high',
+        finding: '检查没有接线',
+        evidence: [
+          { threadId: 'source', turnId: 'source-turn', itemId: 'source-item' },
+        ],
+      },
+    ],
+  };
+  const f = setup(t, [
+    {
+      role: 'builder',
+      threadId: 'source',
+      output: builder('完成', '实现功能'),
+    },
+    { role: 'reviewer', threadId: 'source', output: review() },
+    { role: 'retro', threadId: 'retro-thread', output: report },
+  ]);
+  const built = f.run('build', '实施任务');
+  assert.equal(built.code, 0, built.stderr);
+  const runId = String(built.data.runId);
+  const requested = f.run('retro', runId);
+  assert.equal(requested.code, 0, requested.stderr);
+  let result = requested;
+  for (let i = 0; i < 100; i++) {
+    result = f.run('show', runId, '--retro', '--json');
+    assert.equal(result.code, 0, result.stderr);
+    if (result.data.status === 'reported' || result.data.status === 'failed')
+      break;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  }
+  assert.equal(result.data.status, 'reported', JSON.stringify(result.data));
+  assert.deepEqual(object(result.data.report).result, {
+    role: 'retro',
+    ...report,
+  });
+  assert.deepEqual(object(object(result.data.report).evidence).references, [
+    { threadId: 'source', turnId: 'source-turn', itemId: 'source-item' },
+  ]);
+  assert.deepEqual(object(object(result.data.report).evidence).gaps, []);
+  assert.equal(object(f.run('show', runId).data.retro).status, 'reported');
+  const trace = readFileSync(f.trace, 'utf8');
+  assert.match(trace, /source-item/);
+  assert.match(trace, new RegExp(runId));
+  assert.match(trace, /sofa-readonly/);
+  const retro = object(
+    trace
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as unknown)
+      .find(
+        (value) =>
+          object(value).role === 'retro' && 'instructions' in object(value),
+      ),
+  );
+  for (const file of ['retro.md', 'writing-for-agents.md'])
+    assert.ok(
+      String(retro.instructions).includes(
+        readFileSync(resolve('src/modules/agents/prompts', file), 'utf8'),
+      ),
+    );
+  assert.equal(retro.approvalPolicy, 'never');
+  assert.equal(f.git('status', '--porcelain'), '');
+});
+
+await test('retro CLI 保留配置快照，零建议也是报告，并复用并发认领且释放工作区', async (t) => {
+  const f = setup(t, [
+    {
+      role: 'builder',
+      threadId: 'source',
+      output: builder('完成', '实现功能'),
+    },
+    { role: 'reviewer', threadId: 'source', output: review() },
+    {
+      role: 'retro',
+      output: {
+        summary: '无需建议',
+        report: '已调查完整正文，未发现需要改进之处。',
+        findings: [],
+      },
+      waitForFile: 'release-retro',
+    },
+  ]);
+  const configPath = join(f.checkout, 'sofa.json');
+  const config = object(JSON.parse(readFileSync(configPath, 'utf8')));
+  config.roles = {
+    retro: { promptFile: 'retro-prompt.md', model: 'snapshot-model' },
+  };
+  writeFileSync(configPath, JSON.stringify(config));
+  writeFileSync(join(f.checkout, 'retro-prompt.md'), '原运行的复盘指令');
+  f.git('add', '.');
+  f.git('commit', '-qm', '配置复盘');
+  const built = f.run('build', '实施任务');
+  assert.equal(built.code, 0, built.stderr);
+  const runId = String(built.data.runId);
+  writeFileSync(join(f.checkout, 'retro-prompt.md'), '请求时的新指令');
+  const requests = await Promise.all(
+    [0, 1, 2].map(async () => {
+      const child = spawn(process.execPath, [cli, 'retro', runId], {
+        cwd: f.checkout,
+        env: f.env,
+      });
+      let stderr = '';
+      child.stderr.on('data', (data: Buffer) => {
+        stderr += data.toString();
+      });
+      child.stdout.resume();
+      const closed: unknown[] = await once(child, 'close');
+      assert.equal(closed[0], 0, stderr);
+    }),
+  );
+  assert.equal(requests.length, 3);
+  for (let i = 0; i < 100; i++) {
+    if (readFileSync(f.trace, 'utf8').includes('原运行的复盘指令')) break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const pending = f.run('show', runId, '--retro', '--json');
+  assert.equal(pending.data.status, 'unknown');
+  const trace = readFileSync(f.trace, 'utf8');
+  assert.equal(
+    trace
+      .split('\n')
+      .filter(
+        (line) =>
+          line.includes('"role":"retro"') && line.includes('"instructions"'),
+      ).length,
+    1,
+  );
+  assert.match(trace, /原运行的复盘指令/);
+  assert.doesNotMatch(trace, /请求时的新指令/);
+  const root = join(f.home, '.sofa', 'runs', runId, 'retro');
+  assert.equal(existsSync(join(root, 'protected-before.json')), false);
+  // 请求进程已退出；复盘暂停时仍能取得工作区锁并完成另一运行。
+  assert.equal(f.run('quality').code, 0);
+  writeFileSync(join(f.checkout, 'README.md'), '下一次运行的新改动');
+  writeFileSync(join(f.checkout, 'release-retro'), '继续');
+  let shown = pending;
+  for (let i = 0; i < 100; i++) {
+    shown = f.run('show', runId, '--retro');
+    if (shown.data.status === 'reported') break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(shown.data.status, 'reported', JSON.stringify(shown.data));
+  assert.deepEqual(object(object(shown.data.report).result).findings, []);
+  assert.equal(
+    readFileSync(join(f.checkout, 'README.md'), 'utf8'),
+    '下一次运行的新改动',
+  );
+  assert.deepEqual(f.run('retro', runId).data, shown.data);
+});
+
+await test('retro CLI 在工作流开始前拒绝无效配置且不生成运行', (t) => {
+  const f = setup(t, []);
+  const configPath = join(f.checkout, 'sofa.json');
+  const config = object(JSON.parse(readFileSync(configPath, 'utf8')));
+  config.roles = { retro: { promptFile: 'missing-retro.md' } };
+  writeFileSync(configPath, JSON.stringify(config));
+  const result = f.run('quality');
+  assert.equal(result.code, 2, result.stderr);
+  assert.match(result.stderr, /配置/);
+  assert.deepEqual(f.run('runs').raw, []);
+  assert.equal(readFileSync(f.trace, 'utf8'), '');
+});
+
+await test('retro CLI 兼容旧运行、未知运行及不合资格的运行', (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('完成', '实现功能') },
+    { role: 'reviewer', output: review() },
+  ]);
+  assert.equal(f.run('retro', 'unknown').code, 2);
+  assert.match(f.run('show', 'unknown', '--retro').stderr, /运行不存在/);
+  const quality = f.run('quality');
+  assert.equal(f.run('retro', String(quality.data.runId)).code, 2);
+  assert.equal(
+    f.run('show', String(quality.data.runId), '--retro').data.status,
+    'none',
+  );
+  const built = f.run('build', '实施任务');
+  assert.equal(built.code, 0, built.stderr);
+  const runId = String(built.data.runId);
+  const db = new DatabaseSync(join(f.home, '.sofa', 'sofa.db'));
+  try {
+    const row = object(
+      db.prepare('SELECT config FROM executions WHERE run_id = ?').get(runId),
+    );
+    const config = object(JSON.parse(String(row.config)));
+    const roles = object(config.roles);
+    delete roles.retro;
+    config.roles = roles;
+    db.prepare('UPDATE executions SET config = ? WHERE run_id = ?').run(
+      JSON.stringify(config),
+      runId,
+    );
+  } finally {
+    db.close();
+  }
+  assert.equal(f.run('show', runId, '--retro').data.status, 'none');
+  const requested = f.run('retro', runId);
+  assert.equal(requested.code, 2, requested.stderr);
+  assert.match(requested.stderr, /缺少已校验的 retro 配置快照/);
+});
+
+await test('retro CLI 忽略临时工件、优先正式报告，并具体诊断损坏与越界工件', (t) => {
+  const f = setup(t, []);
+  const run = f.run('quality');
+  assert.equal(run.code, 0, run.stderr);
+  const runId = String(run.data.runId);
+  const directory = join(f.home, '.sofa', 'runs', runId, 'retro');
+  mkdirSync(directory);
+  writeFileSync(join(directory, '.report.json.incomplete.tmp'), '{');
+  assert.equal(f.run('show', runId, '--retro', '--json').data.status, 'none');
+  const statePath = join(directory, 'state.json');
+  writeFileSync(statePath, '{');
+  const badState = f.run('show', runId, '--retro');
+  assert.notEqual(badState.code, 0);
+  assert.match(badState.stderr, /state\.json/);
+  const envelope = {
+    version: 1,
+    runId,
+    role: 'retro',
+    claimId: 'claim',
+    completedAt: new Date().toISOString(),
+    result: {
+      role: 'retro',
+      summary: '调查完成',
+      report: '实际零建议报告',
+      findings: [],
+    },
+    evidence: { threads: [], contents: [], references: [], gaps: [] },
+  };
+  const reportPath = join(directory, 'report.json');
+  writeFileSync(reportPath, JSON.stringify(envelope));
+  assert.equal(f.run('show', runId).code, 0);
+  assert.equal(f.run('show', runId, '--retro').data.status, 'reported');
+  writeFileSync(reportPath, JSON.stringify({ ...envelope, result: {} }));
+  const invalidReport = f.run('show', runId, '--retro');
+  assert.notEqual(invalidReport.code, 0);
+  assert.match(invalidReport.stderr, /report\.json/);
+  writeFileSync(
+    reportPath,
+    JSON.stringify({ ...envelope, evidence: '损坏的证据清单' }),
+  );
+  const invalidEvidence = f.run('show', runId, '--retro');
+  assert.notEqual(invalidEvidence.code, 0);
+  assert.match(invalidEvidence.stderr, /report\.json/);
+  rmSync(reportPath);
+  rmSync(statePath);
+  symlinkSync(join(f.checkout, 'README.md'), reportPath);
+  const linked = f.run('show', runId, '--retro');
+  assert.notEqual(linked.code, 0);
+  assert.match(linked.stderr, /report\.json/);
+  rmSync(reportPath);
+  rmSync(directory, { recursive: true });
+  symlinkSync(f.checkout, directory);
+  const escaped = f.run('show', runId, '--retro');
+  assert.notEqual(escaped.code, 0);
+  assert.match(escaped.stderr, /超出运行目录/);
+  assert.equal(
+    readFileSync(join(f.checkout, 'README.md'), 'utf8'),
+    '初始文档\n',
+  );
+});
+
+await test('retro CLI 对修复耗尽的成功收尾 build 可执行，并保留后台执行错误', async (t) => {
+  const f = setup(
+    t,
+    [
+      { role: 'builder', output: builder('完成', '实现功能') },
+      { role: 'reviewer', output: review(false) },
+      { role: 'retro', fail: true },
+    ],
+    0,
+  );
+  const built = f.run('build', '实施任务');
+  assert.equal(built.code, 1, built.stderr);
+  assert.equal(built.data.status, 'completed');
+  assert.equal(built.data.acceptance, 'failed');
+  const runId = String(built.data.runId);
+  assert.equal(f.run('retro', runId).code, 0);
+  let shown = f.run('show', runId, '--retro');
+  for (let i = 0; i < 100 && shown.data.status !== 'failed'; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    shown = f.run('show', runId, '--retro');
+  }
+  assert.equal(shown.data.status, 'failed', JSON.stringify(shown.data));
+  assert.match(String(object(shown.data.state).error), /提前结束|子进程失败/);
+  assert.deepEqual(f.run('retro', runId).data, shown.data);
+  const regular = f.run('show', runId);
+  assert.equal(regular.data.acceptance, 'failed');
+  assert.equal(object(regular.data.retro).status, 'failed');
+});
+
+await test('retro CLI 拒绝技术中断，原运行恢复并成功收尾后允许执行', async (t) => {
+  const f = setup(t, [
+    { role: 'builder', threadId: 'before-resume', fail: true },
+    {
+      role: 'builder',
+      threadId: 'after-resume',
+      output: builder('恢复完成', '恢复实现'),
+    },
+    { role: 'reviewer', threadId: 'after-resume', output: review() },
+    {
+      role: 'retro',
+      output: {
+        summary: '复盘完成',
+        report: '包含恢复前后会话。',
+        findings: [],
+      },
+    },
+  ]);
+  const interrupted = f.run('build', '实施任务');
+  assert.equal(interrupted.data.status, 'interrupted');
+  const runId = String(interrupted.data.runId);
+  assert.equal(f.run('retro', runId).code, 2);
+  assert.equal(f.run('show', runId, '--retro').data.status, 'none');
+  // 模拟宿主崩溃留下的旧 execution 状态；resume 成功不改写历史执行。
+  const db = new DatabaseSync(join(f.home, '.sofa', 'sofa.db'));
+  try {
+    db.prepare('UPDATE executions SET status = ? WHERE run_id = ?').run(
+      'running',
+      runId,
+    );
+  } finally {
+    db.close();
+  }
+  const resumed = f.run('resume', runId);
+  assert.equal(resumed.code, 0, resumed.stderr);
+  const requested = f.run('retro', runId);
+  assert.equal(requested.code, 0, requested.stderr);
+  let shown = requested;
+  for (let i = 0; i < 100 && shown.data.status !== 'reported'; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    shown = f.run('show', runId, '--retro', '--json');
+  }
+  assert.equal(shown.data.status, 'reported', JSON.stringify(shown.data));
+  const evidence = object(object(shown.data.report).evidence);
+  assert.deepEqual(
+    array(evidence.threads).map((value) => object(value).threadId),
+    ['before-resume', 'after-resume'],
+  );
 });

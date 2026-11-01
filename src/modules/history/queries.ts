@@ -1,4 +1,5 @@
 import { dirname } from 'node:path';
+import { backgroundStore } from './background.js';
 import { HistoryQueryError, readLogBytes, validateLogRange } from './logs.js';
 import { asc, desc, eq, count, and, gt } from 'drizzle-orm';
 import { openReadOnlyDatabase } from './database.js';
@@ -237,6 +238,11 @@ export function createQueries(
       );
     },
     detail,
+    background(runId: string, role: string) {
+      if (!detail(runId))
+        throw new HistoryQueryError('run_not_found', `运行不存在：${runId}`);
+      return backgroundStore(dataRoot, runId, role).view();
+    },
     logCommands,
     attempt(runId: string, attemptId: string) {
       return storage.read(() => {

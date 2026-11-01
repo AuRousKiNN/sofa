@@ -48,6 +48,7 @@ lines.on('line', (line) => {
     id?: number;
     method: string;
     params: {
+      itemsView?: string;
       capabilities?: { experimentalApi?: boolean };
       serviceTier?: string;
       threadId?: string;
@@ -123,6 +124,33 @@ lines.on('line', (line) => {
         approvalPolicy: message.params.approvalPolicy,
         approvalsReviewer:
           step.approvalsReviewer ?? message.params.approvalsReviewer ?? 'user',
+      },
+    });
+  }
+  if (message.method === 'thread/turns/list') {
+    if (message.params.itemsView !== 'full') {
+      send({
+        id: message.id,
+        error: { code: -32602, message: '必须使用 itemsView: full' },
+      });
+      return;
+    }
+    send({
+      id: message.id,
+      result: {
+        data: [
+          {
+            id: 'source-turn',
+            items: [
+              {
+                id: 'source-item',
+                type: 'agentMessage',
+                text: '机械性错误没有检查接线',
+              },
+            ],
+          },
+        ],
+        nextCursor: null,
       },
     });
   }
