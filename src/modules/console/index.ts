@@ -21,6 +21,12 @@ function number(value: string): number {
 }
 export async function runCli(args: string[]): Promise<number> {
   const dataRoot = join(homedir(), '.sofa');
+  const retroWorker = fileURLToPath(
+    new URL(
+      `../../background-main.${import.meta.url.endsWith('.ts') ? 'ts' : 'js'}`,
+      import.meta.url,
+    ),
+  );
   const program = new Command()
     .name('sofa')
     .description(
@@ -69,6 +75,26 @@ export async function runCli(args: string[]): Promise<number> {
               ...(request === undefined ? {} : { request }),
               ...common,
             });
+      // execution 返回 completed 时，build 的全部资源与成功收尾记录已处理完毕。
+      // 复用手动补跑的认领；只等待独立进程创建，不等待后台就绪或报告。
+      if (
+        !interrupted &&
+        result.workflow === 'build' &&
+        result.status === 'completed' &&
+        ['passed', 'failed'].includes(result.acceptance)
+      ) {
+        try {
+          await requestRetro({
+            dataRoot,
+            runId: result.runId,
+            worker: retroWorker,
+          });
+        } catch (cause) {
+          console.error(
+            `自动复盘交接失败，可用 sofa retro ${result.runId} 补跑：${errorDetails(cause)}`,
+          );
+        }
+      }
       print(result);
       exitCode =
         interrupted === 'SIGINT'
@@ -145,12 +171,7 @@ export async function runCli(args: string[]): Promise<number> {
         await requestRetro({
           dataRoot,
           runId,
-          worker: fileURLToPath(
-            new URL(
-              `../../background-main.${import.meta.url.endsWith('.ts') ? 'ts' : 'js'}`,
-              import.meta.url,
-            ),
-          ),
+          worker: retroWorker,
         }),
       );
     });

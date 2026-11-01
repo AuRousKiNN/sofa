@@ -41,6 +41,37 @@ if (worker && process.env.SOFA_FIXTURE_BACKGROUND_ENTRY_OUTCOME === 'quiet')
   process.exit(0);
 const entry = process.env.SOFA_FIXTURE_BACKGROUND_ENTRY;
 if (worker && entry) pause(entry);
+const autoRequest = process.env.SOFA_FIXTURE_AUTO_RETRO_REQUEST;
+if (['build', 'resume'].includes(process.argv[2] ?? '') && autoRequest) {
+  const lstat = fs.lstatSync;
+  let paused = false;
+  Object.defineProperty(fs, 'lstatSync', {
+    value: (...args: Parameters<typeof lstat>) => {
+      if (!paused && String(args[0]).endsWith('/retro')) {
+        paused = true;
+        // 尚未取得认领事务，允许手动请求先完成认领和执行。
+        pause(autoRequest);
+      }
+      return lstat(...args);
+    },
+  });
+}
+const startupError = process.env.SOFA_FIXTURE_BACKGROUND_STARTUP_ERROR;
+if (/\/supervisor\.(?:js|ts)$/.test(process.argv[1] ?? '') && startupError) {
+  const open = fs.openSync;
+  let paused = false;
+  fs.openSync = (...args: Parameters<typeof open>) => {
+    if (!paused && String(args[0]).endsWith('/.state.lock')) {
+      paused = true;
+      // 入口加载失败且执行锁已释放，暂停监护者送达启动错误。
+      pause(startupError);
+    }
+    return open(...args);
+  };
+  process.on('exit', () =>
+    fs.writeFileSync(`${startupError}.done`, '错误已送达'),
+  );
+}
 const mutation = process.env.SOFA_FIXTURE_BACKGROUND_MUTATION;
 if (worker && mutation) {
   process.on('exit', () => fs.writeFileSync(`${mutation}.done`, '执行者退出'));
@@ -64,8 +95,21 @@ if (worker && publication) {
     link(source, target);
   };
 }
+// 既有手动补跑场景显式模拟自动交接前的存储失败，保留无记录的初始状态。
+// 自动交接验收场景启用真实认领和后台进程。
 if (
-  process.argv[2] === 'retro' &&
+  ['build', 'resume'].includes(process.argv[2] ?? '') &&
+  process.env.SOFA_FIXTURE_AUTO_RETRO === 'skip'
+) {
+  const open = fs.openSync;
+  fs.openSync = (...args: Parameters<typeof open>) => {
+    if (String(args[0]).endsWith('/retro/.state.lock'))
+      throw new Error('注入自动交接前存储不可用');
+    return open(...args);
+  };
+}
+if (
+  ['retro', 'build', 'resume'].includes(process.argv[2] ?? '') &&
   (process.env.SOFA_FIXTURE_BACKGROUND_SPAWN ||
     process.env.SOFA_FIXTURE_BACKGROUND_MISSING)
 ) {
