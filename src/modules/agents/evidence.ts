@@ -1,3 +1,5 @@
+import { readableItem } from './evidence-items.js';
+
 export interface SessionEvidence {
   threads: { threadId: string; turns: unknown[] }[];
   references: { threadId: string; turnId: string; itemId: string }[];
@@ -35,51 +37,13 @@ export function inspectTurns(
       if (!itemId) evidence.gaps.push(`${position}：字段缺失 item.id`);
       if (!id(item?.type))
         evidence.gaps.push(`${position}：字段缺失 item.type`);
-      if (item?.type === 'reasoning') {
-        // 协议允许省略 summary/content 并默认为空数组；空值不是正文或字段缺失。
-        const fields = ['summary', 'content'] as const;
-        for (const field of fields) {
-          const value = item[field];
-          if (
-            value !== undefined &&
-            (!Array.isArray(value) ||
-              !value.every((part: unknown) => typeof part === 'string'))
+      const readable = item
+        ? readableItem(item, (message) =>
+            evidence.gaps.push(`${position}：${message}`),
           )
-            evidence.gaps.push(
-              `${position}：字段无效 reasoning.${field}，应为字符串数组`,
-            );
-        }
-        if (
-          !fields.some((field) => {
-            const value = item[field];
-            return (
-              Array.isArray(value) && value.some((part: unknown) => id(part))
-            );
-          })
-        ) {
-          evidence.gaps.push(
-            `${position}：条目正文不可读，reasoning 无可读 summary 或 content`,
-          );
-          continue;
-        }
-      }
-      const readable =
-        // contextCompaction 是只含 ID 的合法事件，本身即可作为可核对依据。
-        item?.type === 'reasoning' || item?.type === 'contextCompaction'
-          ? true
-          : item?.type === 'agentMessage' || item?.type === 'userMessage'
-            ? (typeof item.text === 'string' && item.text.trim().length > 0) ||
-              (Array.isArray(item.content) && item.content.length > 0)
-            : item !== null &&
-              Object.entries(item).some(
-                ([key, value]) =>
-                  key !== 'id' &&
-                  key !== 'type' &&
-                  value !== null &&
-                  value !== undefined,
-              );
+        : false;
       if (!readable) {
-        evidence.gaps.push(`${position}：字段缺失，条目正文不可读`);
+        evidence.gaps.push(`${position}：条目正文不可读`);
         continue;
       }
       evidence.readableItems++;

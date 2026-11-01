@@ -2942,6 +2942,9 @@ await test('retro CLI 跨修复和恢复归并线程并引用后续页，排除�
                     {
                       id: 'tool-error',
                       type: 'commandExecution',
+                      command: '检查导入',
+                      cwd: '/checkout',
+                      commandActions: [],
                       status: 'failed',
                       aggregatedOutput: '缺少导入',
                       exitCode: 1,
@@ -3208,6 +3211,366 @@ await test('retro CLI 正文全不可读仍有可查询的取证缺口报告', a
   assert.equal(array(evidence.contents).length, 2);
   assert.match(String(object(report.result).report), /全部不可读/);
   assert.deepEqual(object(report.result).findings, []);
+});
+
+await test('retro CLI 缺失工具输出保留原始材料但不计为可读引用', async (t) => {
+  const turns = [
+    {
+      id: 'source-turn',
+      items: [
+        { id: 'missing-output', type: 'functionCallOutput', name: 'tool' },
+      ],
+    },
+  ];
+  const f = setup(t, [
+    { role: 'builder', threadId: 'source', output: builder('完成', '实现') },
+    { role: 'reviewer', threadId: 'source', output: review() },
+    {
+      role: 'retro',
+      threadId: 'retro-self',
+      evidencePages: {
+        source: { first: { result: { data: turns, nextCursor: null } } },
+      },
+      output: {
+        summary: '工具输出缺失',
+        report: '原始工具条目可查，output 字段缺失，无法调查输出正文。',
+        findings: [],
+      },
+    },
+  ]);
+  const built = f.run('build', '实施');
+  assert.equal(built.code, 0, built.stderr);
+  const report = await retroReport(f, String(built.data.runId));
+  const evidence = object(report.evidence);
+  assert.equal(evidence.coverage, 'unreadable');
+  assert.deepEqual(object(array(evidence.contents)[0]).turns, turns);
+  assert.deepEqual(evidence.references, []);
+  assert.match(
+    JSON.stringify(evidence.gaps),
+    /missing-output.*字段缺失.*output/,
+  );
+  assert.match(JSON.stringify(evidence.gaps), /missing-output.*正文不可读/);
+});
+
+await test('retro CLI 用户消息按嵌套内容判断正文，空文本和元数据不能充当引用', async (t) => {
+  for (const [name, message, visible, coverage, fieldGap] of [
+    [
+      '空文本',
+      { content: [{ type: 'text', text: '' }] },
+      false,
+      'unreadable',
+      false,
+    ],
+    [
+      '空白文本及可读消息',
+      { content: [{ type: 'text', text: '  ' }] },
+      true,
+      'partial',
+      false,
+    ],
+    [
+      '嵌套字段错误',
+      { content: [{ type: 'text', text: 7 }] },
+      false,
+      'unreadable',
+      true,
+    ],
+    [
+      '缺 content 但有额外 text',
+      { text: '不能替代 content 的额外字段' },
+      false,
+      'unreadable',
+      true,
+    ],
+    [
+      '可读文本及媒体位置',
+      {
+        content: [
+          { type: 'text', text: '实际输入' },
+          { type: 'image', url: 'https://example.invalid/image.png' },
+        ],
+      },
+      false,
+      'complete',
+      false,
+    ],
+  ] as const) {
+    await t.test(name, async (t) => {
+      const turns = [
+        {
+          id: 'source-turn',
+          items: [
+            { id: 'user-input', type: 'userMessage', ...message },
+            ...(visible
+              ? [
+                  {
+                    id: 'visible-message',
+                    type: 'agentMessage',
+                    text: '实际可读正文',
+                  },
+                ]
+              : []),
+          ],
+        },
+      ];
+      const f = setup(t, [
+        {
+          role: 'builder',
+          threadId: 'source',
+          output: builder('完成', '实现'),
+        },
+        { role: 'reviewer', threadId: 'source', output: review() },
+        {
+          role: 'retro',
+          threadId: 'retro-self',
+          evidencePages: {
+            source: { first: { result: { data: turns, nextCursor: null } } },
+          },
+          output: {
+            summary: '调查完成',
+            report: '只使用实际可读内容；空正文及字段错误均按读取结果记录。',
+            findings: [],
+          },
+        },
+      ]);
+      const built = f.run('build', '实施');
+      assert.equal(built.code, 0, built.stderr);
+      const report = await retroReport(f, String(built.data.runId));
+      const evidence = object(report.evidence);
+      assert.equal(evidence.coverage, coverage);
+      assert.deepEqual(object(array(evidence.contents)[0]).turns, turns);
+      assert.deepEqual(
+        evidence.references,
+        (coverage === 'complete'
+          ? ['user-input']
+          : visible
+            ? ['visible-message']
+            : []
+        ).map((itemId) => ({
+          threadId: 'source',
+          turnId: 'source-turn',
+          itemId,
+        })),
+      );
+      if (coverage === 'complete') assert.deepEqual(evidence.gaps, []);
+      else
+        assert.match(JSON.stringify(evidence.gaps), /user-input.*正文不可读/);
+      assert.equal(
+        /字段缺失|字段无效/.test(JSON.stringify(evidence.gaps)),
+        fieldGap,
+      );
+    });
+  }
+});
+
+await test('retro CLI 已知类型缺必需字段或正文为空时不能由额外元数据充当引用', async (t) => {
+  const invalid = [
+    {
+      id: 'agent',
+      type: 'agentMessage',
+      content: [{ type: 'text', text: '额外字段' }],
+    },
+    { id: 'plan', type: 'plan', text: '' },
+    { id: 'hook', type: 'hookPrompt', fragments: [] },
+    {
+      id: 'empty-output',
+      type: 'functionCallOutput',
+      name: 'tool',
+      output: '',
+    },
+    {
+      id: 'empty-output-part',
+      type: 'functionCallOutput',
+      name: 'tool',
+      output: [{ type: 'input_text', text: '' }],
+    },
+    { id: 'command', type: 'commandExecution' },
+    { id: 'files', type: 'fileChange' },
+    { id: 'mcp', type: 'mcpToolCall', server: 'server', tool: 'tool' },
+    { id: 'dynamic', type: 'dynamicToolCall', tool: 'tool' },
+    { id: 'collab', type: 'collabAgentToolCall', tool: 'spawnAgent' },
+    { id: 'subagent', type: 'subAgentActivity', kind: 'running' },
+    { id: 'web', type: 'webSearch' },
+    { id: 'view', type: 'imageView' },
+    { id: 'sleep', type: 'sleep' },
+    { id: 'generation', type: 'imageGeneration' },
+    { id: 'enter-review', type: 'enteredReviewMode' },
+    { id: 'exit-review', type: 'exitedReviewMode' },
+    { id: 'unknown', type: 'futureItem', text: '未知类型中的材料' },
+    { id: 'prototype', type: 'toString' },
+  ].map((item) => ({ ...item, status: 'completed', unrelated: '附加元数据' }));
+  const turns = [
+    {
+      id: 'source-turn',
+      items: [
+        ...invalid,
+        { id: 'visible-message', type: 'agentMessage', text: '实际可读正文' },
+      ],
+    },
+  ];
+  const f = setup(t, [
+    { role: 'builder', threadId: 'source', output: builder('完成', '实现') },
+    { role: 'reviewer', threadId: 'source', output: review() },
+    {
+      role: 'retro',
+      threadId: 'retro-self',
+      evidencePages: {
+        source: { first: { result: { data: turns, nextCursor: null } } },
+      },
+      output: {
+        summary: '部分可读',
+        report: '仅依据实际可读消息调查，缺失字段及空正文保留取证缺口。',
+        findings: [],
+      },
+    },
+  ]);
+  const built = f.run('build', '实施');
+  assert.equal(built.code, 0, built.stderr);
+  const report = await retroReport(f, String(built.data.runId));
+  const evidence = object(report.evidence);
+  assert.equal(evidence.coverage, 'partial');
+  assert.deepEqual(object(array(evidence.contents)[0]).turns, turns);
+  assert.deepEqual(evidence.references, [
+    { threadId: 'source', turnId: 'source-turn', itemId: 'visible-message' },
+  ]);
+  const gaps = array(evidence.gaps).map(String);
+  for (const item of invalid)
+    assert.ok(
+      gaps.some((gap) => gap.startsWith(`source/source-turn/${item.id}：`)),
+      item.id,
+    );
+  assert.match(JSON.stringify(gaps), /能力限制.*futureItem/);
+});
+
+await test('retro CLI 合法工具操作与结构化正文在字段校验后仍可引用', async (t) => {
+  const items = [
+    {
+      id: 'output-text',
+      type: 'functionCallOutput',
+      name: 'tool',
+      output: '0',
+    },
+    {
+      id: 'output-parts',
+      type: 'functionCallOutput',
+      name: 'tool',
+      output: [
+        { type: 'input_text', text: '工具返回的正文' },
+        { type: 'input_image', file_id: 'file-1' },
+      ],
+    },
+    { id: 'plan', type: 'plan', text: '执行计划' },
+    {
+      id: 'hook',
+      type: 'hookPrompt',
+      fragments: [{ text: '钩子指令', hookRunId: 'hook-run' }],
+    },
+    {
+      id: 'command',
+      type: 'commandExecution',
+      command: 'true',
+      cwd: '/checkout',
+      status: 'completed',
+      commandActions: [],
+      aggregatedOutput: '',
+      exitCode: 0,
+    },
+    {
+      id: 'file',
+      type: 'fileChange',
+      changes: [{ path: 'file.txt', kind: { type: 'add' }, diff: '+内容' }],
+      status: 'completed',
+    },
+    {
+      id: 'mcp',
+      type: 'mcpToolCall',
+      server: 'server',
+      tool: 'tool',
+      status: 'completed',
+      arguments: null,
+      result: { content: [{ type: 'text', text: 'MCP 返回' }] },
+    },
+    {
+      id: 'dynamic',
+      type: 'dynamicToolCall',
+      tool: 'tool',
+      status: 'completed',
+      arguments: {},
+      contentItems: [{ type: 'inputText', text: '动态工具返回' }],
+    },
+    {
+      id: 'collab',
+      type: 'collabAgentToolCall',
+      tool: 'spawnAgent',
+      status: 'completed',
+      senderThreadId: 'source',
+      receiverThreadIds: ['child'],
+      agentsStates: { child: { status: 'completed', message: '任务完成' } },
+    },
+    {
+      id: 'subagent',
+      type: 'subAgentActivity',
+      kind: 'running',
+      agentThreadId: 'child',
+      agentPath: '/root/child',
+    },
+    { id: 'web-query', type: 'webSearch', query: '查询' },
+    {
+      id: 'web-action',
+      type: 'webSearch',
+      query: '',
+      action: { type: 'search', query: 'search' },
+    },
+    {
+      id: 'web-results',
+      type: 'webSearch',
+      query: '',
+      results: [{ title: '实际结果' }],
+    },
+    { id: 'view', type: 'imageView', path: '/checkout/image.png' },
+    { id: 'sleep', type: 'sleep', durationMs: 0 },
+    {
+      id: 'generation',
+      type: 'imageGeneration',
+      status: 'completed',
+      result: 'image-result',
+    },
+    { id: 'enter', type: 'enteredReviewMode', review: '审查要求' },
+    { id: 'exit', type: 'exitedReviewMode', review: '审查结果' },
+    { id: 'compact', type: 'contextCompaction' },
+  ];
+  const turns = [{ id: 'source-turn', items }];
+  const f = setup(t, [
+    { role: 'builder', threadId: 'source', output: builder('完成', '实现') },
+    { role: 'reviewer', threadId: 'source', output: review() },
+    {
+      role: 'retro',
+      threadId: 'retro-self',
+      evidencePages: {
+        source: { first: { result: { data: turns, nextCursor: null } } },
+      },
+      output: {
+        summary: '完成调查',
+        report: '完整读取可调查正文及合法事件，无改进建议。',
+        findings: [],
+      },
+    },
+  ]);
+  const built = f.run('build', '实施');
+  assert.equal(built.code, 0, built.stderr);
+  const report = await retroReport(f, String(built.data.runId));
+  const evidence = object(report.evidence);
+  assert.equal(evidence.coverage, 'complete');
+  assert.deepEqual(evidence.gaps, []);
+  assert.deepEqual(object(array(evidence.contents)[0]).turns, turns);
+  assert.deepEqual(
+    evidence.references,
+    items.map((item) => ({
+      threadId: 'source',
+      turnId: 'source-turn',
+      itemId: item.id,
+    })),
+  );
 });
 
 await test('retro CLI 空 reasoning 不充当可读正文或引用，并区分合法空值与字段错误', async (t) => {

@@ -26,6 +26,8 @@ agents 负责逐线程请求 `thread/turns/list` 的 full 分页、保留原始�
 
 可调查条目包括可读正文和协议定义的合法事件，不能统一以额外字段存在与否判断。[Codex 0.163.0 条目定义](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/app-server-protocol/src/protocol/v2/item.rs#L282) 允许 `reasoning.summary / content` 缺省为空数组；无非空文字时不计为可读、不生成引用，并记录正文不可读，合法空值与字段类型错误分别处理。`contextCompaction` 则是仅含 ID 的合法事件，可引用事件本身，不要求正文。这一区别修复了空推理被误报完整覆盖、合法压缩标记被误报缺字段的问题；ID 和类型的身份校验仍适用于这两类条目。影响限于 agents 的条目判定、retro 的输入说明与 CLI 验收，不变更持久化结构。
 
+条目解释进一步统一为按已知类型校验必需字段及正文结构，移除其余类型“任意附加字段非空即可读”的兜底，以免工具名掩盖缺失的 `functionCallOutput.output`，或非空输入数组掩盖空的用户文本。`userMessage.content` 和结构化工具输出逐项检查类型及正文位置；仅有空文本不能形成引用。工具操作在必需字段完整时可作为事件依据，不用操作元数据推断不存在的输出。未知类型保留原文并报告能力限制；加密正文不充当可读文本。协议的默认值及可空字段继续按其约定处理。校验在 agents 内部的条目解释实现中完成，仅使用副本，`contents` 始终保留原始材料；字段错误或正文不可读的条目不增加可读计数、不进入引用清单，因而不能使覆盖状态变成完整。CLI 验收同时覆盖缺失、空值、未知类型和合法结构化材料，History Interface、后台生命周期和 SQLite schema 保持不变。
+
 SOFA 材料清单使用 History 中真实保存的尝试结果和命令日志引用；日志经过原运行目录范围及可读性核实，不凭命名规则猜测材料存在。报告追加 `coverage`、`materials`，旧工件未保存这些字段时继续可查询，不补造完整覆盖结论。此决定只扩展 agents 的读取与引用校验及 retro 的证据语义，复用现有 History Interface 和 SQLite schema，后台生命周期与 Module 依赖保持不变。
 
 ## 影响范围
