@@ -32,7 +32,13 @@ if (process.argv[2] === 'show' && probe) {
     close(fd);
   };
 }
-const worker = process.argv[1]?.endsWith('/background-main.js');
+const worker = /\/background-main\.(?:js|ts)$/.test(process.argv[1] ?? '');
+if (worker && process.env.SOFA_FIXTURE_BACKGROUND_ENTRY_OUTCOME === 'throw')
+  throw new Error('注入后台入口初始化异常');
+if (worker && process.env.SOFA_FIXTURE_BACKGROUND_ENTRY_OUTCOME === 'kill')
+  process.kill(process.pid, 'SIGKILL');
+if (worker && process.env.SOFA_FIXTURE_BACKGROUND_ENTRY_OUTCOME === 'quiet')
+  process.exit(0);
 const entry = process.env.SOFA_FIXTURE_BACKGROUND_ENTRY;
 if (worker && entry) pause(entry);
 const mutation = process.env.SOFA_FIXTURE_BACKGROUND_MUTATION;
@@ -58,12 +64,26 @@ if (worker && publication) {
     link(source, target);
   };
 }
-if (process.argv[2] === 'retro' && process.env.SOFA_FIXTURE_BACKGROUND_SPAWN) {
+if (
+  process.argv[2] === 'retro' &&
+  (process.env.SOFA_FIXTURE_BACKGROUND_SPAWN ||
+    process.env.SOFA_FIXTURE_BACKGROUND_MISSING)
+) {
   const spawn = childProcess.spawn;
   Object.defineProperty(childProcess, 'spawn', {
     value: (...args: Parameters<typeof spawn>) => {
-      if (args[1]?.some((arg) => String(arg).endsWith('/background-main.js')))
-        throw new Error('注入后台进程启动失败');
+      const workerIndex =
+        args[1]?.findIndex((arg) =>
+          /\/background-main\.(?:js|ts)$/.test(String(arg)),
+        ) ?? -1;
+      if (workerIndex >= 0) {
+        if (process.env.SOFA_FIXTURE_BACKGROUND_SPAWN)
+          throw new Error('注入后台进程启动失败');
+        // 仍创建真实 Node 子进程，让 Node 自己报告缺失入口。
+        const changed = [...args[1]];
+        changed[workerIndex] += '.missing.js';
+        return spawn(args[0], changed, args[2]);
+      }
       return spawn(...args);
     },
   });

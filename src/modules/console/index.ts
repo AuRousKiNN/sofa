@@ -146,7 +146,10 @@ export async function runCli(args: string[]): Promise<number> {
           dataRoot,
           runId,
           worker: fileURLToPath(
-            new URL('../../background-main.js', import.meta.url),
+            new URL(
+              `../../background-main.${import.meta.url.endsWith('.ts') ? 'ts' : 'js'}`,
+              import.meta.url,
+            ),
           ),
         }),
       );

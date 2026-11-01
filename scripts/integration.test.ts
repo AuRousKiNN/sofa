@@ -5327,3 +5327,111 @@ await test('retro CLI 并发查询已中断执行者时不互相误报存活且�
   assert.equal(object(report.result).report, '并发查询期间补跑的正式报告');
   assert.equal(retroExecutors(f).length, 2);
 });
+
+await test('retro CLI 通过 pnpm dev 源码入口启动后台角色并取得正式报告', async (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('完成', '实现功能') },
+    { role: 'reviewer', output: review() },
+    {
+      role: 'retro',
+      output: { summary: '完成', report: '源码模式的正式报告', findings: [] },
+    },
+  ]);
+  const built = f.run('build', '实施任务');
+  assert.equal(built.code, 0, built.stderr);
+  const runId = String(built.data.runId);
+  const request = spawnSync(
+    'pnpm',
+    ['--dir', resolve('.'), 'dev', 'retro', runId],
+    {
+      cwd: f.checkout,
+      env: f.env,
+      encoding: 'utf8',
+      timeout: 20000,
+    },
+  );
+  assert.ifError(request.error);
+  assert.equal(request.status, 0, request.stderr);
+  await backgroundReady(() =>
+    ['reported', 'failed', 'interrupted'].includes(
+      String(f.run('show', runId, '--retro').data.status),
+    ),
+  );
+  const shown = assertRetroViews(f, runId, 'reported');
+  assert.equal(
+    object(object(shown.report).result).report,
+    '源码模式的正式报告',
+  );
+  assert.equal(retroExecutors(f).length, 1);
+});
+
+await test('retro CLI 进程创建成功但后台入口缺失时记录具体错误且可补跑', async (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('完成', '实现功能') },
+    { role: 'reviewer', output: review() },
+    {
+      role: 'retro',
+      output: { summary: '补跑', report: '入口修复后的正式报告', findings: [] },
+    },
+  ]);
+  const built = f.run('build', '实施任务');
+  assert.equal(built.code, 0, built.stderr);
+  const runId = String(built.data.runId);
+  await backgroundCli(f, t, ['retro', runId], {
+    SOFA_FIXTURE_BACKGROUND_MISSING: '1',
+  }).result();
+  await backgroundReady(
+    () => f.run('show', runId, '--retro').data.status === 'failed',
+  );
+  const failed = assertRetroViews(f, runId, 'failed');
+  assert.match(String(object(failed.state).error), /后台启动失败/);
+  assert.match(String(object(failed.state).error), /MODULE_NOT_FOUND/);
+  assert.match(
+    String(object(failed.state).error),
+    /background-main\.js\.missing\.js/,
+  );
+  assert.equal(retroExecutors(f).length, 0);
+  const report = await retroReport(f, runId);
+  assert.notEqual(report.claimId, object(failed.state).claimId);
+  assert.equal(object(report.result).report, '入口修复后的正式报告');
+});
+
+await test('retro CLI 区分后台入口未处理异常与没有错误依据的进程中断', async (t) => {
+  for (const outcome of ['throw', 'kill', 'quiet']) {
+    await t.test(outcome, async (t) => {
+      const f = setup(t, [
+        { role: 'builder', output: builder('完成', '实现功能') },
+        { role: 'reviewer', output: review() },
+        {
+          role: 'retro',
+          output: {
+            summary: '补跑',
+            report: '入口退出后补跑成功',
+            findings: [],
+          },
+        },
+      ]);
+      const built = f.run('build', '实施任务');
+      assert.equal(built.code, 0, built.stderr);
+      const runId = String(built.data.runId);
+      await backgroundCli(f, t, ['retro', runId], {
+        SOFA_FIXTURE_BACKGROUND_ENTRY_OUTCOME: outcome,
+      }).result();
+      const status = outcome === 'throw' ? 'failed' : 'interrupted';
+      await backgroundReady(
+        () => f.run('show', runId, '--retro').data.status === status,
+      );
+      const stopped = assertRetroViews(f, runId, status);
+      if (outcome === 'throw')
+        assert.match(
+          String(object(stopped.state).error),
+          /注入后台入口初始化异常/,
+        );
+      else assert.equal(object(stopped.state).error, null);
+      assert.equal(retroExecutors(f).length, 0);
+      const report = await retroReport(f, runId);
+      assert.notEqual(report.claimId, object(stopped.state).claimId);
+      assert.equal(object(report.result).report, '入口退出后补跑成功');
+    });
+  }
+});
