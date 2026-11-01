@@ -1,10 +1,59 @@
 {
   "version": 1,
+  "defaults": {
+    "model": "gpt-6.1-sol",
+    "reasoningEffort": "medium",
+    "fast": false,
+    "promptFile": null,
+    "subagents": true
+  },
+  "roles": {
+    "planner": {
+      "model": "gpt-6-astra",
+      "reasoningEffort": "high",
+      "fast": false,
+      "promptFile": null,
+      "subagents": true
+    },
+    "decomposer": {
+      "model": "gpt-6-astra",
+      "reasoningEffort": "high",
+      "fast": false,
+      "promptFile": null,
+      "subagents": true
+    },
+    "builder": {
+      "model": "gpt-6.1-sol",
+      "reasoningEffort": "high",
+      "fast": false,
+      "promptFile": null,
+      "subagents": true
+    },
+    "reviewer": {
+      "model": "gpt-6.1-sol",
+      "reasoningEffort": "xhigh",
+      "fast": false,
+      "promptFile": null,
+      "subagents": true
+    },
+    "scout": {
+      "model": "gpt-6-sol",
+      "reasoningEffort": "high",
+      "fast": false,
+      "promptFile": null,
+      "subagents": true
+    }
+  },
   "quality": [
     {
       "name": "工程检查",
       "command": "pnpm",
-      "args": ["run", "check"]
+      "args": [
+        "run",
+        "check"
+      ]
     }
-  ]
+  ],
+  "maxRepairRounds": 2,
+  "protectedPaths": []
 }
