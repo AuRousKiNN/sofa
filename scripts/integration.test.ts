@@ -10,6 +10,7 @@ import {
   writeFileSync,
   readFileSync,
   rmSync,
+  renameSync,
   readdirSync,
   lstatSync,
   realpathSync,
@@ -36,7 +37,22 @@ function setup(
   maxRepairRounds = 2,
 ) {
   const root = mkdtempSync(join(tmpdir(), 'sofa-issue-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => {
+    if (existsSync(trace))
+      for (const line of readFileSync(trace, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)) {
+        const entry = object(JSON.parse(line) as unknown);
+        if (
+          entry.role === 'retro' &&
+          entry.method === 'thread/start' &&
+          entry.pid
+        )
+          stopExecutor(entry);
+      }
+    rmSync(root, { recursive: true, force: true });
+  });
   const checkout = join(root, 'checkout'),
     home = join(root, 'home'),
     bin = join(root, 'bin');
@@ -4332,7 +4348,7 @@ await test('retro CLI 保留配置快照，零建议也是报告，并复用并�
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   const pending = f.run('show', runId, '--retro', '--json');
-  assert.equal(pending.data.status, 'unknown');
+  assert.equal(pending.data.status, 'running');
   const trace = readFileSync(f.trace, 'utf8');
   assert.equal(
     trace
@@ -4485,6 +4501,14 @@ await test('retro CLI 对修复耗尽的成功收尾 build 可执行，并保留
       { role: 'builder', output: builder('完成', '实现功能') },
       { role: 'reviewer', output: review(false) },
       { role: 'retro', fail: true },
+      {
+        role: 'retro',
+        output: {
+          summary: '补跑完成',
+          report: '明确失败后重新调查。',
+          findings: [],
+        },
+      },
     ],
     0,
   );
@@ -4501,10 +4525,13 @@ await test('retro CLI 对修复耗尽的成功收尾 build 可执行，并保留
   }
   assert.equal(shown.data.status, 'failed', JSON.stringify(shown.data));
   assert.match(String(object(shown.data.state).error), /提前结束|子进程失败/);
-  assert.deepEqual(f.run('retro', runId).data, shown.data);
+  const failedClaim = object(shown.data.state).claimId;
   const regular = f.run('show', runId);
   assert.equal(regular.data.acceptance, 'failed');
   assert.equal(object(regular.data.retro).status, 'failed');
+  const actual = await retroReport(f, runId);
+  assert.notEqual(actual.claimId, failedClaim);
+  assert.equal(object(actual.result).report, '明确失败后重新调查。');
 });
 
 await test('retro CLI 拒绝最终资源收尾或收尾记录发布失败的 build', async (t) => {
@@ -4898,4 +4925,349 @@ await test('retro CLI 拒绝技术中断，原运行恢复并成功收尾后允�
     array(evidence.threads).map((value) => object(value).threadId),
     ['before-resume', 'after-resume'],
   );
+});
+
+async function backgroundReady(predicate: () => boolean) {
+  for (let i = 0; i < 250; i++) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.ok(predicate(), '等待后台状态超时');
+}
+function backgroundCli(
+  f: ReturnType<typeof setup>,
+  t: { after(fn: () => void | Promise<void>): void },
+  args: string[],
+  extra: Record<string, string> = {},
+) {
+  const child = spawn(process.execPath, [cli, ...args], {
+    cwd: f.checkout,
+    env: {
+      ...f.env,
+      NODE_OPTIONS: `--import=${resolve('scripts/fixtures/background-control.ts')}`,
+      ...extra,
+    },
+  });
+  let stdout = '',
+    stderr = '';
+  child.stdout.on('data', (data: Buffer) => {
+    stdout += data.toString();
+  });
+  child.stderr.on('data', (data: Buffer) => {
+    stderr += data.toString();
+  });
+  const closed = once(child, 'close');
+  t.after(async () => {
+    if (child.exitCode === null) child.kill('SIGKILL');
+    await closed;
+  });
+  return {
+    async result() {
+      const result: unknown[] = await closed;
+      assert.equal(result[0], 0, stderr);
+      return object(JSON.parse(stdout) as unknown);
+    },
+  };
+}
+function retroExecutors(f: ReturnType<typeof setup>) {
+  return readFileSync(f.trace, 'utf8')
+    .trim()
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => object(JSON.parse(line) as unknown))
+    .filter(
+      (entry) => entry.role === 'retro' && entry.method === 'thread/start',
+    );
+}
+function stopExecutor(entry: Record<string, unknown>) {
+  for (const pid of [entry.parentPid, entry.pid]) {
+    try {
+      process.kill(Number(pid), 'SIGKILL');
+    } catch (cause) {
+      if (!(
+        cause instanceof Error &&
+        'code' in cause &&
+        cause.code === 'ESRCH'
+      ))
+        throw cause;
+    }
+  }
+}
+function assertRetroViews(
+  f: ReturnType<typeof setup>,
+  runId: string,
+  status: string,
+) {
+  const shown = f.run('show', runId, '--retro', '--json');
+  assert.equal(shown.code, 0, shown.stderr);
+  assert.equal(shown.data.status, status, JSON.stringify(shown.data));
+  assert.deepEqual(f.run('show', runId, '--retro').data, shown.data);
+  assert.deepEqual(f.run('show', runId, '--json').data.retro, shown.data);
+  return shown.data;
+}
+
+await test('retro CLI 保留未知存活认领，确认执行者退出后并发补跑仅产生一个执行者', async (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('完成', '实现功能') },
+    { role: 'reviewer', output: review() },
+    {
+      role: 'retro',
+      waitForFile: 'first-release',
+      output: { summary: '旧执行', report: '旧报告', findings: [] },
+    },
+    {
+      role: 'retro',
+      waitForFile: 'retry-release',
+      output: { summary: '补跑', report: '中断后的正式报告', findings: [] },
+    },
+  ]);
+  const built = f.run('build', '实施任务');
+  assert.equal(built.code, 0, built.stderr);
+  const runId = String(built.data.runId);
+  await backgroundCli(f, t, ['retro', runId]).result();
+  await backgroundReady(() => retroExecutors(f).length === 1);
+  const active = assertRetroViews(f, runId, 'running');
+  const state = object(active.state);
+  const directory = join(f.home, '.sofa', 'runs', runId, 'retro');
+  const lease = join(directory, `.executor.${String(state.lease)}.lock`);
+  const before = readFileSync(join(directory, 'state.json'), 'utf8');
+  // 模拟无法访问执行锁；不能将未知状态视为进程退出。
+  renameSync(lease, `${lease}.unavailable`);
+  assertRetroViews(f, runId, 'unknown');
+  assert.deepEqual(f.run('retro', runId).data, {
+    ...active,
+    status: 'unknown',
+  });
+  assert.equal(readFileSync(join(directory, 'state.json'), 'utf8'), before);
+  assert.equal(retroExecutors(f).length, 1);
+  renameSync(`${lease}.unavailable`, lease);
+  assertRetroViews(f, runId, 'running');
+  stopExecutor(retroExecutors(f)[0]!);
+  await backgroundReady(
+    () => f.run('show', runId, '--retro').data.status === 'interrupted',
+  );
+  assertRetroViews(f, runId, 'interrupted');
+  const retried = await Promise.all(
+    [0, 1].map(() => backgroundCli(f, t, ['retro', runId]).result()),
+  );
+  await backgroundReady(() => retroExecutors(f).length === 2);
+  assert.equal(retroExecutors(f).length, 2);
+  assert.equal(retried[0]?.status, 'running');
+  assert.equal(retried[1]?.status, 'running');
+  const retry = assertRetroViews(f, runId, 'running');
+  assert.notEqual(object(retry.state).claimId, state.claimId);
+  writeFileSync(join(f.checkout, 'retry-release'), '继续');
+  const report = await retroReport(f, runId);
+  assert.equal(object(report.result).report, '中断后的正式报告');
+});
+
+await test('retro CLI 启动失败记录具体原因并允许按原运行补跑', async (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('完成', '实现功能') },
+    { role: 'reviewer', output: review() },
+    {
+      role: 'retro',
+      output: { summary: '补跑', report: '启动失败后补跑成功', findings: [] },
+    },
+  ]);
+  const built = f.run('build', '实施任务');
+  assert.equal(built.code, 0, built.stderr);
+  const runId = String(built.data.runId);
+  const failed = await backgroundCli(f, t, ['retro', runId], {
+    SOFA_FIXTURE_BACKGROUND_SPAWN: '1',
+  }).result();
+  assert.equal(failed.status, 'failed');
+  assert.match(
+    String(object(failed.state).error),
+    /后台启动失败.*注入后台进程启动失败/,
+  );
+  assertRetroViews(f, runId, 'failed');
+  assert.equal(retroExecutors(f).length, 0);
+  const report = await retroReport(f, runId);
+  assert.notEqual(report.claimId, object(failed.state).claimId);
+  assert.equal(object(report.result).report, '启动失败后补跑成功');
+});
+
+await test('retro CLI 发布期间忽略临时报告，正式报告优先残留认领并立即复用', async (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('完成', '实现功能') },
+    { role: 'reviewer', output: review() },
+    {
+      role: 'retro',
+      output: { summary: '完成', report: '原子发布的实际正文', findings: [] },
+    },
+  ]);
+  const built = f.run('build', '实施任务');
+  assert.equal(built.code, 0, built.stderr);
+  const runId = String(built.data.runId);
+  const pause = join(f.root, 'publication');
+  await backgroundCli(f, t, ['retro', runId], {
+    SOFA_FIXTURE_BACKGROUND_PUBLICATION: pause,
+  }).result();
+  await backgroundReady(() => existsSync(`${pause}.ready`));
+  const directory = join(f.home, '.sofa', 'runs', runId, 'retro');
+  assert.ok(
+    readdirSync(directory).some(
+      (name) => name.startsWith('.report.json.') && name.endsWith('.tmp'),
+    ),
+  );
+  assert.equal(existsSync(join(directory, 'report.json')), false);
+  const pending = assertRetroViews(f, runId, 'running');
+  assert.equal(pending.report, null);
+  assert.deepEqual(f.run('retro', runId).data, pending);
+  writeFileSync(`${pause}.release`, '继续');
+  await backgroundReady(
+    () => f.run('show', runId, '--retro').data.status === 'reported',
+  );
+  const shown = assertRetroViews(f, runId, 'reported');
+  assert.equal(
+    object(object(shown.report).result).report,
+    '原子发布的实际正文',
+  );
+  assert.equal(
+    object(JSON.parse(readFileSync(join(directory, 'state.json'), 'utf8')))
+      .status,
+    'claimed',
+  );
+  assert.deepEqual(f.run('retro', runId).data, shown);
+  assert.equal(retroExecutors(f).length, 1);
+});
+
+await test('retro CLI 并发重新认领后拒绝迟到的错误和结果，保留新执行及正式报告', async (t) => {
+  for (const scenario of [
+    { fail: true, beforeReport: true, name: '新认领期间的迟到错误' },
+    { fail: true, beforeReport: false, name: '报告发布后的迟到错误' },
+    { fail: false, beforeReport: false, name: '报告发布后的迟到结果' },
+  ]) {
+    const { fail, beforeReport } = scenario;
+    await t.test(scenario.name, async (t) => {
+      const f = setup(t, [
+        { role: 'builder', output: builder('完成', '实现功能') },
+        { role: 'reviewer', output: review() },
+        {
+          role: 'retro',
+          fail,
+          output: { summary: '旧执行', report: '迟到旧报告', findings: [] },
+        },
+        {
+          role: 'retro',
+          waitForFile: 'retry-release',
+          output: { summary: '新执行', report: '保留的新报告', findings: [] },
+        },
+      ]);
+      const built = f.run('build', '实施任务');
+      assert.equal(built.code, 0, built.stderr);
+      const runId = String(built.data.runId);
+      const pause = join(f.root, 'late-mutation');
+      await backgroundCli(f, t, ['retro', runId], {
+        SOFA_FIXTURE_BACKGROUND_MUTATION: pause,
+      }).result();
+      await backgroundReady(() => existsSync(`${pause}.ready`));
+      const interrupted = assertRetroViews(f, runId, 'interrupted');
+      const retried = await Promise.all(
+        [0, 1].map(() => backgroundCli(f, t, ['retro', runId]).result()),
+      );
+      assert.equal(retried[0]?.status, 'running');
+      assert.equal(retried[1]?.status, 'running');
+      await backgroundReady(() => retroExecutors(f).length === 2);
+      const active = assertRetroViews(f, runId, 'running');
+      assert.notEqual(
+        object(active.state).claimId,
+        object(interrupted.state).claimId,
+      );
+      // 错误在新认领期间到达；结果在新报告发布后到达。
+      if (beforeReport) {
+        writeFileSync(`${pause}.release`, '继续');
+        await backgroundReady(() => existsSync(`${pause}.done`));
+        assertRetroViews(f, runId, 'running');
+      }
+      writeFileSync(join(f.checkout, 'retry-release'), '继续');
+      const report = await retroReport(f, runId);
+      if (!beforeReport) writeFileSync(`${pause}.release`, '继续');
+      assert.equal(object(report.result).report, '保留的新报告');
+      assert.equal(report.claimId, object(active.state).claimId);
+      await backgroundReady(() => existsSync(`${pause}.done`));
+      assert.deepEqual(
+        object(assertRetroViews(f, runId, 'reported').report),
+        report,
+      );
+      assert.equal(retroExecutors(f).length, 2);
+    });
+  }
+});
+
+await test('retro CLI 在请求进程退出且后台入口尚未就绪时仍复用认领', async (t) => {
+  const executor: { pid?: number } = {};
+  t.after(() => {
+    if (executor.pid)
+      stopExecutor({ parentPid: executor.pid, pid: executor.pid });
+  });
+  const f = setup(t, [
+    { role: 'builder', output: builder('完成', '实现功能') },
+    { role: 'reviewer', output: review() },
+    {
+      role: 'retro',
+      output: { summary: '完成', report: '交接后的正式报告', findings: [] },
+    },
+  ]);
+  const built = f.run('build', '实施任务');
+  assert.equal(built.code, 0, built.stderr);
+  const runId = String(built.data.runId);
+  const pause = join(f.root, 'entry');
+  const requested = await backgroundCli(f, t, ['retro', runId], {
+    SOFA_FIXTURE_BACKGROUND_ENTRY: pause,
+  }).result();
+  await backgroundReady(() => existsSync(`${pause}.ready`));
+  executor.pid = Number(readFileSync(`${pause}.ready`, 'utf8'));
+  assert.equal(retroExecutors(f).length, 0);
+  assert.equal(requested.status, 'running');
+  assert.deepEqual(
+    f.run('retro', runId).data,
+    assertRetroViews(f, runId, 'running'),
+  );
+  writeFileSync(`${pause}.release`, '继续');
+  const report = await retroReport(f, runId);
+  assert.equal(object(report.result).report, '交接后的正式报告');
+  assert.equal(retroExecutors(f).length, 1);
+});
+
+await test('retro CLI 不同运行的同一角色分别认领并独立发布报告', async (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('完成一', '实现功能一') },
+    { role: 'reviewer', output: review() },
+    { role: 'builder', output: builder('完成二', '实现功能二') },
+    { role: 'reviewer', output: review() },
+    {
+      role: 'retro',
+      waitForFile: 'release-first',
+      output: { summary: '一', report: '第一份报告', findings: [] },
+    },
+    {
+      role: 'retro',
+      output: { summary: '二', report: '第二份报告', findings: [] },
+    },
+  ]);
+  const first = f.run('build', '实施任务一'),
+    second = f.run('build', '实施任务二');
+  assert.equal(first.code, 0, first.stderr);
+  assert.equal(second.code, 0, second.stderr);
+  const firstId = String(first.data.runId),
+    secondId = String(second.data.runId);
+  assert.equal(f.run('retro', firstId).code, 0);
+  await backgroundReady(() => retroExecutors(f).length === 1);
+  const pending = assertRetroViews(f, firstId, 'running');
+  const secondReport = await retroReport(f, secondId);
+  assert.equal(secondReport.runId, secondId);
+  assert.notEqual(secondReport.claimId, object(pending.state).claimId);
+  assert.notEqual(
+    object(assertRetroViews(f, secondId, 'reported').report).claimId,
+    object(pending.state).claimId,
+  );
+  assert.deepEqual(assertRetroViews(f, firstId, 'running'), pending);
+  writeFileSync(join(f.checkout, 'release-first'), '继续');
+  const firstReport = await retroReport(f, firstId);
+  assert.equal(firstReport.runId, firstId);
+  assert.equal(object(firstReport.result).report, '第一份报告');
+  assert.equal(object(secondReport.result).report, '第二份报告');
+  assert.equal(retroExecutors(f).length, 2);
 });

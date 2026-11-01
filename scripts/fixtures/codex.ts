@@ -99,6 +99,8 @@ lines.on('line', (line) => {
       process.env.SOFA_TRACE ?? '',
       JSON.stringify({
         role,
+        pid: process.pid,
+        parentPid: process.ppid,
         method: message.method,
         threadId: message.params.threadId,
         instructions: message.params.developerInstructions,

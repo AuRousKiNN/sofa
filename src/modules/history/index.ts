@@ -48,9 +48,10 @@ export function openBackgroundStore(
     ) {
       const storage = openDatabase(join(dataRoot, 'sofa.db'));
       try {
-        // 与 resume 的 BEGIN IMMEDIATE 串行：资格核对和首次发布之间不能追加执行。
+        // 与 resume 的 BEGIN IMMEDIATE 串行：资格核对和新认领发布之间不能追加执行。
         return storage.transaction(() => {
-          if (store.view().status !== 'none') return null;
+          if (!['none', 'interrupted', 'failed'].includes(store.view().status))
+            return null;
           const run = createQueries(
             { db: storage.db, read: (action) => action() },
             dataRoot,

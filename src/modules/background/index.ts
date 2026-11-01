@@ -27,9 +27,11 @@ export async function requestBackgroundRole(options: {
     options.role,
   );
   const existing = store.view();
-  if (existing.status !== 'none') return existing;
-  const state = store.claim((run) => ({ ...options.settings(run) }));
-  if (!state) return store.view();
+  if (!['none', 'interrupted', 'failed'].includes(existing.status))
+    return existing;
+  const claim = store.claim((run) => ({ ...options.settings(run) }));
+  if (!claim) return store.view();
+  const { state } = claim;
   try {
     await new Promise<void>((resolve, reject) => {
       const child = spawn(
@@ -43,7 +45,7 @@ export async function requestBackgroundRole(options: {
         ],
         {
           detached: true,
-          stdio: 'ignore',
+          stdio: ['ignore', 'ignore', 'ignore', claim.fd],
           cwd: options.dataRoot,
         },
       );
@@ -55,6 +57,8 @@ export async function requestBackgroundRole(options: {
     });
   } catch (cause) {
     store.fail(state.claimId, `后台启动失败：${errorDetails(cause)}`);
+  } finally {
+    claim.close();
   }
   return store.view();
 }
@@ -92,7 +96,8 @@ export async function executeBackgroundRole(options: {
     if (
       state.report ||
       state.state?.claimId !== options.claimId ||
-      state.state.status !== 'claimed'
+      state.state.status !== 'claimed' ||
+      !store.owns(options.claimId, 3)
     )
       return;
     try {

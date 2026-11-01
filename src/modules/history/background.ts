@@ -15,6 +15,7 @@ import {
 } from 'node:fs';
 import { join, relative } from 'node:path';
 import { z } from 'zod';
+import { tryLock, waitForLockSync } from 'fs-native-extensions';
 
 const identity = z.object({
   version: z.literal(1),
@@ -27,6 +28,7 @@ const stateSchema = identity.extend({
   requestedAt: z.string().datetime(),
   settings: z.record(z.string(), z.unknown()),
   error: z.string().nullable(),
+  lease: z.string().uuid().optional(),
 });
 const reportSchema = identity.extend({
   completedAt: z.string().datetime(),
@@ -36,7 +38,8 @@ const reportSchema = identity.extend({
 export type BackgroundState = z.infer<typeof stateSchema>;
 export type BackgroundReport = z.infer<typeof reportSchema>;
 export interface BackgroundView {
-  status: 'none' | 'unknown' | 'failed' | 'reported';
+  status:
+    'none' | 'running' | 'unknown' | 'interrupted' | 'failed' | 'reported';
   state: BackgroundState | null;
   report: BackgroundReport | null;
 }
@@ -105,6 +108,48 @@ export function backgroundStore(dataRoot: string, runId: string, role: string) {
       throw new Error(`无法读取后台角色工件：${path}`, { cause });
     }
   }
+  function leasePath(lease: string) {
+    const base = directory();
+    if (!base) throw new Error('后台角色目录不可用');
+    return join(base, `.executor.${lease}.lock`);
+  }
+  function liveness(
+    state: BackgroundState,
+  ): 'running' | 'unknown' | 'interrupted' {
+    // 旧认领没有可核实的执行锁，不能据此允许并发重跑。
+    if (!state.lease) return 'unknown';
+    try {
+      const fd = openSync(
+        leasePath(state.lease),
+        constants.O_RDWR | constants.O_NONBLOCK | constants.O_NOFOLLOW,
+      );
+      try {
+        if (!fstatSync(fd).isFile()) return 'unknown';
+        return tryLock(fd) ? 'interrupted' : 'running';
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      return 'unknown';
+    }
+  }
+  // 锁载体永不删除；短同步临界区覆盖检查身份到原子发布的全过程。
+  function mutate<T>(action: () => T): T {
+    const base = directory(true);
+    if (!base) throw new Error('后台角色目录不可用');
+    const fd = openSync(
+      join(base, '.state.lock'),
+      constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW,
+      0o600,
+    );
+    try {
+      if (!fstatSync(fd).isFile()) throw new Error('后台角色锁不是普通文件');
+      waitForLockSync(fd);
+      return action();
+    } finally {
+      closeSync(fd);
+    }
+  }
   function view(): BackgroundView {
     try {
       // 正式结果是完成事实；残留认领不影响查询。
@@ -113,7 +158,11 @@ export function backgroundStore(dataRoot: string, runId: string, role: string) {
       const state = read('state.json', stateSchema);
       return {
         status:
-          state?.status === 'failed' ? 'failed' : state ? 'unknown' : 'none',
+          state?.status === 'failed'
+            ? 'failed'
+            : state
+              ? liveness(state)
+              : 'none',
         state,
         report: null,
       };
@@ -139,65 +188,94 @@ export function backgroundStore(dataRoot: string, runId: string, role: string) {
   return {
     view,
     directory: () => directory(true),
-    claim(settings: Record<string, unknown>): BackgroundState | null {
-      if (view().status !== 'none') return null;
-      const state: BackgroundState = {
-        version: 1,
-        runId,
-        role,
-        claimId: randomUUID(),
-        status: 'claimed',
-        requestedAt: new Date().toISOString(),
-        settings,
-        error: null,
-      };
-      try {
-        publish('state.json', state, true);
-        return state;
-      } catch (cause) {
-        if (
-          cause instanceof Error &&
-          'code' in cause &&
-          cause.code === 'EEXIST'
-        )
+    claim(settings: Record<string, unknown>) {
+      return mutate(() => {
+        const previous = view();
+        if (!['none', 'interrupted', 'failed'].includes(previous.status))
           return null;
-        throw cause;
-      }
+        const lease = randomUUID();
+        const fd = openSync(leasePath(lease), 'wx+', 0o600);
+        try {
+          if (!tryLock(fd)) throw new Error('无法持有后台执行锁');
+          const state: BackgroundState = {
+            version: 1,
+            runId,
+            role,
+            claimId: randomUUID(),
+            status: 'claimed',
+            requestedAt: new Date().toISOString(),
+            settings,
+            error: null,
+            lease,
+          };
+          publish('state.json', state, previous.status === 'none');
+          return { state, fd, close: () => closeSync(fd) };
+        } catch (cause) {
+          closeSync(fd);
+          throw cause;
+        }
+      });
+    },
+    owns(claimId: string, fd: number) {
+      const current = view();
+      if (
+        current.state?.claimId !== claimId ||
+        !current.state.lease ||
+        current.state.status !== 'claimed'
+      )
+        return false;
+      const expected = lstatSync(leasePath(current.state.lease));
+      const actual = fstatSync(fd);
+      return (
+        expected.isFile() &&
+        actual.isFile() &&
+        expected.dev === actual.dev &&
+        expected.ino === actual.ino
+      );
     },
     fail(claimId: string, error: string) {
-      const current = view();
-      if (current.report || current.state?.claimId !== claimId) return;
-      publish(
-        'state.json',
-        { ...current.state, status: 'failed', error },
-        false,
-      );
+      mutate(() => {
+        const current = view();
+        if (
+          current.report ||
+          current.state?.claimId !== claimId ||
+          current.state.status !== 'claimed'
+        )
+          return;
+        publish(
+          'state.json',
+          { ...current.state, status: 'failed', error },
+          false,
+        );
+      });
     },
     complete(
       claimId: string,
       result: Record<string, unknown>,
       evidence: unknown,
     ) {
-      const current = view();
-      if (current.report) return;
-      if (
-        current.state?.claimId !== claimId ||
-        current.state.status !== 'claimed'
-      )
-        throw new Error('后台角色认领不匹配');
-      publish(
-        'report.json',
-        {
-          version: 1,
-          runId,
-          role,
-          claimId,
-          completedAt: new Date().toISOString(),
-          result,
-          evidence,
-        },
-        true,
-      );
+      return mutate(() => {
+        const current = view();
+        if (current.report) return;
+        if (
+          current.state?.claimId !== claimId ||
+          current.state.status !== 'claimed'
+        )
+          throw new Error('后台角色认领不匹配');
+        publish(
+          'report.json',
+          {
+            version: 1,
+            runId,
+            role,
+            claimId,
+            completedAt: new Date().toISOString(),
+            result,
+            evidence,
+          },
+          true,
+        );
+      });
     },
   };
 }
