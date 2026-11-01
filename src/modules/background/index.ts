@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import {
   openHistoryReader,
   openBackgroundStore,
+  canClaimBackgroundRole,
   errorDetails,
 } from '../history/index.js';
 import type { HistoryReader } from '../history/index.js';
@@ -27,8 +28,7 @@ export async function requestBackgroundRole(options: {
     options.role,
   );
   const existing = store.view();
-  if (!['none', 'interrupted', 'failed'].includes(existing.status))
-    return existing;
+  if (!canClaimBackgroundRole(existing.status)) return existing;
   const claim = store.claim((run) => ({ ...options.settings(run) }));
   if (!claim) return store.view();
   const { state } = claim;

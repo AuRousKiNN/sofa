@@ -12,6 +12,26 @@ function pause(path: string) {
     Atomics.wait(wait, 0, 0, 20);
   }
 }
+const probe = process.env.SOFA_FIXTURE_BACKGROUND_PROBE;
+if (process.argv[2] === 'show' && probe) {
+  const open = fs.openSync;
+  const close = fs.closeSync;
+  let probeFd: number | undefined;
+  let paused = false;
+  fs.openSync = (...args: Parameters<typeof open>) => {
+    const fd = open(...args);
+    if (/\/\.executor\.[\w-]+\.lock$/.test(String(args[0]))) probeFd = fd;
+    return fd;
+  };
+  fs.closeSync = (fd) => {
+    // 探测已经调用原生 tryLock，但尚未关闭句柄释放探测锁。
+    if (!paused && fd === probeFd) {
+      paused = true;
+      pause(probe);
+    }
+    close(fd);
+  };
+}
 const worker = process.argv[1]?.endsWith('/background-main.js');
 const entry = process.env.SOFA_FIXTURE_BACKGROUND_ENTRY;
 if (worker && entry) pause(entry);

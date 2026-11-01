@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { openHistoryReader, createQueries } from './queries.js';
 import type { HistoryReader } from './queries.js';
 import { openDatabase } from './database.js';
-import { backgroundStore } from './background.js';
+import { backgroundStore, canClaimBackgroundRole } from './background.js';
 import { runCompletionStore } from './completion.js';
 import { HistoryQueryError } from './logs.js';
 export { openHistory, errorDetails } from './records.js';
@@ -12,6 +12,7 @@ export type { HistoryReader } from './queries.js';
 export { HistoryQueryError, validateLogRange } from './logs.js';
 
 export type { BackgroundState, BackgroundView } from './background.js';
+export { canClaimBackgroundRole } from './background.js';
 
 /** 收尾事实独立于已关闭的写连接，不改变 SQLite schema。 */
 export function openRunCompletionStore(dataRoot: string, runId: string) {
@@ -50,8 +51,7 @@ export function openBackgroundStore(
       try {
         // 与 resume 的 BEGIN IMMEDIATE 串行：资格核对和新认领发布之间不能追加执行。
         return storage.transaction(() => {
-          if (!['none', 'interrupted', 'failed'].includes(store.view().status))
-            return null;
+          if (!canClaimBackgroundRole(store.view().status)) return null;
           const run = createQueries(
             { db: storage.db, read: (action) => action() },
             dataRoot,

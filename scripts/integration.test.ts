@@ -5271,3 +5271,59 @@ await test('retro CLI 不同运行的同一角色分别认领并独立发布报�
   assert.equal(object(secondReport.result).report, '第二份报告');
   assert.equal(retroExecutors(f).length, 2);
 });
+
+await test('retro CLI 并发查询已中断执行者时不互相误报存活且仍能并发补跑', async (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('完成', '实现功能') },
+    { role: 'reviewer', output: review() },
+    {
+      role: 'retro',
+      waitForFile: 'first-release',
+      output: { summary: '旧执行', report: '旧报告', findings: [] },
+    },
+    {
+      role: 'retro',
+      waitForFile: 'retry-release',
+      output: {
+        summary: '补跑',
+        report: '并发查询期间补跑的正式报告',
+        findings: [],
+      },
+    },
+  ]);
+  const built = f.run('build', '实施任务');
+  assert.equal(built.code, 0, built.stderr);
+  const runId = String(built.data.runId);
+  assert.equal(f.run('retro', runId).code, 0);
+  await backgroundReady(() => retroExecutors(f).length === 1);
+  assertRetroViews(f, runId, 'running');
+  stopExecutor(retroExecutors(f)[0]!);
+  await backgroundReady(
+    () => f.run('show', runId, '--retro').data.status === 'interrupted',
+  );
+  const interrupted = assertRetroViews(f, runId, 'interrupted');
+  const pause = join(f.root, 'query-probe');
+  const firstQuery = backgroundCli(f, t, ['show', runId, '--retro', '--json'], {
+    SOFA_FIXTURE_BACKGROUND_PROBE: pause,
+  });
+  await backgroundReady(() => existsSync(`${pause}.ready`));
+  // 首个查询仍持有探测锁；其他查询必须继续识别已中断状态。
+  assert.deepEqual(assertRetroViews(f, runId, 'interrupted'), interrupted);
+  const requests = await Promise.all(
+    [0, 1].map(() => backgroundCli(f, t, ['retro', runId]).result()),
+  );
+  for (const request of requests) assert.equal(request.status, 'running');
+  await backgroundReady(() => retroExecutors(f).length === 2);
+  const active = assertRetroViews(f, runId, 'running');
+  assert.notEqual(
+    object(active.state).claimId,
+    object(interrupted.state).claimId,
+  );
+  writeFileSync(`${pause}.release`, '继续');
+  assert.deepEqual(await firstQuery.result(), interrupted);
+  writeFileSync(join(f.checkout, 'retry-release'), '继续');
+  const report = await retroReport(f, runId);
+  assert.equal(report.claimId, object(active.state).claimId);
+  assert.equal(object(report.result).report, '并发查询期间补跑的正式报告');
+  assert.equal(retroExecutors(f).length, 2);
+});

@@ -43,6 +43,10 @@ export interface BackgroundView {
   state: BackgroundState | null;
   report: BackgroundReport | null;
 }
+/** 仅共享状态策略；请求入口、数据库事务与文件互斥仍分别核对。 */
+export function canClaimBackgroundRole(status: BackgroundView['status']) {
+  return ['none', 'interrupted', 'failed'].includes(status);
+}
 function missing(error: unknown) {
   return error instanceof Error && 'code' in error && error.code === 'ENOENT';
 }
@@ -125,7 +129,8 @@ export function backgroundStore(dataRoot: string, runId: string, role: string) {
       );
       try {
         if (!fstatSync(fd).isFile()) return 'unknown';
-        return tryLock(fd) ? 'interrupted' : 'running';
+        // 查询共享探测锁，避免其他查询被误认成持有排他锁的执行者。
+        return tryLock(fd, { shared: true }) ? 'interrupted' : 'running';
       } finally {
         closeSync(fd);
       }
@@ -191,8 +196,7 @@ export function backgroundStore(dataRoot: string, runId: string, role: string) {
     claim(settings: Record<string, unknown>) {
       return mutate(() => {
         const previous = view();
-        if (!['none', 'interrupted', 'failed'].includes(previous.status))
-          return null;
+        if (!canClaimBackgroundRole(previous.status)) return null;
         const lease = randomUUID();
         const fd = openSync(leasePath(lease), 'wx+', 0o600);
         try {
