@@ -188,10 +188,8 @@ async function execute(
     const prior = options.resumeRunId ? history.detail(runId) : null;
     if (options.resumeRunId && !prior)
       throw new InputError(`运行不存在：${runId}`);
-    if (
-      prior &&
-      (prior.status === 'completed' || prior.acceptance === 'failed')
-    )
+    const resumeMode = prior ? history.resumeMode(runId) : null;
+    if (prior && !resumeMode)
       throw new InputError('运行已结束或修复额度耗尽，请从当前文件创建新 run');
     if (prior) {
       summary.acceptance = prior.acceptance;
@@ -481,10 +479,13 @@ async function execute(
         observe(result);
       }
       if (options.workflow === 'build') {
+        // 验收已落盘的恢复固定使用已有轮次，当前配置不能重开业务修复。
         await delivery(
           options.workflow,
           options.request ?? '',
-          configuration.maxRepairRounds,
+          resumeMode === 'finalize'
+            ? Math.max(0, ...saved.map((item) => item.round))
+            : configuration.maxRepairRounds,
           {
             enteredRound: Math.max(0, ...saved.map((item) => item.round)),
             async reviewBase() {
@@ -606,6 +607,9 @@ async function execute(
   if (summary.status === 'interrupted' && summary.resume === null)
     summary.resume = `运行结束保存或资源释放失败，请先 sofa show ${runId} 核查；未结束的运行可 sofa resume ${runId}`;
   if (summary.status === 'interrupted' && summary.acceptance === 'failed')
-    summary.resume = '修复额度已耗尽，请从当前文件创建新 run';
+    summary.resume =
+      options.workflow === 'build'
+        ? `sofa resume ${runId}（仅重试收尾，不增加业务修复轮次）`
+        : '修复额度已耗尽，请从当前文件创建新 run';
   return summary;
 }

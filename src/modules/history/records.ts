@@ -11,6 +11,7 @@ import {
   events,
 } from './schema.js';
 import { createQueries } from './queries.js';
+import { runCompletionStore } from './completion.js';
 const now = () => new Date().toISOString();
 export function errorDetails(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
@@ -25,9 +26,45 @@ export function errorDetails(error: unknown): string {
 export function openHistory(path: string) {
   const storage = openDatabase(path),
     db = storage.db;
+  // 已验收 build 缺少成功收尾事实时，仅允许复用阶段并重试收尾。
+  function resumeMode(runId: string): 'continue' | 'finalize' | null {
+    const run = db.select().from(runs).where(eq(runs.id, runId)).get();
+    if (!run) return null;
+    if (
+      run.workflow === 'build' &&
+      (run.acceptance === 'passed' || run.acceptance === 'failed')
+    ) {
+      const acceptance = db
+        .select()
+        .from(stages)
+        .where(
+          and(
+            eq(stages.runId, runId),
+            eq(stages.key, 'acceptance'),
+            eq(stages.status, 'completed'),
+          ),
+        )
+        .get();
+      const execution = db
+        .select()
+        .from(executions)
+        .where(eq(executions.runId, runId))
+        .orderBy(desc(executions.attempt))
+        .get();
+      if (acceptance && execution) {
+        return runCompletionStore(dirname(path), runId).completed(execution.id)
+          ? null
+          : 'finalize';
+      }
+    }
+    return run.status === 'completed' || run.acceptance === 'failed'
+      ? null
+      : 'continue';
+  }
   return {
     ...createQueries(storage, dirname(path)),
     close: storage.close,
+    resumeMode: (runId: string) => storage.read(() => resumeMode(runId)),
     recordEvent(
       attemptId: string,
       event: {
@@ -79,12 +116,7 @@ export function openHistory(path: string) {
     },
     resume(input: { runId: string; executionId: string; config: unknown }) {
       storage.transaction(() => {
-        const run = db
-          .select()
-          .from(runs)
-          .where(eq(runs.id, input.runId))
-          .get();
-        if (!run || run.status === 'completed' || run.acceptance === 'failed')
+        if (!resumeMode(input.runId))
           throw new Error('运行已结束或修复额度耗尽，请创建新 run');
         const previous = db
           .select()

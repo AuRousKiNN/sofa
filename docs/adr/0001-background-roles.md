@@ -12,17 +12,19 @@ SQLite 中的运行终态在关闭写连接和释放工作区锁之前保存，�
 
 retro 首次认领及执行者准备输入时，都要求收尾工件与该运行最后一次执行匹配。已有后台认领或正式报告继续复用。缺少该工件的旧运行仍能查询，但即使数据库显示 completed，也无法确认最终收尾成功，因此拒绝新启动 retro 并明确说明原因。此决定仅影响 build 的最终收尾及 retro 准入，其他工作流的收尾合同保持不变。
 
+为使技术中断后的原运行仍能完成复盘，History 统一判定恢复方式，并在恢复写入事务中重新核对：build 已有完成的验收阶段、但没有与最后一次执行匹配的成功收尾记录时，允许恢复收尾，包括数据库已显示 completed 或验收为 failed 的情况。execution 追加执行尝试，沿用阶段复用与结果校验；交付循环的轮次上限固定为已有轮次，避免修改当前配置后给已耗尽额度的业务增加修复。成功后为新执行发布收尾记录，再允许 retro。已有匹配记录的终局仍拒绝恢复，其他工作流的恢复规则保持不变；旧版运行合同及缺少原始 retro 配置快照的兼容性限制不变。
+
 ## 影响范围
 
-| Module     | 职责和直接依赖变化                                                             |
-| ---------- | ------------------------------------------------------------------------------ |
-| console    | 增加 retro 请求和 show 复盘视图，新增依赖 retro                                |
-| retro      | 新增；依赖 background、history、settings、agents，负责运行资格、输入与报告语义 |
-| background | 新增；依赖 history、settings、commands、agents，负责一次性后台执行             |
-| history    | 新增角色工件读写；保持无其他 Module 依赖及原 schema                            |
-| execution  | build 全部资源收尾成功后通过 history 发布执行尝试的收尾事实                    |
-| settings   | 新增 retro 配置，保存启动时快照                                                |
-| agents     | 新增 retro 提示词与结果合同；支持历史线程全文读取、只读后台调用及跳过保护恢复  |
+| Module     | 职责和直接依赖变化                                                                 |
+| ---------- | ---------------------------------------------------------------------------------- |
+| console    | 增加 retro 请求和 show 复盘视图，新增依赖 retro                                    |
+| retro      | 新增；依赖 background、history、settings、agents，负责运行资格、输入与报告语义     |
+| background | 新增；依赖 history、settings、commands、agents，负责一次性后台执行                 |
+| history    | 新增角色工件读写；保持无其他 Module 依赖及原 schema                                |
+| execution  | build 全部资源收尾成功后通过 history 发布收尾事实，按 history 判定恢复未确认的收尾 |
+| settings   | 新增 retro 配置，保存启动时快照                                                    |
+| agents     | 新增 retro 提示词与结果合同；支持历史线程全文读取、只读后台调用及跳过保护恢复      |
 
 依赖约束同步于 `scripts/architecture.ts`；`src/background-main.ts` 仅组装一次性进程入口。execution 和 builtin 的交付循环保持现有职责，自动交接由后续任务接入。
 
