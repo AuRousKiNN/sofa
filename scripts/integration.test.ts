@@ -3399,6 +3399,100 @@ await test('retro CLI 恢复收尾后不受旧执行晚到发布影响', async (
   assert.equal(f.run('resume', runId).code, 2);
 });
 
+await test('retro CLI 首次请求跨越恢复时拒绝旧快照且不消耗认领', async (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('完成', '实现功能') },
+    { role: 'reviewer', output: review() },
+    {
+      role: 'retro',
+      output: {
+        summary: '完成',
+        report: '最新执行收尾后的报告。',
+        findings: [],
+      },
+    },
+  ]);
+  function start(args: string[], variable: string, name: string) {
+    const pause = join(f.root, name);
+    const child = spawn(process.execPath, [cli, ...args], {
+      cwd: f.checkout,
+      env: {
+        ...f.env,
+        NODE_OPTIONS: `--import=${resolve('scripts/fixtures/cleanup-failure.ts')}`,
+        [variable]: pause,
+      },
+    });
+    let stdout = '',
+      stderr = '';
+    child.stdout.on('data', (data: Buffer) => {
+      stdout += data.toString();
+    });
+    child.stderr.on('data', (data: Buffer) => {
+      stderr += data.toString();
+    });
+    const closed = once(child, 'close');
+    t.after(async () => {
+      if (child.exitCode === null) child.kill('SIGKILL');
+      await closed;
+    });
+    return {
+      async ready() {
+        for (let i = 0; i < 500 && !existsSync(`${pause}.ready`); i++)
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.ok(existsSync(`${pause}.ready`), stderr);
+      },
+      release() {
+        writeFileSync(`${pause}.release`, '继续');
+      },
+      async result() {
+        const result: unknown[] = await closed;
+        return { code: result[0], stdout, stderr };
+      },
+    };
+  }
+  const original = start(
+    ['build', '实施任务'],
+    'SOFA_FIXTURE_COMPLETION_PAUSE',
+    'original',
+  );
+  await original.ready();
+  const runId = String(object(array(f.run('runs').raw)[0]).id);
+  const request = start(
+    ['retro', runId],
+    'SOFA_FIXTURE_RETRO_PAUSE',
+    'request',
+  );
+  await request.ready();
+  const resume = start(
+    ['resume', runId],
+    'SOFA_FIXTURE_RESUME_PAUSE',
+    'resume',
+  );
+  await resume.ready();
+  // retro 已读到 A；B 已追加 running 执行，此时才允许 A 发布成功事实。
+  assert.equal(f.run('show', runId).data.status, 'running');
+  original.release();
+  assert.equal((await original.result()).code, 0);
+  request.release();
+  const rejected = await request.result();
+  assert.equal(rejected.code, 2, rejected.stderr);
+  assert.match(rejected.stderr, /成功收尾/);
+  assert.equal(f.run('show', runId, '--retro').data.status, 'none');
+  resume.release();
+  assert.equal((await resume.result()).code, 0);
+  let shown = f.run('retro', runId);
+  assert.equal(shown.code, 0, shown.stderr);
+  for (let i = 0; i < 100 && shown.data.status !== 'reported'; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    shown = f.run('show', runId, '--retro', '--json');
+  }
+  assert.equal(shown.data.status, 'reported', JSON.stringify(shown.data));
+  assert.equal(
+    object(object(shown.data.report).result).report,
+    '最新执行收尾后的报告。',
+  );
+});
+
 await test('retro CLI 拒绝技术中断，原运行恢复并成功收尾后允许执行', async (t) => {
   const f = setup(t, [
     { role: 'builder', threadId: 'before-resume', fail: true },

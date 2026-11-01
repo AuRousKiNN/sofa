@@ -151,8 +151,9 @@ export async function requestRetro(options: {
     await requestBackgroundRole({
       ...options,
       role: 'retro',
-      settings() {
-        const config = run.executions[0]?.config;
+      settings(current) {
+        eligible(current);
+        const config = current.executions[0]?.config;
         if (
           !config ||
           typeof config !== 'object' ||
@@ -165,7 +166,7 @@ export async function requestRetro(options: {
             '原运行缺少已校验的 retro 配置快照；不能使用当前工作区配置，请创建新 build',
           );
         const snapshot = settings(config.roles.retro);
-        confirmHostCompletion(options.dataRoot, run);
+        confirmHostCompletion(options.dataRoot, current);
         return snapshot;
       },
     }),

@@ -7,6 +7,43 @@ function completionFile(path: fs.PathLike) {
   return /\/host-completed(?:\.[\w-]+)?\.json$/.test(String(path));
 }
 
+function pauseUntilReleased(path: string) {
+  fs.writeFileSync(`${path}.ready`, '等待放行');
+  const deadline = Date.now() + 30000;
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  while (!fs.existsSync(`${path}.release`)) {
+    if (Date.now() > deadline) throw new Error('等待进程放行超时');
+    Atomics.wait(wait, 0, 0, 20);
+  }
+}
+
+const retroPause = process.env.SOFA_FIXTURE_RETRO_PAUSE;
+if (process.argv[2] === 'retro' && retroPause) {
+  const lstat = fs.lstatSync;
+  let paused = false;
+  Object.defineProperty(fs, 'lstatSync', {
+    value: (...args: Parameters<typeof lstat>) => {
+      if (!paused && String(args[0]).endsWith('/retro')) {
+        paused = true;
+        pauseUntilReleased(retroPause);
+      }
+      return lstat(...args);
+    },
+  });
+  syncBuiltinESMExports();
+}
+
+const resumePause = process.env.SOFA_FIXTURE_RESUME_PAUSE;
+if (process.argv[2] === 'resume' && resumePause) {
+  const mkdir = fs.mkdirSync;
+  fs.mkdirSync = (...args: Parameters<typeof mkdir>) => {
+    if (/\/runs\/[\w-]+$/.test(String(args[0])))
+      pauseUntilReleased(resumePause);
+    return mkdir(...args);
+  };
+  syncBuiltinESMExports();
+}
+
 if (['build', 'resume'].includes(process.argv[2] ?? '')) {
   if (process.env.SOFA_FIXTURE_CLEANUP_FAILURE === 'database') {
     // eslint-disable-next-line @typescript-eslint/unbound-method -- 保留原生方法，包装后通过 call 传回实际数据库作为 this。
@@ -49,13 +86,7 @@ if (['build', 'resume'].includes(process.argv[2] ?? '')) {
     const rename = fs.renameSync;
     fs.renameSync = (source, target) => {
       if (completionFile(target)) {
-        fs.writeFileSync(`${pause}.ready`, '等待发布');
-        const deadline = Date.now() + 30000;
-        const wait = new Int32Array(new SharedArrayBuffer(4));
-        while (!fs.existsSync(`${pause}.release`)) {
-          if (Date.now() > deadline) throw new Error('等待收尾发布放行超时');
-          Atomics.wait(wait, 0, 0, 20);
-        }
+        pauseUntilReleased(pause);
       }
       rename(source, target);
     };

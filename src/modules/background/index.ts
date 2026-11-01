@@ -19,7 +19,7 @@ export async function requestBackgroundRole(options: {
   runId: string;
   role: Role;
   worker: string;
-  settings(): AgentSettings;
+  settings(run: Run): AgentSettings;
 }) {
   const store = openBackgroundStore(
     options.dataRoot,
@@ -28,7 +28,7 @@ export async function requestBackgroundRole(options: {
   );
   const existing = store.view();
   if (existing.status !== 'none') return existing;
-  const state = store.claim({ ...options.settings() });
+  const state = store.claim((run) => ({ ...options.settings(run) }));
   if (!state) return store.view();
   try {
     await new Promise<void>((resolve, reject) => {

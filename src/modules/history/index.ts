@@ -1,5 +1,7 @@
 import { join } from 'node:path';
-import { openHistoryReader } from './queries.js';
+import { openHistoryReader, createQueries } from './queries.js';
+import type { HistoryReader } from './queries.js';
+import { openDatabase } from './database.js';
 import { backgroundStore } from './background.js';
 import { runCompletionStore } from './completion.js';
 import { HistoryQueryError } from './logs.js';
@@ -33,8 +35,36 @@ export function openBackgroundStore(
   try {
     if (!reader.detail(runId))
       throw new HistoryQueryError('run_not_found', `运行不存在：${runId}`);
-    return backgroundStore(dataRoot, runId, role);
   } finally {
     reader.close();
   }
+  const store = backgroundStore(dataRoot, runId, role);
+  return {
+    ...store,
+    claim(
+      settings: (
+        run: NonNullable<ReturnType<HistoryReader['detail']>>,
+      ) => Record<string, unknown>,
+    ) {
+      const storage = openDatabase(join(dataRoot, 'sofa.db'));
+      try {
+        // 与 resume 的 BEGIN IMMEDIATE 串行：资格核对和首次发布之间不能追加执行。
+        return storage.transaction(() => {
+          if (store.view().status !== 'none') return null;
+          const run = createQueries(
+            { db: storage.db, read: (action) => action() },
+            dataRoot,
+          ).detail(runId);
+          if (!run)
+            throw new HistoryQueryError(
+              'run_not_found',
+              `运行不存在：${runId}`,
+            );
+          return store.claim(settings(run));
+        });
+      } finally {
+        storage.close();
+      }
+    },
+  };
 }
