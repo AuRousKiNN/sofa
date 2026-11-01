@@ -29,6 +29,10 @@ interface Step {
     string,
     Record<string, { result?: unknown; error?: unknown }>
   >;
+  evidenceChildren?: Record<
+    string,
+    Record<string, { result?: unknown; error?: unknown }>
+  >;
 }
 // 夹具文件由集成测试生成；生产输入校验由真实 CLI 执行。
 const steps = JSON.parse(
@@ -54,6 +58,10 @@ lines.on('line', (line) => {
     params: {
       itemsView?: string;
       cursor?: string;
+      parentThreadId?: string;
+      archived?: boolean;
+      sourceKinds?: string[];
+      modelProviders?: string[];
       capabilities?: { experimentalApi?: boolean };
       serviceTier?: string;
       threadId?: string;
@@ -130,6 +138,30 @@ lines.on('line', (line) => {
         approvalsReviewer:
           step.approvalsReviewer ?? message.params.approvalsReviewer ?? 'user',
       },
+    });
+  }
+  if (message.method === 'thread/list') {
+    appendFileSync(
+      process.env.SOFA_TRACE ?? '',
+      JSON.stringify({ role, method: message.method, ...message.params }) +
+        '\n',
+    );
+    if (
+      !experimentalApi ||
+      !message.params.parentThreadId ||
+      !message.params.sourceKinds?.includes('subAgentThreadSpawn') ||
+      message.params.modelProviders?.length !== 0
+    )
+      throw new Error(
+        '后代查询必须启用实验能力并指定父线程、子 agent 来源及全部 provider',
+      );
+    const page =
+      step?.evidenceChildren?.[message.params.parentThreadId]?.[
+        `${message.params.archived ? 'archived' : 'active'}:${message.params.cursor ?? 'first'}`
+      ];
+    send({
+      id: message.id,
+      ...(page ?? { result: { data: [], nextCursor: null } }),
     });
   }
   if (message.method === 'thread/turns/list') {

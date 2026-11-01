@@ -22,7 +22,7 @@ import type { ProtectionReport } from './protection.js';
 import { contracts, object, parseResult, text } from './results.js';
 import type { RoleResult } from './results.js';
 import { inspectTurns } from './evidence.js';
-import type { SessionEvidence } from './evidence.js';
+import type { SessionEvidence, SessionOrigin } from './evidence.js';
 export { safePath } from './protection.js';
 export type { RoleResult, RetroResult } from './results.js';
 export { validateResult } from './results.js';
@@ -116,6 +116,7 @@ export async function callAgent(options: {
   request: string;
   resumeThreadId?: string;
   evidenceThreads?: string[];
+  excludedEvidenceThreads?: string[];
   background?: boolean;
   settings: AgentSettings;
   protectedPaths: string[];
@@ -250,18 +251,40 @@ export async function callAgent(options: {
         gaps: [],
       };
       record.evidence = evidence;
-      const remaining = [...options.evidenceThreads];
+      const excluded = new Set(options.excludedEvidenceThreads);
+      if (record.threadId) excluded.add(record.threadId);
+      const threads = new Map<string, SessionEvidence['threads'][number]>();
+      const remaining: SessionEvidence['threads'] = [];
+      function include(threadId: string, origin?: SessionOrigin) {
+        if (excluded.has(threadId)) return;
+        let thread = threads.get(threadId);
+        if (!thread) {
+          thread = { threadId, turns: [], origins: [] };
+          threads.set(threadId, thread);
+          evidence.threads.push(thread);
+          remaining.push(thread);
+        }
+        if (
+          origin &&
+          !thread.origins.some(
+            (known) => JSON.stringify(known) === JSON.stringify(origin),
+          )
+        )
+          thread.origins.push(origin);
+      }
+      for (const threadId of options.evidenceThreads) include(threadId);
+      let childrenUnsupported = false;
       function next() {
-        const threadId = remaining.shift();
-        if (!threadId) {
+        const entry = remaining.shift();
+        if (!entry) {
           save();
           turn(
             `${options.request}\n实际读取的 Codex 会话正文与缺口：\n${JSON.stringify(evidence)}`,
           );
           return;
         }
-        const thread = { threadId, turns: [] as unknown[] };
-        evidence.threads.push(thread);
+        const thread = entry;
+        const { threadId } = thread;
         const readableBefore = evidence.readableItems;
         function completeThread() {
           if (evidence.readableItems === readableBefore)
@@ -306,6 +329,7 @@ export async function callAgent(options: {
                   thread.threadId,
                   turns,
                   thread.turns.length,
+                  include,
                 );
                 thread.turns.push(...turns);
                 save();
@@ -334,7 +358,87 @@ export async function callAgent(options: {
             unreadable,
           );
         }
-        page();
+        function children(
+          archived: boolean,
+          cursor?: string,
+          seen = new Set<string>(),
+        ) {
+          function done() {
+            if (!archived && !childrenUnsupported) children(true);
+            else page();
+          }
+          function unavailable(cause: unknown) {
+            if (
+              cause !== null &&
+              typeof cause === 'object' &&
+              'code' in cause &&
+              cause.code === -32601
+            )
+              childrenUnsupported = true;
+            evidence.gaps.push(
+              `${threadId}：${childrenUnsupported ? '能力限制：Codex 缺少 thread/list 子会话枚举接口' : '子会话元数据读取失败'} archived=${archived} cursor=${cursor ?? 'first'} ${cause instanceof Error ? cause.message : JSON.stringify(cause)}`,
+            );
+            done();
+          }
+          request(
+            'thread/list',
+            {
+              parentThreadId: threadId,
+              sourceKinds: [
+                'subAgent',
+                'subAgentReview',
+                'subAgentCompact',
+                'subAgentThreadSpawn',
+                'subAgentOther',
+              ],
+              modelProviders: [],
+              archived,
+              limit: 100,
+              ...(cursor ? { cursor } : {}),
+            },
+            (value) => {
+              try {
+                const result = object(value);
+                if (!Array.isArray(result.data))
+                  throw new Error('字段缺失 threads.data');
+                for (const [index, value] of result.data.entries()) {
+                  try {
+                    const metadata = object(value);
+                    const childId = text(metadata.id, 'thread.id');
+                    if (metadata.parentThreadId === threadId)
+                      include(childId, {
+                        kind: 'parentThreadId',
+                        parentThreadId: threadId,
+                        metadata,
+                      });
+                    else if (
+                      metadata.parentThreadId !== null &&
+                      typeof metadata.parentThreadId !== 'string'
+                    )
+                      throw new Error('字段缺失或无效 parentThreadId');
+                  } catch (cause) {
+                    evidence.gaps.push(
+                      `${threadId}：子会话元数据 archived=${archived} cursor=${cursor ?? 'first'} data[${index}] 无法确认归属 ${String(cause)}`,
+                    );
+                  }
+                }
+                if (result.nextCursor === null) done();
+                else {
+                  const nextCursor = text(result.nextCursor, 'nextCursor');
+                  if (seen.has(nextCursor))
+                    throw new Error('子会话分页游标重复');
+                  seen.add(nextCursor);
+                  children(archived, nextCursor, seen);
+                }
+              } catch (cause) {
+                unavailable(cause);
+              }
+            },
+            unavailable,
+          );
+        }
+        if (childrenUnsupported) page();
+        else children(false);
       }
       next();
     }

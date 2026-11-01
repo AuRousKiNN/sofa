@@ -2869,12 +2869,12 @@ async function retroReport(f: ReturnType<typeof setup>, runId: string) {
   return object(shown.data.report);
 }
 
-await test('retro CLI 跨修复和恢复归并线程并引用后续页，排除其他运行', async (t) => {
+await test('retro CLI 跨修复和恢复纳入成功创建的子会话并排除通信对象及其他运行', async (t) => {
   const ref = { threadId: 'U', turnId: 'later-turn', itemId: 'tool-error' };
   const report = {
     summary: '工具错误需要检查',
     report:
-      '后续页的工具错误可由自动检查提前发现。T 的条目仅归属线程，不推断属于 A 或 B。',
+      '后续页的工具错误可由自动检查提前发现。T 的条目仅归属线程，不推断属于 A 或 B；已确认子会话 C 的正文不可读。',
     findings: [
       { severity: 'high', finding: '增加确定性检查', evidence: [ref] },
     ],
@@ -2895,6 +2895,13 @@ await test('retro CLI 跨修复和恢复归并线程并引用后续页，排除�
       role: 'retro',
       threadId: 'retro-self',
       output: report,
+      evidenceChildren: {
+        T: {
+          'active:first': {
+            error: { code: -32601, message: '旧版没有子会话枚举接口' },
+          },
+        },
+      },
       evidencePages: {
         T: {
           first: {
@@ -2908,12 +2915,40 @@ await test('retro CLI 跨修复和恢复归并线程并引用后续页，排除�
                       type: 'agentMessage',
                       text: '共享上下文',
                     },
+                    ...[
+                      ['spawn-c', 'spawnAgent', 'completed', 'C'],
+                      ['spawn-c-again', 'spawnAgent', 'completed', 'C'],
+                      ['send', 'sendInput', 'completed', 'communication-only'],
+                      ['wait', 'wait', 'completed', 'communication-only'],
+                      ['failed-spawn', 'spawnAgent', 'failed', 'failed-child'],
+                      [
+                        'pending-spawn',
+                        'spawnAgent',
+                        'inProgress',
+                        'pending-child',
+                      ],
+                      ['spawn-self', 'spawnAgent', 'completed', 'retro-self'],
+                      ['spawn-other', 'spawnAgent', 'completed', 'unrelated'],
+                    ].map(([id, tool, status, child]) => ({
+                      id,
+                      type: 'collabAgentToolCall',
+                      tool,
+                      status,
+                      senderThreadId: 'T',
+                      receiverThreadIds: [child],
+                      agentsStates: {
+                        [String(child)]: { status: 'completed' },
+                      },
+                    })),
                   ],
                 },
               ],
               nextCursor: null,
             },
           },
+        },
+        C: {
+          first: { error: { code: -32000, message: '子会话正文不可读取' } },
         },
         U: {
           first: {
@@ -2979,11 +3014,12 @@ await test('retro CLI 跨修复和恢复归并线程并引用后续页，排除�
   const actual = await retroReport(f, runId);
   assert.deepEqual(actual.result, { role: 'retro', ...report });
   const evidence = object(actual.evidence);
-  assert.equal(evidence.coverage, 'complete');
-  assert.deepEqual(evidence.gaps, []);
+  assert.equal(evidence.coverage, 'partial');
+  assert.match(JSON.stringify(evidence.gaps), /C.*正文不可读/);
+  assert.match(JSON.stringify(evidence.gaps), /能力限制.*thread\/list/);
   assert.deepEqual(
     array(evidence.threads).map((value) => object(value).threadId),
-    ['T', 'U'],
+    ['T', 'U', 'C'],
   );
   for (const thread of array(evidence.threads).map(object)) {
     assert.deepEqual(
@@ -2999,11 +3035,25 @@ await test('retro CLI 跨修复和恢复归并线程并引用后续页，排除�
         })),
     );
   }
+  assert.deepEqual(object(array(evidence.threads)[2]).origins, [
+    {
+      kind: 'spawnAgent',
+      parentThreadId: 'T',
+      turnId: 'shared-turn',
+      itemId: 'spawn-c',
+    },
+    {
+      kind: 'spawnAgent',
+      parentThreadId: 'T',
+      turnId: 'shared-turn',
+      itemId: 'spawn-c-again',
+    },
+  ]);
   assert.equal(array(object(array(evidence.threads)[0]).attempts).length, 3);
   assert.equal(array(object(array(evidence.threads)[1]).attempts).length, 2);
   assert.deepEqual(
     array(evidence.contents).map((value) => object(value).threadId),
-    ['T', 'U'],
+    ['T', 'U', 'C'],
   );
   assert.ok(
     array(evidence.references).some(
@@ -3028,14 +3078,280 @@ await test('retro CLI 跨修复和恢复归并线程并引用后续页，排除�
       ['T', null, 'full'],
       ['U', null, 'full'],
       ['U', 'page-2', 'full'],
+      ['C', null, 'full'],
     ],
   );
   const input = JSON.stringify(
     trace.find((value) => value.role === 'retro' && value.input),
   );
   assert.match(input, /tool-error/);
-  assert.doesNotMatch(input, /unrelated/);
+  assert.match(input, /子会话正文不可读取/);
   assert.equal(f.git('status', '--porcelain'), '');
+});
+
+await test('retro CLI 沿分页父子元数据递归调查并保留归属，重复及循环不重复读取', async (t) => {
+  const child = { id: 'C', parentThreadId: 'T', cwd: '/delegated-checkout' };
+  const archived = { id: 'archived-child', parentThreadId: 'T' };
+  const grandchild = { id: 'G', parentThreadId: 'C' };
+  const cycle = { id: 'T', parentThreadId: 'G' };
+  const ref = { threadId: 'G', turnId: 'child-turn', itemId: 'child-message' };
+  const collab = (
+    id: string,
+    tool: string,
+    senderThreadId: string,
+    receiver: string,
+  ) => ({
+    id,
+    type: 'collabAgentToolCall',
+    tool,
+    status: 'completed',
+    senderThreadId,
+    receiverThreadIds: [receiver],
+    agentsStates: { [receiver]: { status: 'completed' } },
+  });
+  const f = setup(t, [
+    { role: 'builder', threadId: 'T', output: builder('完成', '实现') },
+    { role: 'reviewer', threadId: 'T', output: review() },
+    {
+      role: 'builder',
+      threadId: 'later-run',
+      output: builder('后续运行', '实现'),
+    },
+    { role: 'reviewer', threadId: 'later-run', output: review() },
+    {
+      role: 'retro',
+      threadId: 'retro-self',
+      evidenceChildren: {
+        T: {
+          'active:first': {
+            result: { data: [], nextCursor: 'children-page-2' },
+          },
+          'active:children-page-2': {
+            result: {
+              data: [
+                child,
+                child,
+                { id: 'retro-self', parentThreadId: 'T' },
+                { id: 'later-run', parentThreadId: 'T' },
+                { id: 'communication-only', parentThreadId: 'someone-else' },
+                { id: 'fork-only', parentThreadId: null, forkedFromId: 'T' },
+              ],
+              nextCursor: null,
+            },
+          },
+          'archived:first': { result: { data: [archived], nextCursor: null } },
+        },
+        C: {
+          'active:first': { result: { data: [grandchild], nextCursor: null } },
+        },
+        G: { 'active:first': { result: { data: [cycle], nextCursor: null } } },
+      },
+      evidencePages: {
+        T: {
+          first: {
+            result: {
+              data: [
+                {
+                  id: 'parent-turn',
+                  items: [
+                    collab('spawn-child', 'spawnAgent', 'T', 'C'),
+                    collab('send', 'sendMessage', 'T', 'communication-only'),
+                    collab('wait', 'wait', 'T', 'communication-only'),
+                    collab(
+                      'spoofed-sender',
+                      'spawnAgent',
+                      'someone-else',
+                      'unowned',
+                    ),
+                    {
+                      id: 'activity-only',
+                      type: 'subAgentActivity',
+                      kind: 'running',
+                      agentThreadId: 'activity-only-child',
+                      agentPath: '/root/child',
+                    },
+                  ],
+                },
+              ],
+              nextCursor: null,
+            },
+          },
+        },
+        C: {
+          first: {
+            result: {
+              data: [
+                {
+                  id: 'nested-turn',
+                  items: [collab('spawn-grandchild', 'spawnAgent', 'C', 'G')],
+                },
+              ],
+              nextCursor: null,
+            },
+          },
+        },
+        G: {
+          first: {
+            result: {
+              data: [
+                {
+                  id: 'child-turn',
+                  items: [
+                    {
+                      id: 'child-message',
+                      type: 'agentMessage',
+                      text: '后代发现缺少确定性检查',
+                    },
+                  ],
+                },
+              ],
+              nextCursor: null,
+            },
+          },
+        },
+        'archived-child': {
+          first: {
+            result: {
+              data: [
+                {
+                  id: 'archived-turn',
+                  items: [
+                    {
+                      id: 'archived-message',
+                      type: 'agentMessage',
+                      text: '已归档委派工作',
+                    },
+                  ],
+                },
+              ],
+              nextCursor: null,
+            },
+          },
+        },
+      },
+      output: {
+        summary: '调查后代',
+        report: '后代 G 的工作表明应增加检查。',
+        findings: [{ severity: 'high', finding: '增加检查', evidence: [ref] }],
+      },
+    },
+  ]);
+  const built = f.run('build', '原任务');
+  assert.equal(built.code, 0, built.stderr);
+  assert.equal(f.run('build', '后续任务').code, 0);
+  const actual = await retroReport(f, String(built.data.runId));
+  const evidence = object(actual.evidence);
+  assert.equal(evidence.coverage, 'complete');
+  assert.deepEqual(evidence.gaps, []);
+  assert.deepEqual(
+    array(evidence.threads).map((value) => object(value).threadId),
+    ['T', 'C', 'archived-child', 'G'],
+  );
+  const threads = new Map(
+    array(evidence.threads).map((value) => {
+      const entry = object(value);
+      return [entry.threadId, entry];
+    }),
+  );
+  assert.deepEqual(threads.get('C')?.origins, [
+    { kind: 'parentThreadId', parentThreadId: 'T', metadata: child },
+    {
+      kind: 'spawnAgent',
+      parentThreadId: 'T',
+      turnId: 'parent-turn',
+      itemId: 'spawn-child',
+    },
+  ]);
+  assert.deepEqual(threads.get('G')?.origins, [
+    { kind: 'parentThreadId', parentThreadId: 'C', metadata: grandchild },
+    {
+      kind: 'spawnAgent',
+      parentThreadId: 'C',
+      turnId: 'nested-turn',
+      itemId: 'spawn-grandchild',
+    },
+  ]);
+  assert.deepEqual(threads.get('archived-child')?.origins, [
+    { kind: 'parentThreadId', parentThreadId: 'T', metadata: archived },
+  ]);
+  assert.deepEqual(threads.get('T')?.origins, [
+    { kind: 'parentThreadId', parentThreadId: 'G', metadata: cycle },
+  ]);
+  assert.deepEqual(threads.get('C')?.attempts, []);
+  assert.deepEqual(object(array(object(actual.result).findings)[0]).evidence, [
+    ref,
+  ]);
+  assert.ok(
+    array(evidence.references).some(
+      (value) => JSON.stringify(value) === JSON.stringify(ref),
+    ),
+  );
+  const trace = readFileSync(f.trace, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => object(JSON.parse(line)));
+  assert.deepEqual(
+    trace
+      .filter((value) => value.method === 'thread/turns/list')
+      .map((value) => value.threadId),
+    ['T', 'C', 'archived-child', 'G'],
+  );
+  assert.deepEqual(
+    array(evidence.contents).map((value) => object(value).threadId),
+    ['T', 'C', 'archived-child', 'G'],
+  );
+  assert.equal(f.git('status', '--porcelain'), '');
+});
+
+await test('retro CLI 子会话元数据损坏和分页中断保留同页归属及可读正文', async (t) => {
+  const child = { id: 'C', parentThreadId: 'T' };
+  const f = setup(t, [
+    { role: 'builder', threadId: 'T', output: builder('完成', '实现') },
+    { role: 'reviewer', threadId: 'T', output: review() },
+    {
+      role: 'retro',
+      threadId: 'retro-self',
+      evidenceChildren: {
+        T: {
+          'active:first': {
+            result: {
+              data: [{ parentThreadId: 'T' }, child],
+              nextCursor: 'broken-children-page',
+            },
+          },
+          'active:broken-children-page': {
+            error: { code: -32000, message: '子会话索引读取中断' },
+          },
+        },
+      },
+      output: {
+        summary: '部分调查',
+        report: '子会话元数据存在缺口，仅据可读正文调查。',
+        findings: [],
+      },
+    },
+  ]);
+  const built = f.run('build', '实施');
+  assert.equal(built.code, 0, built.stderr);
+  const actual = await retroReport(f, String(built.data.runId));
+  const evidence = object(actual.evidence);
+  assert.deepEqual(
+    array(evidence.threads).map((value) => object(value).threadId),
+    ['T', 'C'],
+  );
+  assert.deepEqual(object(array(evidence.threads)[1]).origins, [
+    { kind: 'parentThreadId', parentThreadId: 'T', metadata: child },
+  ]);
+  assert.equal(evidence.coverage, 'partial');
+  assert.match(JSON.stringify(evidence.gaps), /T.*thread.id/);
+  assert.match(
+    JSON.stringify(evidence.gaps),
+    /T.*broken-children-page.*子会话索引读取中断/,
+  );
+  assert.deepEqual(
+    array(evidence.references).map((value) => object(value).threadId),
+    ['T', 'C'],
+  );
 });
 
 await test('retro CLI 分页中断保留已读正文并说明中断游标', async (t) => {
@@ -3501,7 +3817,7 @@ await test('retro CLI 合法工具操作与结构化正文在字段校验后仍�
     {
       id: 'collab',
       type: 'collabAgentToolCall',
-      tool: 'spawnAgent',
+      tool: 'sendInput',
       status: 'completed',
       senderThreadId: 'source',
       receiverThreadIds: ['child'],

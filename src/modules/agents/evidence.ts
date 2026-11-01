@@ -1,7 +1,19 @@
 import { readableItem } from './evidence-items.js';
 
+export type SessionOrigin =
+  | {
+      kind: 'spawnAgent';
+      parentThreadId: string;
+      turnId: string;
+      itemId: string;
+    }
+  | {
+      kind: 'parentThreadId';
+      parentThreadId: string;
+      metadata: Record<string, unknown>;
+    };
 export interface SessionEvidence {
-  threads: { threadId: string; turns: unknown[] }[];
+  threads: { threadId: string; turns: unknown[]; origins: SessionOrigin[] }[];
   references: { threadId: string; turnId: string; itemId: string }[];
   readableItems: number;
   gaps: string[];
@@ -20,6 +32,7 @@ export function inspectTurns(
   threadId: string,
   turns: unknown[],
   offset: number,
+  spawned: (threadId: string, origin: SessionOrigin) => void,
 ) {
   for (const [index, value] of turns.entries()) {
     const turn = record(value);
@@ -47,8 +60,24 @@ export function inspectTurns(
         continue;
       }
       evidence.readableItems++;
-      if (turnId && itemId)
+      if (turnId && itemId) {
         evidence.references.push({ threadId, turnId, itemId });
+        if (
+          item?.type === 'collabAgentToolCall' &&
+          item.tool === 'spawnAgent' &&
+          item.status === 'completed' &&
+          item.senderThreadId === threadId &&
+          Array.isArray(item.receiverThreadIds)
+        )
+          for (const child of item.receiverThreadIds)
+            if (id(child))
+              spawned(child, {
+                kind: 'spawnAgent',
+                parentThreadId: threadId,
+                turnId,
+                itemId,
+              });
+      }
     }
   }
 }
