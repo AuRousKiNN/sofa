@@ -5,7 +5,7 @@ import {
   requestBackgroundRole,
   executeBackgroundRole,
 } from '../background/index.js';
-import { openHistoryReader } from '../history/index.js';
+import { openHistoryReader, openRunCompletionStore } from '../history/index.js';
 import type { HistoryReader, BackgroundView } from '../history/index.js';
 import { InputError } from '../settings/index.js';
 import { validateResult } from '../agents/index.js';
@@ -63,6 +63,16 @@ function eligible(run: Run) {
   )
     throw new InputError(
       '仅已成功收尾且实现验收通过或业务修复轮次耗尽的 build 可请求 retro',
+    );
+}
+function confirmHostCompletion(dataRoot: string, run: Run) {
+  if (
+    !openRunCompletionStore(dataRoot, run.id).completed(
+      run.executions.at(-1)?.id ?? '',
+    )
+  )
+    throw new InputError(
+      '原运行缺少成功收尾记录，无法确认 retro 执行资格；不能仅凭数据库 completed 状态启动复盘',
     );
 }
 function readRun(dataRoot: string, runId: string) {
@@ -154,7 +164,9 @@ export async function requestRetro(options: {
           throw new InputError(
             '原运行缺少已校验的 retro 配置快照；不能使用当前工作区配置，请创建新 build',
           );
-        return settings(config.roles.retro);
+        const snapshot = settings(config.roles.retro);
+        confirmHostCompletion(options.dataRoot, run);
+        return snapshot;
       },
     }),
   );
@@ -170,6 +182,7 @@ export function executeRetro(options: {
     settings,
     prepare(run) {
       eligible(run);
+      confirmHostCompletion(options.dataRoot, run);
       const evidence = sources(run);
       return {
         evidenceThreads: evidence.threads.map((thread) => thread.threadId),

@@ -19,7 +19,11 @@ import { tmpdir } from 'node:os';
 import { join, resolve, relative, isAbsolute } from 'node:path';
 import { loadConfiguration, InputError } from '../settings/index.js';
 import { acquireCheckout } from '../locking/index.js';
-import { openHistory, errorDetails } from '../history/index.js';
+import {
+  openHistory,
+  openRunCompletionStore,
+  errorDetails,
+} from '../history/index.js';
 import type { History } from '../history/index.js';
 import {
   createCommandScope,
@@ -574,6 +578,20 @@ async function execute(
     } catch (cause) {
       summary.status = 'interrupted';
       summary.cleanupErrors.push(`释放锁失败：${errorDetails(cause)}`);
+    }
+    if (
+      started &&
+      options.workflow === 'build' &&
+      summary.status === 'completed'
+    ) {
+      try {
+        openRunCompletionStore(options.dataRoot, runId).complete(executionId);
+      } catch (cause) {
+        summary.status = 'interrupted';
+        summary.cleanupErrors.push(
+          `保存成功收尾记录失败：${errorDetails(cause)}`,
+        );
+      }
     }
   }
   if (startupFailure) {

@@ -3150,6 +3150,59 @@ await test('retro CLI 对修复耗尽的成功收尾 build 可执行，并保留
   assert.equal(object(regular.data.retro).status, 'failed');
 });
 
+await test('retro CLI 拒绝最终资源收尾或收尾记录发布失败的 build', async (t) => {
+  for (const failure of ['database', 'lock', 'completion']) {
+    await t.test(failure, (t) => {
+      const f = setup(t, [
+        { role: 'builder', output: builder('完成', '实现功能') },
+        { role: 'reviewer', output: review() },
+      ]);
+      Object.assign(f.env, {
+        NODE_OPTIONS: `--import=${resolve('scripts/fixtures/cleanup-failure.ts')}`,
+        SOFA_FIXTURE_CLEANUP_FAILURE: failure,
+      });
+      const built = f.run('build', '实施任务');
+      assert.equal(built.code, 1, built.stderr);
+      assert.equal(built.data.status, 'interrupted');
+      assert.equal(built.data.acceptance, 'passed');
+      assert.match(JSON.stringify(built.data.cleanupErrors), /注入.*失败/);
+      const runId = String(built.data.runId);
+      const requested = f.run('retro', runId);
+      assert.equal(requested.code, 2, requested.stderr);
+      assert.match(requested.stderr, /成功收尾/);
+      assert.equal(f.run('show', runId, '--retro').data.status, 'none');
+    });
+  }
+});
+
+await test('retro CLI 对缺少或不匹配当前执行的收尾记录明确拒绝，查询仍兼容', (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('完成', '实现功能') },
+    { role: 'reviewer', output: review() },
+  ]);
+  const built = f.run('build', '实施任务');
+  assert.equal(built.code, 0, built.stderr);
+  const runId = String(built.data.runId);
+  const path = join(f.home, '.sofa', 'runs', runId, 'host-completed.json');
+  const completion = object(JSON.parse(readFileSync(path, 'utf8')));
+  const shown = f.run('show', runId);
+  assert.equal(
+    completion.executionId,
+    object(array(shown.data.executions).at(-1)).id,
+  );
+  writeFileSync(
+    path,
+    JSON.stringify({ ...completion, executionId: 'prior-execution' }),
+  );
+  assert.equal(f.run('retro', runId).code, 2);
+  rmSync(path);
+  const requested = f.run('retro', runId);
+  assert.equal(requested.code, 2, requested.stderr);
+  assert.match(requested.stderr, /缺少成功收尾记录/);
+  assert.equal(f.run('show', runId, '--retro').data.status, 'none');
+  assert.equal(f.run('show', runId).data.acceptance, 'passed');
+});
+
 await test('retro CLI 拒绝技术中断，原运行恢复并成功收尾后允许执行', async (t) => {
   const f = setup(t, [
     { role: 'builder', threadId: 'before-resume', fail: true },
