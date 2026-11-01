@@ -3210,6 +3210,169 @@ await test('retro CLI 正文全不可读仍有可查询的取证缺口报告', a
   assert.deepEqual(object(report.result).findings, []);
 });
 
+await test('retro CLI 空 reasoning 不充当可读正文或引用，并区分合法空值与字段错误', async (t) => {
+  for (const [name, reasoning, visible, coverage, invalid] of [
+    ['空数组', { summary: [], content: [] }, false, 'unreadable', false],
+    ['默认空数组', {}, false, 'unreadable', false],
+    ['空白正文', { summary: [' '], content: [''] }, true, 'partial', false],
+    ['字段错误', { summary: null, content: [1] }, true, 'partial', true],
+  ] as const) {
+    await t.test(name, async (t) => {
+      const items = [
+        { id: 'empty-reasoning', type: 'reasoning', ...reasoning },
+        ...(visible
+          ? [
+              {
+                id: 'visible-message',
+                type: 'agentMessage',
+                text: '实际可读正文',
+              },
+            ]
+          : []),
+      ];
+      const turns = [{ id: 'source-turn', items }];
+      const f = setup(t, [
+        {
+          role: 'builder',
+          threadId: 'source',
+          output: builder('完成', '实现'),
+        },
+        { role: 'reviewer', threadId: 'source', output: review() },
+        {
+          role: 'retro',
+          threadId: 'retro-self',
+          evidencePages: {
+            source: { first: { result: { data: turns, nextCursor: null } } },
+          },
+          output: {
+            summary: '有取证缺口',
+            report: 'reasoning 正文不可读，仅根据实际可见内容调查。',
+            findings: [],
+          },
+        },
+      ]);
+      const built = f.run('build', '实施');
+      assert.equal(built.code, 0, built.stderr);
+      const report = await retroReport(f, String(built.data.runId));
+      const evidence = object(report.evidence);
+      assert.equal(evidence.coverage, coverage);
+      assert.deepEqual(object(array(evidence.contents)[0]).turns, turns);
+      assert.deepEqual(
+        evidence.references,
+        visible
+          ? [
+              {
+                threadId: 'source',
+                turnId: 'source-turn',
+                itemId: 'visible-message',
+              },
+            ]
+          : [],
+      );
+      const gaps = array(evidence.gaps).map(String);
+      assert.ok(
+        gaps.some(
+          (gap) =>
+            gap.includes('empty-reasoning') && gap.includes('正文不可读'),
+        ),
+      );
+      assert.equal(
+        gaps.some(
+          (gap) => gap.includes('字段缺失') || gap.includes('字段无效'),
+        ),
+        invalid,
+      );
+      const input = readFileSync(f.trace, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => object(JSON.parse(line)))
+        .find((entry) => entry.role === 'retro' && entry.input);
+      for (const gap of gaps) assert.ok(JSON.stringify(input).includes(gap));
+    });
+  }
+});
+
+await test('retro CLI 合法 contextCompaction 标记不制造正文缺口并保留可读 reasoning 引用', async (t) => {
+  for (const [name, items, coverage, refs] of [
+    [
+      '仅事件标记',
+      [{ id: 'compaction', type: 'contextCompaction' }],
+      'complete',
+      ['compaction'],
+    ],
+    [
+      '正文及事件标记',
+      [
+        { id: 'visible-message', type: 'agentMessage', text: '实际可读正文' },
+        {
+          id: 'reasoning-summary',
+          type: 'reasoning',
+          summary: ['可读摘要'],
+          content: [],
+        },
+        {
+          id: 'reasoning-content',
+          type: 'reasoning',
+          summary: [],
+          content: ['可读推理'],
+        },
+        { id: 'compaction', type: 'contextCompaction' },
+      ],
+      'complete',
+      [
+        'visible-message',
+        'reasoning-summary',
+        'reasoning-content',
+        'compaction',
+      ],
+    ],
+    ['事件标记缺 ID', [{ type: 'contextCompaction' }], 'partial', []],
+  ] as const) {
+    await t.test(name, async (t) => {
+      const turns = [{ id: 'source-turn', items }];
+      const f = setup(t, [
+        {
+          role: 'builder',
+          threadId: 'source',
+          output: builder('完成', '实现'),
+        },
+        { role: 'reviewer', threadId: 'source', output: review() },
+        {
+          role: 'retro',
+          threadId: 'retro-self',
+          evidencePages: {
+            source: { first: { result: { data: turns, nextCursor: null } } },
+          },
+          output: {
+            summary: '完成调查',
+            report: '保留读取到的事件及正文，无环境改进建议。',
+            findings: [],
+          },
+        },
+      ]);
+      const built = f.run('build', '实施');
+      assert.equal(built.code, 0, built.stderr);
+      const report = await retroReport(f, String(built.data.runId));
+      const evidence = object(report.evidence);
+      assert.equal(evidence.coverage, coverage);
+      assert.deepEqual(object(array(evidence.contents)[0]).turns, turns);
+      assert.deepEqual(
+        evidence.references,
+        refs.map((itemId) => ({
+          threadId: 'source',
+          turnId: 'source-turn',
+          itemId,
+        })),
+      );
+      if (coverage === 'complete') assert.deepEqual(evidence.gaps, []);
+      else
+        assert.deepEqual(evidence.gaps, [
+          'source/source-turn/item[0]：字段缺失 item.id',
+        ]);
+    });
+  }
+});
+
 await test('retro CLI 缺线程 ID 的历史尝试保留缺口和恢复后的可读正文', async (t) => {
   const f = setup(t, [
     { role: 'builder', threadError: '尚未创建会话' },
