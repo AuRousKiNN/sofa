@@ -3183,9 +3183,16 @@ await test('retro CLI 对缺少或不匹配当前执行的收尾记录明确拒�
   const built = f.run('build', '实施任务');
   assert.equal(built.code, 0, built.stderr);
   const runId = String(built.data.runId);
-  const path = join(f.home, '.sofa', 'runs', runId, 'host-completed.json');
-  const completion = object(JSON.parse(readFileSync(path, 'utf8')));
   const shown = f.run('show', runId);
+  const executionId = String(object(array(shown.data.executions).at(-1)).id);
+  const path = join(
+    f.home,
+    '.sofa',
+    'runs',
+    runId,
+    `host-completed.${executionId}.json`,
+  );
+  const completion = object(JSON.parse(readFileSync(path, 'utf8')));
   assert.equal(
     completion.executionId,
     object(array(shown.data.executions).at(-1)).id,
@@ -3251,7 +3258,13 @@ await test('retro CLI 收尾记录发布失败后可恢复原运行并取得报�
       const completion = object(
         JSON.parse(
           readFileSync(
-            join(f.home, '.sofa', 'runs', runId, 'host-completed.json'),
+            join(
+              f.home,
+              '.sofa',
+              'runs',
+              runId,
+              `host-completed.${String(object(array(after.executions).at(-1)).id)}.json`,
+            ),
             'utf8',
           ),
         ),
@@ -3274,6 +3287,116 @@ await test('retro CLI 收尾记录发布失败后可恢复原运行并取得报�
       );
     });
   }
+});
+
+await test('retro CLI 兼容旧版共享收尾记录且优先使用执行专属记录', async (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('完成', '实现功能') },
+    { role: 'reviewer', output: review() },
+    {
+      role: 'retro',
+      output: {
+        summary: '复盘完成',
+        report: '旧版收尾记录的报告。',
+        findings: [],
+      },
+    },
+  ]);
+  const built = f.run('build', '实施任务');
+  assert.equal(built.code, 0, built.stderr);
+  const runId = String(built.data.runId);
+  const executionId = String(
+    object(array(f.run('show', runId).data.executions).at(-1)).id,
+  );
+  const root = join(f.home, '.sofa', 'runs', runId);
+  const path = join(root, `host-completed.${executionId}.json`);
+  const completion = readFileSync(path, 'utf8');
+  const legacy = join(root, 'host-completed.json');
+  writeFileSync(legacy, '{损坏的旧版共享记录');
+  assert.equal(f.run('resume', runId).code, 2);
+  rmSync(path);
+  const corrupted = f.run('retro', runId);
+  assert.equal(corrupted.code, 1);
+  assert.match(corrupted.stderr, /无法读取运行收尾工件.*host-completed\.json/);
+  writeFileSync(legacy, completion);
+  assert.equal(f.run('resume', runId).code, 2);
+  let shown = f.run('retro', runId);
+  assert.equal(shown.code, 0, shown.stderr);
+  for (let i = 0; i < 100 && shown.data.status !== 'reported'; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    shown = f.run('show', runId, '--retro', '--json');
+  }
+  assert.equal(shown.data.status, 'reported', JSON.stringify(shown.data));
+  assert.equal(
+    object(object(shown.data.report).result).report,
+    '旧版收尾记录的报告。',
+  );
+});
+
+await test('retro CLI 恢复收尾后不受旧执行晚到发布影响', async (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('完成', '实现功能') },
+    { role: 'reviewer', output: review() },
+    {
+      role: 'retro',
+      output: {
+        summary: '复盘完成',
+        report: '恢复成功后的报告。',
+        findings: [],
+      },
+    },
+  ]);
+  const pause = join(f.root, 'completion-pause');
+  const child = spawn(process.execPath, [cli, 'build', '实施任务'], {
+    cwd: f.checkout,
+    env: {
+      ...f.env,
+      NODE_OPTIONS: `--import=${resolve('scripts/fixtures/cleanup-failure.ts')}`,
+      SOFA_FIXTURE_COMPLETION_PAUSE: pause,
+    },
+  });
+  const closed = once(child, 'close');
+  t.after(async () => {
+    if (child.exitCode === null) child.kill('SIGKILL');
+    await closed;
+  });
+  let stdout = '',
+    stderr = '';
+  child.stdout.on('data', (data: Buffer) => {
+    stdout += data.toString();
+  });
+  child.stderr.on('data', (data: Buffer) => {
+    stderr += data.toString();
+  });
+  for (let i = 0; i < 500 && !existsSync(`${pause}.ready`); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.ok(existsSync(`${pause}.ready`), stderr);
+  const runId = String(object(array(f.run('runs').raw)[0]).id);
+  const before = f.run('show', runId).data;
+  // A 已解锁但尚未发布；B 按原 ID 恢复并先完成收尾。
+  const resumed = f.run('resume', runId);
+  assert.equal(resumed.code, 0, resumed.stderr);
+  assert.equal(resumed.data.runId, runId);
+  assert.equal(f.run('resume', runId).code, 2);
+  writeFileSync(`${pause}.release`, '允许 A 发布');
+  assert.equal((await closed)[0], 0, stderr);
+  assert.equal(object(JSON.parse(stdout)).runId, runId);
+  const after = f.run('show', runId).data;
+  assert.deepEqual(after.stages, before.stages);
+  assert.equal(array(after.executions).length, 2);
+  let shown = f.run('retro', runId);
+  assert.equal(shown.code, 0, shown.stderr);
+  for (let i = 0; i < 100 && shown.data.status !== 'reported'; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    shown = f.run('show', runId, '--retro', '--json');
+  }
+  assert.equal(shown.data.status, 'reported', JSON.stringify(shown.data));
+  assert.equal(
+    object(object(shown.data.report).result).report,
+    '恢复成功后的报告。',
+  );
+  assert.equal(f.run('resume', runId).code, 2);
 });
 
 await test('retro CLI 拒绝技术中断，原运行恢复并成功收尾后允许执行', async (t) => {

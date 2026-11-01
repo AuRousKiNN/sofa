@@ -3,6 +3,10 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 
+function completionFile(path: fs.PathLike) {
+  return /\/host-completed(?:\.[\w-]+)?\.json$/.test(String(path));
+}
+
 if (['build', 'resume'].includes(process.argv[2] ?? '')) {
   if (process.env.SOFA_FIXTURE_CLEANUP_FAILURE === 'database') {
     // eslint-disable-next-line @typescript-eslint/unbound-method -- 保留原生方法，包装后通过 call 传回实际数据库作为 this。
@@ -35,8 +39,24 @@ if (['build', 'resume'].includes(process.argv[2] ?? '')) {
   if (process.env.SOFA_FIXTURE_CLEANUP_FAILURE === 'completion') {
     const rename = fs.renameSync;
     fs.renameSync = (source, target) => {
-      if (String(target).endsWith('/host-completed.json'))
-        throw new Error('注入收尾记录发布失败');
+      if (completionFile(target)) throw new Error('注入收尾记录发布失败');
+      rename(source, target);
+    };
+    syncBuiltinESMExports();
+  }
+  const pause = process.env.SOFA_FIXTURE_COMPLETION_PAUSE;
+  if (pause) {
+    const rename = fs.renameSync;
+    fs.renameSync = (source, target) => {
+      if (completionFile(target)) {
+        fs.writeFileSync(`${pause}.ready`, '等待发布');
+        const deadline = Date.now() + 30000;
+        const wait = new Int32Array(new SharedArrayBuffer(4));
+        while (!fs.existsSync(`${pause}.release`)) {
+          if (Date.now() > deadline) throw new Error('等待收尾发布放行超时');
+          Atomics.wait(wait, 0, 0, 20);
+        }
+      }
       rename(source, target);
     };
     syncBuiltinESMExports();

@@ -24,44 +24,54 @@ const completionSchema = z.object({
 /** 数据库已确认运行存在；成功事实只能在命令、数据库及锁均收尾后发布。 */
 export function runCompletionStore(dataRoot: string, runId: string) {
   if (!/^[\w-]+$/.test(runId)) throw new Error('运行身份无效');
-  function path() {
+  function path(executionId?: string) {
+    if (executionId !== undefined && !/^[\w-]+$/.test(executionId))
+      throw new Error('执行身份无效');
     let base = realpathSync(dataRoot);
     for (const segment of ['runs', runId]) {
       base = join(base, segment);
       if (!lstatSync(base).isDirectory())
         throw new Error(`运行目录不是普通目录：${base}`);
     }
-    return join(base, 'host-completed.json');
+    return join(
+      base,
+      executionId === undefined
+        ? 'host-completed.json'
+        : `host-completed.${executionId}.json`,
+    );
+  }
+  function read(executionId: string, legacy = false): boolean | null {
+    let fd: number | undefined;
+    try {
+      fd = openSync(
+        path(legacy ? undefined : executionId),
+        constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW,
+      );
+      if (!fstatSync(fd).isFile()) throw new Error('收尾工件不是普通文件');
+      const raw: unknown = JSON.parse(readFileSync(fd, 'utf8'));
+      const value = completionSchema.parse(raw);
+      if (value.runId !== runId) throw new Error('收尾工件身份不匹配');
+      return value.executionId === executionId;
+    } catch (cause) {
+      if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT')
+        return null;
+      const name = legacy
+        ? 'host-completed.json'
+        : `host-completed.${executionId}.json`;
+      throw new Error(`无法读取运行收尾工件：${runId}/${name}`, {
+        cause,
+      });
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
   }
   return {
     completed(executionId: string): boolean {
-      let fd: number | undefined;
-      try {
-        fd = openSync(
-          path(),
-          constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW,
-        );
-        if (!fstatSync(fd).isFile()) throw new Error('收尾工件不是普通文件');
-        const raw: unknown = JSON.parse(readFileSync(fd, 'utf8'));
-        const value = completionSchema.parse(raw);
-        if (value.runId !== runId) throw new Error('收尾工件身份不匹配');
-        return value.executionId === executionId;
-      } catch (cause) {
-        if (
-          cause instanceof Error &&
-          'code' in cause &&
-          cause.code === 'ENOENT'
-        )
-          return false;
-        throw new Error(`无法读取运行收尾工件：${runId}/host-completed.json`, {
-          cause,
-        });
-      } finally {
-        if (fd !== undefined) closeSync(fd);
-      }
+      // 专属记录优先；仅缺失时兼容旧版共享记录，绝不掩盖专属记录的读取错误。
+      return read(executionId) ?? read(executionId, true) ?? false;
     },
     complete(executionId: string) {
-      const target = path();
+      const target = path(executionId);
       const temporary = `${target}.${randomUUID()}.tmp`;
       try {
         writeFileSync(
@@ -74,7 +84,7 @@ export function runCompletionStore(dataRoot: string, runId: string) {
           }) + '\n',
           { flag: 'wx', mode: 0o600 },
         );
-        // 原子发布是最后一步；成功后没有其他可能失败的收尾操作。
+        // 每次执行只发布自己的事实；旧执行晚到时不会覆盖恢复执行的记录。
         renameSync(temporary, target);
       } catch (cause) {
         rmSync(temporary, { force: true });
