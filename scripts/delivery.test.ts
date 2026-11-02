@@ -238,7 +238,7 @@ await test('交付仅将本轮检查日志路径交给 reviewer，恢复沿用�
   assert.doesNotMatch(String(reviewer.input), /恢复时的新配置不应执行/);
   assert.match(
     String(reviewer.instructions),
-    /Include these paths in both review briefs/,
+    /Standards sub-agent prompt[\s\S]*quality log paths[\s\S]*Spec sub-agent prompt[\s\S]*quality log paths/,
   );
 
 });

@@ -73,13 +73,25 @@ const duties: Record<Role, string> = {
 };
 function referenceInstructions(role: Role, subagents: boolean): string {
   const prompt = readFileSync(promptFile(`${role}.md`), 'utf8');
-  if (role === 'reviewer')
-    return prompt.replace(
-      '{{review_execution}}',
-      subagents
-        ? 'Spawn the Standards and Spec sub-agents in parallel, each with a self-contained brief below. Wait for both reports and aggregate them in this parent thread.'
-        : 'Complete the Standards review and then the Spec review in the current thread using the separate briefs below. Keep their findings independent and aggregate both reports. Subagents are disabled.',
-    );
+  if (role === 'reviewer' && !subagents)
+    return prompt
+      .replace(
+        "Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings.",
+        'Review both axes independently in the current thread and aggregate their findings.',
+      )
+      .replace(
+        '### 4. Spawn both sub-agents in parallel',
+        '### 4. Review both axes in the current thread',
+      )
+      .replace(
+        'Issue both sub-agent calls together, in the foreground, and aggregate the reports they return.',
+        'Complete the Standards review and then the Spec review in the current thread using the separate briefs below. Keep their findings independent and aggregate both reports. Subagents are disabled.',
+      )
+      .replaceAll('sub-agent prompt', 'review brief')
+      .replace(
+        '(the sub-agent has no other access to it)',
+        '(use the full baseline in the Standards review)',
+      );
   if (role === 'retro')
     return [
       '执行以下 retro 和 writing-for-agents skills；两份正文已加载，直接执行。指定会话见输入。',

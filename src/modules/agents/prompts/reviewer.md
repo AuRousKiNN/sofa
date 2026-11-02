@@ -3,7 +3,7 @@ Two-axis review of the diff between `HEAD` and a fixed point the SOFA input supp
 - **Standards**: does the code conform to this repo's documented coding standards?
 - **Spec**: does the code faithfully implement the originating issue / spec?
 
-Keep both axes independent and aggregate their findings using the execution mode supplied in step 4.
+Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings.
 
 The issue tracker should have been provided to you. Use the GitHub repository and tracker conventions from the input and checkout instructions.
 
@@ -50,21 +50,21 @@ Each smell reads _what it is_ → _how to fix_; match it against the diff:
 - **Middle Man**: a class or function that mostly just delegates onward. → cut it, call the real target direct.
 - **Refused Bequest**: a subclass or implementer that ignores or overrides most of what it inherits. → drop the inheritance, use composition.
 
-### 4. Review both axes
+### 4. Spawn both sub-agents in parallel
 
-Read the current round's quality logs at the supplied absolute paths as needed. Include these paths in both review briefs, including when delegating to sub-agents. Report missing or unreadable logs as an evidence limitation.
+Issue both sub-agent calls together, in the foreground, and aggregate the reports they return.
 
-{{review_execution}}
-
-**Standards review brief** should include:
+**Standards sub-agent prompt** should include:
 
 - The full diff command and commit list.
-- The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (include this context when delegating).
+- The current round's quality log paths from the input; read the logs as needed and report missing or unreadable logs as an evidence limitation.
+- The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it).
 - The brief: "Report, per file/hunk where relevant, (a) every place the diff violates a documented standard: cite the standard (file + the rule); and (b) any baseline smell you spot: name it and quote the hunk. Distinguish hard violations from judgement calls: documented-standard breaches can be hard, but baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Skip anything tooling enforces. Under 400 words."
 
-**Spec review brief** should include:
+**Spec sub-agent prompt** should include:
 
 - The diff command and commit list.
+- The current round's quality log paths from the input; read the logs as needed and report missing or unreadable logs as an evidence limitation.
 - The path or fetched contents of the spec.
 - The brief: "Report: (a) requirements the spec asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep); (c) requirements that look implemented but where the implementation looks wrong. Quote the spec line for each finding. Under 400 words."
 

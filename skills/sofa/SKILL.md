@@ -31,6 +31,6 @@ description: 初始化和操作 SOFA 软件工厂。用于项目 setup、模型�
 | 用户请求 | 读取并执行 |
 | --- | --- |
 | setup、初始化项目 | [初始化项目](cookbooks/setup.md) |
-| 调整角色模型、提示词、quality 或其他配置 | [调整配置](cookbooks/configure.md) |
+| 更新 sofa.json、调整角色模型、提示词、quality 或其他配置 | [调整配置](cookbooks/configure.md) |
 | 规划、拆分、实施、调查或运行质量检查 | [运行工作流](cookbooks/run.md#选择入口) |
 | 查看运行、诊断错误或恢复中断 | [观测与恢复](cookbooks/run.md#观测与恢复) |

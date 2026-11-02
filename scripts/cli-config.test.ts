@@ -182,7 +182,7 @@ await test('所有角色允许联网并保留各自文件权限和审批策略',
       if (stage.key === 'reviewer') {
         assert.match(
           String(object(stage.result).instructions),
-          /Spawn the Standards and Spec sub-agents in parallel/,
+          /Issue both sub-agent calls together, in the foreground, and aggregate the reports they return/,
         );
         assert.doesNotMatch(
           String(object(stage.result).instructions),
@@ -422,7 +422,7 @@ await test('关闭 reviewer 委派仍分别审查两维，builder 可独立开�
   );
   assert.doesNotMatch(
     String(reviewer.instructions),
-    /Spawn the Standards|\{\{review_execution\}\}/,
+    /Spawn both sub-agents|Both axes run as \*\*parallel|Issue both sub-agent calls together|sub-agent prompt|\{\{review_execution\}\}/,
   );
   assert.ok(object(reviewer.result).standards);
   assert.ok(object(reviewer.result).spec);
