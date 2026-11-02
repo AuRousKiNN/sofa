@@ -98,8 +98,31 @@ await test('History 只读查询升级前的记录，无需原目录或配置且
     assert.equal(page.total, 1);
     assert.equal(page.runs[0]?.project, null);
     assert.deepEqual(reader.projects(), [
-      { checkout: '/removed/shop', runCount: 1 },
+      {
+        kind: 'checkout',
+        id: '/removed/shop',
+        runCount: 1,
+        checkouts: [{ checkout: '/removed/shop', runCount: 1 }],
+      },
     ]);
+    assert.deepEqual(
+      reader
+        .page({
+          page: 1,
+          pageSize: 10,
+          project: { kind: 'checkout', id: '/removed/shop' },
+        })
+        .runs.map((run) => run.id),
+      ['legacy'],
+    );
+    assert.equal(
+      reader.page({
+        page: 1,
+        pageSize: 10,
+        project: { kind: 'explicit', id: '/removed/shop' },
+      }).total,
+      0,
+    );
   } finally {
     reader.close();
   }

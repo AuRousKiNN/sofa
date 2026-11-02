@@ -8,7 +8,7 @@ import {
   HistoryQueryError,
   validateLogRange,
 } from '../history/index.js';
-import type { HistoryReader } from '../history/index.js';
+import type { HistoryReader, ProjectIdentity } from '../history/index.js';
 
 class QueryError extends Error {}
 function integer(value: string | null, fallback: number, max: number): number {
@@ -26,6 +26,21 @@ function parameters(search: URLSearchParams, allowed: string[]) {
     if (!allowed.includes(key) || search.getAll(key).length !== 1)
       throw new QueryError(`未知或重复查询参数：${key}`);
   }
+}
+function projectFilter(search: URLSearchParams): ProjectIdentity | undefined {
+  const kind = search.get('projectKind');
+  const id = search.get('project');
+  if (kind === null && id === null) return undefined;
+  if (
+    (kind !== 'explicit' && kind !== 'checkout') ||
+    id === null ||
+    !id ||
+    (kind === 'explicit' && id.trim() !== id) ||
+    id.includes('\0') ||
+    (kind === 'checkout' && !isAbsolute(id))
+  )
+    throw new QueryError('项目身份必须同时包含有效的 projectKind 和 project');
+  return { kind, id };
 }
 function send(response: ServerResponse, status: number, value: unknown) {
   response.writeHead(status, {
@@ -71,6 +86,7 @@ export async function serveHistory(options: {
       let page = 1,
         pageSize = 10,
         checkout: string | undefined;
+      let project: ProjectIdentity | undefined;
       let after = 0,
         limit = 50,
         attemptId: string | undefined;
@@ -81,7 +97,14 @@ export async function serveHistory(options: {
       if (projectQuery) {
         parameters(url.searchParams, []);
       } else if (!match) {
-        parameters(url.searchParams, ['page', 'pageSize', 'checkout']);
+        parameters(url.searchParams, [
+          'page',
+          'pageSize',
+          'checkout',
+          'projectKind',
+          'project',
+        ]);
+        project = projectFilter(url.searchParams);
         page = integer(url.searchParams.get('page'), 1, 2147483647);
         pageSize = integer(url.searchParams.get('pageSize'), 10, 100);
         const filter = url.searchParams.get('checkout');
@@ -191,6 +214,7 @@ export async function serveHistory(options: {
             page,
             pageSize,
             ...(checkout === undefined ? {} : { checkout }),
+            ...(project === undefined ? {} : { project }),
           }),
         );
     } catch (cause) {

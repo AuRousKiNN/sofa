@@ -607,7 +607,12 @@ await test(
       projects.data.projects,
       [realpathSync(f.checkout), realpathSync(other.checkout)]
         .sort()
-        .map((checkout) => ({ checkout, runCount: 6 })),
+        .map((checkout) => ({
+          kind: 'checkout',
+          id: checkout,
+          runCount: 6,
+          checkouts: [{ checkout, runCount: 6 }],
+        })),
     );
     assert.equal((await web.get('/api/projects?page=1')).status, 400);
     const first = await web.get('/api/runs');

@@ -5,6 +5,7 @@ import {
   asc,
   desc,
   eq,
+  isNull,
   count,
   and,
   gt,
@@ -21,6 +22,10 @@ import {
   commands,
   events,
 } from './schema.js';
+export interface ProjectIdentity {
+  kind: 'explicit' | 'checkout';
+  id: string;
+}
 function json(value: string | null): unknown {
   return value === null ? null : JSON.parse(value);
 }
@@ -30,6 +35,11 @@ export function createQueries(
   dataRoot: string,
 ) {
   const db = storage.db;
+  function projectColumn() {
+    return storage.hasProject?.() === false
+      ? sql<string | null>`NULL`
+      : sql<string | null>`${runs.project}`;
+  }
   function runColumns() {
     return {
       ...getTableColumns(runs),
@@ -121,8 +131,7 @@ export function createQueries(
     const usage =
       usageByAttempt.length === 0
         ? null
-        : workflow === 'build' ||
-            workflow === 'plan-decompose'
+        : workflow === 'build' || workflow === 'plan-decompose'
           ? [...latest.values()].map(({ round, role, usage }) => ({
               round,
               role,
@@ -254,14 +263,40 @@ export function createQueries(
       );
     },
     projects() {
-      return storage.read(() =>
-        db
-          .select({ checkout: runs.checkout, runCount: count() })
+      return storage.read(() => {
+        const project = projectColumn();
+        const rows = db
+          .select({ project, checkout: runs.checkout, runCount: count() })
           .from(runs)
-          .groupBy(runs.checkout)
-          .orderBy(asc(runs.checkout))
-          .all(),
-      );
+          .groupBy(project, runs.checkout)
+          .orderBy(asc(project), asc(runs.checkout))
+          .all();
+        const projects = new Map<
+          string,
+          ProjectIdentity & {
+            runCount: number;
+            checkouts: { checkout: string; runCount: number }[];
+          }
+        >();
+        for (const row of rows) {
+          const identity: ProjectIdentity = {
+            kind: row.project === null ? 'checkout' : 'explicit',
+            id: row.project ?? row.checkout,
+          };
+          const key = JSON.stringify([identity.kind, identity.id]);
+          let summary = projects.get(key);
+          if (!summary) {
+            summary = { ...identity, runCount: 0, checkouts: [] };
+            projects.set(key, summary);
+          }
+          summary.runCount += row.runCount;
+          summary.checkouts.push({
+            checkout: row.checkout,
+            runCount: row.runCount,
+          });
+        }
+        return [...projects.values()];
+      });
     },
     detail,
     background(runId: string, role: string) {
@@ -346,12 +381,24 @@ export function createQueries(
         };
       });
     },
-    page(input: { page: number; pageSize: number; checkout?: string }) {
+    page(input: {
+      page: number;
+      pageSize: number;
+      checkout?: string;
+      project?: ProjectIdentity;
+    }) {
       return storage.read(() => {
-        const filter =
+        const project = projectColumn();
+        const filter = and(
           input.checkout === undefined
             ? undefined
-            : eq(runs.checkout, input.checkout);
+            : eq(runs.checkout, input.checkout),
+          input.project === undefined
+            ? undefined
+            : input.project.kind === 'explicit'
+              ? eq(project, input.project.id)
+              : and(isNull(project), eq(runs.checkout, input.project.id)),
+        );
         const total =
           db.select({ value: count() }).from(runs).where(filter).get()?.value ??
           0;
