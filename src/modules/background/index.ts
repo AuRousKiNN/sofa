@@ -74,7 +74,7 @@ export async function executeBackgroundRole(options: {
   settings(value: unknown): AgentSettings;
   prepare(run: Run): {
     request: string;
-    evidenceThreads: string[];
+    evidenceThreads?: string[];
     excludedEvidenceThreads?: string[];
   };
   result(

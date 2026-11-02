@@ -32,115 +32,41 @@ import {
   temporarySuffix,
 } from '../src/modules/history/artifacts.ts';
 
-await test('retro CLI 跨修复和恢复纳入成功创建的子会话并排除通信对象及其他运行', async (t) => {
-  const ref = { threadId: 'U', turnId: 'later-turn', itemId: 'tool-error' };
-  const report =
-    '后续页的工具错误可由自动检查提前发现。T 的条目仅归属线程，不推断属于 A 或 B；已确认子会话 C 的正文不可读。';
+await test('retro CLI 仅传原运行 session 引用，长会话不进入初始输入', async (t) => {
+  const body = '历史命令输出'.repeat(250_000);
   const f = setup(t, [
-    { role: 'builder', threadId: 'T', output: builder('初次实现 A', '实现') },
-    { role: 'reviewer', threadId: 'T', output: review(false) },
-    { role: 'builder', threadId: 'T', fail: true },
-    { role: 'builder', threadId: 'U', output: builder('恢复 D', '修复') },
-    { role: 'reviewer', threadId: 'U', output: review() },
     {
       role: 'builder',
-      threadId: 'unrelated',
-      output: builder('另一运行', '实现'),
+      threadId: 'shared',
+      output: builder('初次实现', '实现'),
     },
-    { role: 'reviewer', threadId: 'unrelated', output: review() },
+    { role: 'reviewer', threadId: 'shared', output: review(false) },
+    { role: 'builder', threadId: 'shared', fail: true },
+    {
+      role: 'builder',
+      threadId: 'restored',
+      output: builder('恢复实现', '修复'),
+    },
+    { role: 'reviewer', threadId: 'restored', output: review() },
+    {
+      role: 'builder',
+      threadId: 'other-run',
+      output: builder('另一任务', '实现'),
+    },
+    { role: 'reviewer', threadId: 'other-run', output: review() },
     {
       role: 'retro',
       threadId: 'retro-self',
-      output: report,
-      evidenceChildren: {
-        T: {
-          'active:first': {
-            error: { code: -32601, message: '旧版没有子会话枚举接口' },
-          },
-        },
-      },
+      output: '# 复盘\n自行读取 shared 与 restored，读取缺口见报告。',
       evidencePages: {
-        T: {
+        shared: {
           first: {
             result: {
               data: [
                 {
-                  id: 'shared-turn',
+                  id: 'long-turn',
                   items: [
-                    {
-                      id: 'shared-item',
-                      type: 'agentMessage',
-                      text: '共享上下文',
-                    },
-                    ...[
-                      ['spawn-c', 'spawnAgent', 'completed', 'C'],
-                      ['spawn-c-again', 'spawnAgent', 'completed', 'C'],
-                      ['send', 'sendInput', 'completed', 'communication-only'],
-                      ['wait', 'wait', 'completed', 'communication-only'],
-                      ['failed-spawn', 'spawnAgent', 'failed', 'failed-child'],
-                      [
-                        'pending-spawn',
-                        'spawnAgent',
-                        'inProgress',
-                        'pending-child',
-                      ],
-                      ['spawn-self', 'spawnAgent', 'completed', 'retro-self'],
-                      ['spawn-other', 'spawnAgent', 'completed', 'unrelated'],
-                    ].map(([id, tool, status, child]) => ({
-                      id,
-                      type: 'collabAgentToolCall',
-                      tool,
-                      status,
-                      senderThreadId: 'T',
-                      receiverThreadIds: [child],
-                      agentsStates: {
-                        [String(child)]: { status: 'completed' },
-                      },
-                    })),
-                  ],
-                },
-              ],
-              nextCursor: null,
-            },
-          },
-        },
-        C: {
-          first: { error: { code: -32000, message: '子会话正文不可读取' } },
-        },
-        U: {
-          first: {
-            result: {
-              data: [
-                {
-                  id: 'early-turn',
-                  items: [
-                    {
-                      id: 'early-item',
-                      type: 'agentMessage',
-                      text: '开始恢复',
-                    },
-                  ],
-                },
-              ],
-              nextCursor: 'page-2',
-            },
-          },
-          'page-2': {
-            result: {
-              data: [
-                {
-                  id: 'later-turn',
-                  items: [
-                    {
-                      id: 'tool-error',
-                      type: 'commandExecution',
-                      command: '检查导入',
-                      cwd: '/checkout',
-                      commandActions: [],
-                      status: 'failed',
-                      aggregatedOutput: '缺少导入',
-                      exitCode: 1,
-                    },
+                    { id: 'long-item', type: 'agentMessage', text: body },
                   ],
                 },
               ],
@@ -155,10 +81,15 @@ await test('retro CLI 跨修复和恢复纳入成功创建的子会话并排除�
   assert.equal(built.data.status, 'interrupted');
   const runId = String(built.data.runId);
   assert.equal(f.run('resume', runId).code, 0);
-  const other = f.run('build', '另一任务');
-  assert.equal(other.code, 0, other.stderr);
-  const shown = f.run('show', runId);
-  const attempts = array(shown.data.stages)
+  assert.equal(f.run('build', '另一任务').code, 0);
+  const original = f.run('show', runId);
+  const report = await retroReport(f, runId);
+  const evidence = object(report.evidence);
+  assert.deepEqual(
+    array(evidence.threads).map((value) => object(value).threadId),
+    ['shared', 'restored'],
+  );
+  const attempts = array(original.data.stages)
     .map(object)
     .flatMap((stage) =>
       array(stage.attempts).map((value) => ({
@@ -168,17 +99,7 @@ await test('retro CLI 跨修复和恢复纳入成功创建的子会话并排除�
       })),
     )
     .filter(({ attempt }) => attempt.result && object(attempt.result).role);
-  const actual = await retroReport(f, runId);
-  assert.deepEqual(actual.result, { role: 'retro', report });
-  const evidence = object(actual.evidence);
-  assert.equal(evidence.coverage, 'partial');
-  assert.match(JSON.stringify(evidence.gaps), /C.*正文不可读/);
-  assert.match(JSON.stringify(evidence.gaps), /能力限制.*thread\/list/);
-  assert.deepEqual(
-    array(evidence.threads).map((value) => object(value).threadId),
-    ['T', 'U', 'C'],
-  );
-  for (const thread of array(evidence.threads).map(object)) {
+  for (const thread of array(evidence.threads).map(object))
     assert.deepEqual(
       thread.attempts,
       attempts
@@ -191,62 +112,41 @@ await test('retro CLI 跨修复和恢复纳入成功创建的子会话并排除�
           attemptId: attempt.id,
         })),
     );
-  }
-  assert.deepEqual(object(array(evidence.threads)[2]).origins, [
-    {
-      kind: 'spawnAgent',
-      parentThreadId: 'T',
-      turnId: 'shared-turn',
-      itemId: 'spawn-c',
-    },
-    {
-      kind: 'spawnAgent',
-      parentThreadId: 'T',
-      turnId: 'shared-turn',
-      itemId: 'spawn-c-again',
-    },
-  ]);
   assert.equal(array(object(array(evidence.threads)[0]).attempts).length, 3);
   assert.equal(array(object(array(evidence.threads)[1]).attempts).length, 2);
-  assert.deepEqual(
-    array(evidence.contents).map((value) => object(value).threadId),
-    ['T', 'U', 'C'],
-  );
-  assert.ok(
-    array(evidence.references).some(
-      (value) => JSON.stringify(value) === JSON.stringify(ref),
-    ),
-  );
-  const u = object(array(evidence.contents)[1]);
-  assert.equal(array(u.turns).length, 2);
-  assert.equal(JSON.stringify(u).includes('attemptId'), false);
+  assert.equal(evidence.coverage, undefined);
+  assert.deepEqual(evidence.contents, []);
+  assert.deepEqual(evidence.references, []);
   const trace = readFileSync(f.trace, 'utf8')
     .trim()
     .split('\n')
     .map((line) => object(JSON.parse(line)));
-  const reads = trace.filter((value) => value.method === 'thread/turns/list');
   assert.deepEqual(
-    reads.map((value) => [
-      value.threadId,
-      value.cursor ?? null,
-      value.itemsView,
-    ]),
-    [
-      ['T', null, 'full'],
-      ['U', null, 'full'],
-      ['U', 'page-2', 'full'],
-      ['C', null, 'full'],
-    ],
+    trace.filter(
+      (value) =>
+        value.method === 'thread/turns/list' || value.method === 'thread/list',
+    ),
+    [],
   );
-  const input = JSON.stringify(
-    trace.find((value) => value.role === 'retro' && value.input),
+  const input = trace.find(
+    (value) => value.role === 'retro' && Array.isArray(value.input),
   );
-  assert.match(input, /tool-error/);
-  assert.match(input, /子会话正文不可读取/);
+  assert.ok(input);
+  const prompt = String(object(array(input.input)[0]).text);
+  assert.ok(prompt.length < 100_000);
+  assert.match(prompt, /shared/);
+  assert.match(prompt, /restored/);
+  assert.match(prompt, /other-run/);
+  assert.match(prompt, /自行读取/);
+  assert.doesNotMatch(
+    prompt,
+    /历史命令输出|long-item|实际读取的 Codex 会话正文/,
+  );
+  assert.match(JSON.stringify(evidence.materials), /sofa show|sofa logs/);
   assert.equal(f.git('status', '--porcelain'), '');
 });
 
-await test('retro CLI 旧版缺少读取接口时报告能力限制并列出实际原始记录', async (t) => {
+await test('retro CLI 自主读取存在缺口时原样保留报告及实际材料入口', async (t) => {
   const f = setup(t, [
     { role: 'builder', threadId: 'source', output: builder('完成', '实现') },
     { role: 'reviewer', threadId: 'source', output: review() },
@@ -268,13 +168,14 @@ await test('retro CLI 旧版缺少读取接口时报告能力限制并列出实�
   const original = f.run('show', runId);
   const report = await retroReport(f, runId);
   const evidence = object(report.evidence);
-  assert.equal(evidence.coverage, 'unreadable');
-  assert.match(
-    JSON.stringify(evidence.gaps),
-    /能力限制.*thread\/turns\/list.*Method not found/,
+  assert.equal(evidence.coverage, undefined);
+  assert.deepEqual(evidence.gaps, []);
+  assert.equal(
+    object(report.result).report,
+    '当前 Codex 不支持会话读取，仅有 SOFA 原始记录可核对，无法调查会话正文。',
   );
   assert.deepEqual(evidence.references, []);
-  assert.deepEqual(evidence.contents, [{ threadId: 'source', turns: [] }]);
+  assert.deepEqual(evidence.contents, []);
   assert.deepEqual(Object.keys(object(report.result)).sort(), [
     'report',
     'role',
@@ -314,11 +215,11 @@ await test('retro CLI 旧版缺少读取接口时报告能力限制并列出实�
     .split('\n')
     .map((line) => object(JSON.parse(line)))
     .find((value) => value.role === 'retro' && value.input);
-  assert.match(JSON.stringify(input), /能力限制/);
+  assert.match(JSON.stringify(input), /自行读取/);
   assert.match(JSON.stringify(input), /materials/);
 });
 
-await test('retro CLI 缺线程 ID 的历史尝试保留缺口和恢复后的可读正文', async (t) => {
+await test('retro CLI 缺线程 ID 的历史尝试保留缺口和恢复后的 session 引用', async (t) => {
   const f = setup(t, [
     { role: 'builder', threadError: '尚未创建会话' },
     { role: 'builder', threadId: 'restored', output: builder('恢复', '实现') },
@@ -339,7 +240,7 @@ await test('retro CLI 缺线程 ID 的历史尝试保留缺口和恢复后的可
   const missing = object(array(stage.attempts)[0]);
   const report = await retroReport(f, runId);
   const evidence = object(report.evidence);
-  assert.equal(evidence.coverage, 'partial');
+  assert.equal(evidence.coverage, undefined);
   assert.ok(
     array(evidence.gaps).some((gap) =>
       String(gap).includes(`${String(missing.id)}：未记录线程 ID`),
@@ -356,10 +257,10 @@ await test('retro CLI 缺线程 ID 的历史尝试保留缺口和恢复后的可
         (value) => value.kind === 'attempt' && value.attemptId === missing.id,
       ),
   );
-  assert.equal(array(evidence.references).length, 1);
+  assert.deepEqual(evidence.references, []);
 });
 
-await test('retro CLI 按原运行独立调查单线程并通过 show 返回实际报告与引用', async (t) => {
+await test('retro CLI 交接 session 引用并原样返回自主读取的 Markdown 报告', async (t) => {
   const report =
     '# 复盘\n\n把机械性导入错误交给现有检查。\n\n```json\n{"check": true}\n```\n';
   const f = setup(t, [
@@ -385,14 +286,12 @@ await test('retro CLI 按原运行独立调查单线程并通过 show 返回实�
     report,
   });
   const evidence = object(object(result.data.report).evidence);
-  assert.equal(evidence.coverage, 'complete');
-  assert.deepEqual(evidence.references, [
-    { threadId: 'source', turnId: 'source-turn', itemId: 'source-item' },
-  ]);
+  assert.equal(evidence.coverage, undefined);
+  assert.deepEqual(evidence.references, []);
   assert.deepEqual(evidence.gaps, []);
   assert.equal(object(f.run('show', runId).data.retro).status, 'reported');
   const trace = readFileSync(f.trace, 'utf8');
-  assert.match(trace, /source-item/);
+  assert.doesNotMatch(trace, /source-item/);
   assert.match(trace, new RegExp(runId));
   assert.match(trace, /sofa-readonly/);
   const input = trace
@@ -401,7 +300,8 @@ await test('retro CLI 按原运行独立调查单线程并通过 show 返回实�
     .map((line) => object(JSON.parse(line) as unknown))
     .find((value) => value.role === 'retro' && Array.isArray(value.input));
   assert.ok(input);
-  assert.match(JSON.stringify(input.input), /source-item/);
+  assert.match(JSON.stringify(input.input), /source/);
+  assert.doesNotMatch(JSON.stringify(input.input), /source-item/);
   const retro = object(
     trace
       .trim()

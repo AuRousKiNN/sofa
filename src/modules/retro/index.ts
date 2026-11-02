@@ -286,52 +286,27 @@ export function executeRetro(options: {
       confirmHostCompletion(options.dataRoot, run);
       const evidence = sources(run, options.dataRoot);
       return {
-        evidenceThreads: evidence.threads.map((thread) => thread.threadId),
-        excludedEvidenceThreads: excludedThreads(run, options.dataRoot),
         request: [
           `复盘原运行 runId：${run.id}。checkout：${run.checkout}。业务结果：${run.acceptance}。`,
-          `所属会话、阶段尝试及已知缺口：${JSON.stringify(evidence)}`,
+          `原运行 session 引用、阶段尝试及材料入口（不含会话正文）：${JSON.stringify(evidence)}`,
           `SOFA 证据入口：${join(options.dataRoot, 'runs', run.id)}；可使用 sofa show ${run.id} 和 sofa logs ${run.id}。`,
-          '只读调查输入指定的原运行会话及已确认归属的后代；origins 保存父子元数据或成功 spawnAgent 条目依据，通信、等待、活动提示和 fork 关系本身不能证明归属。排除本次 retro 自己和同工作区其他运行。后代通过归属链关联原运行，不推断其阶段尝试。建议按严重程度排序，保留 threadId / turnId / itemId 引用。',
+          '宿主仅交接 session 引用，不预读或拼接会话正文。请自行读取指定 session 的原始记录：使用可用的会话读取工具，或在 CODEX_HOME（未设置时为 ~/.codex）的 sessions 目录按 threadId 定位会话日志，分段读取需要的正文。不要将全部会话重新拼成一次工具输出。',
+          `排除本次 retro 自己及同工作区其他运行的 session：${JSON.stringify(excludedThreads(run, options.dataRoot))}。`,
+          '只读调查输入指定的原运行会话及已确认归属的后代；自行核实父子元数据或成功 spawnAgent 条目依据，通信、等待、活动提示和 fork 关系本身不能证明归属。排除本次 retro 自己和同工作区其他运行。后代通过归属链关联原运行，不推断其阶段尝试。建议按严重程度排序，保留实际 threadId / turnId / itemId 引用；原始日志没有这些标识时使用文件与行号，不补造引用。在 Markdown 报告中说明实际读取范围及取证缺口。',
           '复用线程只保留线程级归属，不能将条目猜测分配给某次尝试。只根据实际可读正文及合法事件标记提出发现；reasoning 的空 summary/content 不提供正文依据，contextCompaction 本身是无需正文的合法事件。字段缺失、读取失败和分页中断均限制覆盖，禁止将部分材料描述为完整调查。没有任何可调查的会话条目时仍输出取证缺口报告。SOFA 材料以清单中实际可读的尝试记录和日志定位，不猜测文件路径。',
         ].join('\n'),
       };
     },
     result(record, run) {
       const result = validateResult('retro', record.result);
-      const evidence = record.evidence ?? {
-        threads: [],
-        references: [],
-        readableItems: 0,
-        gaps: ['没有会话读取结果'],
-      };
       const known = sources(run, options.dataRoot);
-      const references = evidence.references;
-      const gaps = [...known.gaps, ...evidence.gaps];
-      const coverage =
-        evidence.readableItems === 0
-          ? 'unreadable'
-          : gaps.length
-            ? 'partial'
-            : 'complete';
       return {
         result: { ...result },
         evidence: {
           ...known,
-          threads: evidence.threads.map((thread) => ({
-            threadId: thread.threadId,
-            attempts:
-              known.threads.find((entry) => entry.threadId === thread.threadId)
-                ?.attempts ?? [],
-            origins: thread.origins,
-          })),
-          coverage,
-          contents: evidence.threads.map(({ threadId, turns }) => ({
-            threadId,
-            turns,
-          })),
-          references,
-          gaps,
+          // 正文、引用与覆盖由 retro 自行调查并写入 Markdown；宿主仅保存交接信息。
+          contents: [],
+          references: [],
         },
       };
     },
