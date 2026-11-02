@@ -194,6 +194,40 @@ export async function createWorktree(options: {
         );
       }
     }
+    if (configuration.worktree?.afterCreate) {
+      try {
+        const { result, stderr } = await execute({
+          ...configuration.worktree.afterCreate,
+          cwd: path,
+          env: {
+            SOFA_SOURCE_CHECKOUT: source,
+            SOFA_MAIN_WORKTREE: mainWorktree,
+            SOFA_NEW_WORKTREE: path,
+          },
+        });
+        if (
+          result.status !== 'exited' ||
+          result.exitCode !== 0 ||
+          result.cleanupErrors.length
+        )
+          throw new Error(
+            [
+              `退出状态 ${result.exitCode ?? '不可用'}`,
+              result.signal,
+              result.error,
+              readFileSync(stderr, 'utf8').trim(),
+              ...result.cleanupErrors,
+            ]
+              .filter(Boolean)
+              .join('；'),
+          );
+      } catch (cause) {
+        throw new Error(
+          `工作树项目初始化失败（worktree.afterCreate）：${path}；${String(cause)}；已保留工作树和分支 ${options.branch}`,
+          { cause },
+        );
+      }
+    }
     outcome = {
       result: {
         status: 'ready',

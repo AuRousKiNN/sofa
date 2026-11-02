@@ -114,6 +114,7 @@ export function createCommandScope(signal: AbortSignal): CommandScope {
         try {
           child = spawn(input.command, [...input.args], {
             cwd: input.cwd,
+            env: { ...process.env, ...input.env },
             detached: true,
             stdio: [interaction ? 'pipe' : 'ignore', 'pipe', 'pipe'],
           });

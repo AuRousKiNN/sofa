@@ -2,6 +2,7 @@ export interface CommandInput {
   command: string;
   args: readonly string[];
   cwd: string;
+  env?: Record<string, string>;
   timeoutMs?: number;
 }
 export interface CommandResult {

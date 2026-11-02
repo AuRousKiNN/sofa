@@ -48,6 +48,9 @@ export interface Configuration {
   quality: CheckCommand[];
   maxRepairRounds: number;
   protectedPaths: string[];
+  worktree?: {
+    afterCreate?: { command: string; args: string[] };
+  };
 }
 function object(value: unknown, at: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -162,6 +165,7 @@ export function loadConfiguration(directory: string): Configuration {
       [
         'version',
         'project',
+        'worktree',
         'defaults',
         'roles',
         'quality',
@@ -177,6 +181,23 @@ export function loadConfiguration(directory: string): Configuration {
         : text(raw.project, 'project');
     if (project !== null && project !== project.trim())
       throw new InputError('project 不能包含首尾空白');
+    let worktree: Configuration['worktree'];
+    if (raw.worktree !== undefined) {
+      const item = object(raw.worktree, 'worktree');
+      keys(item, ['afterCreate'], 'worktree');
+      worktree = {};
+      if (item.afterCreate !== undefined) {
+        const command = object(item.afterCreate, 'worktree.afterCreate');
+        keys(command, ['command', 'args'], 'worktree.afterCreate');
+        worktree.afterCreate = {
+          command: text(command.command, 'worktree.afterCreate.command'),
+          args: strings(
+            command.args === undefined ? [] : command.args,
+            'worktree.afterCreate.args',
+          ),
+        };
+      }
+    }
     const defaults = {
       subagents: true,
       ...settings(raw.defaults ?? {}, checkout, 'defaults'),
@@ -239,6 +260,7 @@ export function loadConfiguration(directory: string): Configuration {
     return {
       version: 1,
       project,
+      ...(worktree === undefined ? {} : { worktree }),
       checkout,
       path,
       defaults,
