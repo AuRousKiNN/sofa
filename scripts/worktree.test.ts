@@ -197,6 +197,51 @@ await test('默认位置不可用或显式目标无效时给出前置诊断，�
   }
 });
 
+await test('忽略大小写时拒绝已登记但目录丢失的目标别名，不留下新分支或工作树', async (t) => {
+  const f = setup(t, []);
+  config(f, { project: '商城' });
+  f.git('config', 'core.ignorecase', 'true');
+  const registered = join(realpathSync(f.root), 'parent/foo');
+  const target = join(realpathSync(f.root), 'parent/FOO');
+  f.git('worktree', 'add', '-qb', 'registered', registered);
+  rmSync(registered, { recursive: true });
+  const before = gitState(f);
+  const failure = await createWorktree({
+    directory: f.checkout,
+    branch: 'feature/alias',
+    path: target,
+  }).catch((cause: unknown) => cause);
+  assert.deepEqual(gitState(f), before);
+  assert.match(String(failure), /目标.*不可用/);
+  assert.equal(existsSync(registered), false);
+  assert.equal(existsSync(target), false);
+});
+
+await test('路径比较遵循仓库设置，区分大小写时允许不同拼写的未占用目标', async (t) => {
+  const f = setup(t, []);
+  config(f, { project: '商城' });
+  f.git('config', 'core.ignorecase', 'false');
+  const registered = join(realpathSync(f.root), 'parent/foo');
+  const target = join(realpathSync(f.root), 'parent/FOO');
+  f.git('worktree', 'add', '-qb', 'registered', registered);
+  rmSync(registered, { recursive: true });
+  const result = await createWorktree({
+    directory: f.checkout,
+    branch: 'feature/distinct',
+    path: target,
+  });
+  assert.equal(result.path, target);
+  assert.equal(
+    f.git('-C', target, 'branch', '--show-current'),
+    'feature/distinct',
+  );
+  assert.equal(f.git('-C', target, 'rev-parse', 'HEAD'), f.base);
+  assert.deepEqual(
+    readFileSync(join(target, 'sofa.json')),
+    readFileSync(join(f.checkout, 'sofa.json')),
+  );
+});
+
 await test('已有分支、分支层级冲突及无效分支名在创建前拒绝', async (t) => {
   const f = setup(t, []);
   config(f, { project: '商城' });

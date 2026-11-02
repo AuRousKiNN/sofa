@@ -31,7 +31,11 @@ export interface WorktreeResult {
 }
 
 /** 创建前检查整个路径；不存在的目标使用最近的真实父目录定位。 */
-function prepareTarget(path: string, worktrees: string[]): string {
+function prepareTarget(
+  path: string,
+  worktrees: string[],
+  ignoreCase: boolean,
+): string {
   try {
     let parent = path;
     while (true) {
@@ -60,7 +64,13 @@ function prepareTarget(path: string, worktrees: string[]): string {
     }
     accessSync(parent, constants.W_OK | constants.X_OK);
     const actual = resolve(realpathSync(parent), relative(parent, path));
-    if (worktrees.includes(actual)) throw new Error('目标已登记为 Git 工作树');
+    // Git 的 fspathcmp 按 core.ignorecase 折叠 ASCII 大小写，不折叠 Unicode。
+    const key = (value: string) =>
+      ignoreCase
+        ? value.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+        : value;
+    if (worktrees.some((registered) => key(registered) === key(actual)))
+      throw new Error('目标已登记为 Git 工作树');
     return actual;
   } catch (cause) {
     throw new InputError(`工作树目标目录不可用：${path}`, { cause });
@@ -156,7 +166,15 @@ export async function createWorktree(options: {
       .split('\0')
       .filter((field) => field.startsWith('worktree '))
       .map((field) => field.slice('worktree '.length));
-    const path = prepareTarget(target, worktrees);
+    const ignoreCase = await git(
+      ['config', '--bool', '--get', 'core.ignorecase'],
+      [0, 1],
+    );
+    const path = prepareTarget(
+      target,
+      worktrees,
+      ignoreCase.text.trim() === 'true',
+    );
     const head = await readHead(source, execute);
     const localConfiguration =
       (await git(['check-ignore', '--quiet', '--', 'sofa.json'], [0, 1]))
