@@ -206,6 +206,7 @@ async function execute(
         runId,
         executionId,
         checkout,
+        project: configuration.project,
         workflow: options.workflow,
         request: {
           version: 2,

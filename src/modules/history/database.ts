@@ -12,10 +12,12 @@ function catalog(client: DatabaseSync): string {
       .all(),
   );
 }
-function expectedCatalog(): string {
+function expectedCatalog(version = 3): string {
   const reference = new DatabaseSync(':memory:');
   try {
     reference.exec(readFileSync(schemaFile(), 'utf8'));
+    // v2 与 v3 仅差 runs.project；只接受这一已知历史模型。
+    if (version === 2) reference.exec('ALTER TABLE runs DROP COLUMN project');
     return catalog(reference);
   } finally {
     reference.close();
@@ -54,13 +56,19 @@ function readSnapshot<T>(client: DatabaseSync, action: () => T): T {
 export function openReadOnlyDatabase(path: string) {
   const client = new DatabaseSync(path, { readOnly: true, timeout: 1000 });
   try {
-    if (
-      catalog(client) !== expectedCatalog() ||
-      client.prepare('PRAGMA user_version').get()?.user_version !== 2
-    )
-      throw new Error(`数据库模型不兼容：${path}`);
+    readSnapshot(client, () => {
+      const version = client.prepare('PRAGMA user_version').get()?.user_version;
+      if (
+        (version !== 2 && version !== 3) ||
+        catalog(client) !== expectedCatalog(version)
+      )
+        throw new Error(`数据库模型不兼容：${path}`);
+    });
     return {
       db: drizzle({ client }),
+      // 长期只读连接也应在写方升级后读取新归属；在查询快照内判定。
+      hasProject: () =>
+        client.prepare('PRAGMA user_version').get()?.user_version === 3,
       close: () => client.close(),
       read: <T>(action: () => T) => readSnapshot(client, action),
     };
@@ -68,7 +76,7 @@ export function openReadOnlyDatabase(path: string) {
     return closeAfterFailure(client, cause);
   }
 }
-/** 只初始化空库；旧库或未知 schema 明确拒绝，不覆盖历史。 */
+/** 初始化空库或事务升级已知 v2；未知模型明确拒绝，不覆盖历史。 */
 export function openDatabase(path: string) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const client = new DatabaseSync(path, { timeout: 5000 });
@@ -76,12 +84,20 @@ export function openDatabase(path: string) {
     client.exec('PRAGMA foreign_keys = ON');
     const sql = readFileSync(schemaFile(), 'utf8');
     const expected = expectedCatalog();
+    const legacy = expectedCatalog(2);
     client.exec('BEGIN IMMEDIATE');
     try {
       if (catalog(client) === '[]') client.exec(sql);
       if (
+        client.prepare('PRAGMA user_version').get()?.user_version === 2 &&
+        catalog(client) === legacy
+      )
+        client.exec(
+          'ALTER TABLE runs ADD COLUMN project TEXT; PRAGMA user_version = 3;',
+        );
+      if (
         catalog(client) !== expected ||
-        client.prepare('PRAGMA user_version').get()?.user_version !== 2
+        client.prepare('PRAGMA user_version').get()?.user_version !== 3
       )
         throw new Error(
           `数据库模型不兼容：${path}；请保留旧库并为新模型准备空库`,

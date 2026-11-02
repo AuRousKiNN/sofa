@@ -1,7 +1,16 @@
 import { dirname } from 'node:path';
 import { backgroundStore } from './background.js';
 import { HistoryQueryError, readLogBytes, validateLogRange } from './logs.js';
-import { asc, desc, eq, count, and, gt } from 'drizzle-orm';
+import {
+  asc,
+  desc,
+  eq,
+  count,
+  and,
+  gt,
+  getTableColumns,
+  sql,
+} from 'drizzle-orm';
 import { openReadOnlyDatabase } from './database.js';
 import type { Storage } from './database.js';
 import {
@@ -17,10 +26,19 @@ function json(value: string | null): unknown {
 }
 /** 查询共享读取快照，不取得 SQLite 写事务。 */
 export function createQueries(
-  storage: Pick<Storage, 'db' | 'read'>,
+  storage: Pick<Storage, 'db' | 'read'> & { hasProject?(): boolean },
   dataRoot: string,
 ) {
   const db = storage.db;
+  function runColumns() {
+    return {
+      ...getTableColumns(runs),
+      project:
+        storage.hasProject?.() === false
+          ? sql<string | null>`NULL`.as('project')
+          : runs.project,
+    };
+  }
   function activityRows(
     runId: string,
     input: {
@@ -147,7 +165,11 @@ export function createQueries(
   }
   function detail(id: string) {
     return storage.read(() => {
-      const run = db.select().from(runs).where(eq(runs.id, id)).get();
+      const run = db
+        .select(runColumns())
+        .from(runs)
+        .where(eq(runs.id, id))
+        .get();
       if (!run) return null;
       const stageRows = db
         .select()
@@ -215,17 +237,21 @@ export function createQueries(
   }
   return {
     list(checkout?: string) {
-      return db
-        .select()
-        .from(runs)
-        .where(checkout === undefined ? undefined : eq(runs.checkout, checkout))
-        .orderBy(desc(runs.startedAt))
-        .all()
-        .map((row) => ({
-          ...row,
-          request: json(row.request),
-          result: json(row.result),
-        }));
+      return storage.read(() =>
+        db
+          .select(runColumns())
+          .from(runs)
+          .where(
+            checkout === undefined ? undefined : eq(runs.checkout, checkout),
+          )
+          .orderBy(desc(runs.startedAt))
+          .all()
+          .map((row) => ({
+            ...row,
+            request: json(row.request),
+            result: json(row.result),
+          })),
+      );
     },
     projects() {
       return storage.read(() =>
@@ -330,7 +356,7 @@ export function createQueries(
           db.select({ value: count() }).from(runs).where(filter).get()?.value ??
           0;
         const rows = db
-          .select()
+          .select(runColumns())
           .from(runs)
           .where(filter)
           .orderBy(desc(runs.startedAt), desc(runs.id))
@@ -361,6 +387,7 @@ export function createQueries(
             return {
               id: run.id,
               checkout: run.checkout,
+              project: run.project,
               workflow: run.workflow,
               request: json(run.request),
               specification: run.specification,

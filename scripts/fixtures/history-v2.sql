@@ -1,0 +1,12 @@
+CREATE TABLE runs (id TEXT PRIMARY KEY NOT NULL, workflow TEXT NOT NULL, request TEXT NOT NULL, checkout TEXT NOT NULL, specification TEXT, started_at TEXT NOT NULL, ended_at TEXT, status TEXT NOT NULL, acceptance TEXT NOT NULL, result TEXT, error TEXT);
+CREATE TABLE executions (id TEXT PRIMARY KEY NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id), attempt INTEGER NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, config TEXT NOT NULL, status TEXT NOT NULL, error TEXT, cleanup_errors TEXT NOT NULL);
+CREATE UNIQUE INDEX execution_attempt ON executions(run_id, attempt);
+CREATE TABLE stages (id TEXT PRIMARY KEY NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id), key TEXT NOT NULL, round INTEGER NOT NULL, status TEXT NOT NULL, result TEXT);
+CREATE UNIQUE INDEX stage_identity ON stages(run_id, key, round);
+CREATE TABLE stage_attempts (id TEXT PRIMARY KEY NOT NULL, stage_id TEXT NOT NULL REFERENCES stages(id), execution_id TEXT NOT NULL REFERENCES executions(id), attempt INTEGER NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, status TEXT NOT NULL, result TEXT, error TEXT);
+CREATE UNIQUE INDEX stage_attempt_order ON stage_attempts(stage_id, attempt);
+CREATE TABLE commands (id TEXT PRIMARY KEY NOT NULL, attempt_id TEXT NOT NULL REFERENCES stage_attempts(id), ordinal INTEGER NOT NULL, name TEXT NOT NULL, command TEXT NOT NULL, args TEXT NOT NULL, cwd TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, stdout TEXT NOT NULL, stderr TEXT NOT NULL, result TEXT);
+CREATE UNIQUE INDEX command_order ON commands(attempt_id, ordinal);
+CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, attempt_id TEXT NOT NULL REFERENCES stage_attempts(id), identity TEXT NOT NULL, kind TEXT NOT NULL, visible INTEGER NOT NULL, data TEXT NOT NULL);
+CREATE UNIQUE INDEX event_identity ON events(attempt_id, identity);
+PRAGMA user_version = 2;

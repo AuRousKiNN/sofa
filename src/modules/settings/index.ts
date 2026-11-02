@@ -40,6 +40,7 @@ export interface CheckCommand {
 }
 export interface Configuration {
   version: 1;
+  project: string | null;
   checkout: string;
   path: string;
   defaults: AgentSettings;
@@ -160,6 +161,7 @@ export function loadConfiguration(directory: string): Configuration {
       raw,
       [
         'version',
+        'project',
         'defaults',
         'roles',
         'quality',
@@ -169,6 +171,12 @@ export function loadConfiguration(directory: string): Configuration {
       'sofa.json',
     );
     if (raw.version !== 1) throw new InputError('sofa.json.version 必须为 1');
+    const project =
+      raw.project === undefined || raw.project === null
+        ? null
+        : text(raw.project, 'project');
+    if (project !== null && project !== project.trim())
+      throw new InputError('project 不能包含首尾空白');
     const defaults = {
       subagents: true,
       ...settings(raw.defaults ?? {}, checkout, 'defaults'),
@@ -230,6 +238,7 @@ export function loadConfiguration(directory: string): Configuration {
     ).map((value) => inside(checkout, value, 'protectedPaths', false));
     return {
       version: 1,
+      project,
       checkout,
       path,
       defaults,
@@ -255,6 +264,7 @@ export function setupConfiguration(directory: string): { path: string } {
     const path = resolve(checkout, 'sofa.json');
     const configuration = {
       version: 1,
+      project: null,
       defaults: {
         model: 'gpt-6.1-sol',
         reasoningEffort: 'medium',

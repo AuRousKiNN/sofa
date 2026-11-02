@@ -20,6 +20,7 @@ export const runs = sqliteTable('runs', {
   }).notNull(),
   result: text('result'),
   error: text('error'),
+  project: text('project'),
 });
 export const executions = sqliteTable(
   'executions',

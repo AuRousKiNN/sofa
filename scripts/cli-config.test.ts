@@ -37,6 +37,7 @@ await test('setup 创建完整配置、采用角色模型且待配置 quality �
   assert.deepEqual(Object.keys(config).sort(), [
     'defaults',
     'maxRepairRounds',
+    'project',
     'protectedPaths',
     'quality',
     'roles',

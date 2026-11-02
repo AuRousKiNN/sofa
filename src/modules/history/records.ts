@@ -83,6 +83,7 @@ export function openHistory(path: string) {
       runId: string;
       executionId: string;
       checkout: string;
+      project?: string | null;
       workflow: string;
       request: unknown;
       config: unknown;
@@ -96,6 +97,7 @@ export function openHistory(path: string) {
             specification: input.specification,
             request: JSON.stringify(input.request),
             checkout: input.checkout,
+            project: input.project ?? null,
             startedAt: now(),
             status: 'running',
             acceptance: 'unknown',
