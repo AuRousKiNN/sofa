@@ -1,10 +1,16 @@
 // 在真实 CLI 进程的系统资源接口注入最终收尾错误，不替换内部 Module。
+// 收尾工件名来自 history 的命名合同，改名即在此失配。
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
+import { completionFilePrefix } from '../../src/modules/history/artifacts.ts';
 
 function completionFile(path: fs.PathLike) {
-  return /\/host-completed(?:\.[\w-]+)?\.json$/.test(String(path));
+  const escaped = completionFilePrefix.replaceAll(
+    /[.*+?^${}()|[\]\\]/g,
+    '\\$&',
+  );
+  return new RegExp(`/${escaped}(?:\\.[\\w-]+)?\\.json$`).test(String(path));
 }
 
 function pauseUntilReleased(path: string) {

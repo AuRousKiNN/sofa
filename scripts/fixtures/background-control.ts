@@ -1,7 +1,21 @@
 // 只在系统接口控制真实 CLI 的启动、执行锁和发布时序。
+// 拦截点按工件名定位，名字来自 history 的命名合同，改名即在此失配。
 import fs from 'node:fs';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
+import {
+  executorLeasePrefix,
+  executorLeaseSuffix,
+  reportFileName,
+  stateLockName,
+} from '../../src/modules/history/artifacts.ts';
+
+function escapeRegExp(text: string) {
+  return text.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+const executorLeaseLock = new RegExp(
+  `/${escapeRegExp(executorLeasePrefix)}[\\w-]+${escapeRegExp(executorLeaseSuffix)}$`,
+);
 
 function pause(path: string) {
   fs.writeFileSync(`${path}.ready`, String(process.pid));
@@ -20,7 +34,7 @@ if (process.argv[2] === 'show' && probe) {
   let paused = false;
   fs.openSync = (...args: Parameters<typeof open>) => {
     const fd = open(...args);
-    if (/\/\.executor\.[\w-]+\.lock$/.test(String(args[0]))) probeFd = fd;
+    if (executorLeaseLock.test(String(args[0]))) probeFd = fd;
     return fd;
   };
   fs.closeSync = (fd) => {
@@ -61,7 +75,7 @@ if (/\/supervisor\.(?:js|ts)$/.test(process.argv[1] ?? '') && startupError) {
   const open = fs.openSync;
   let paused = false;
   fs.openSync = (...args: Parameters<typeof open>) => {
-    if (!paused && String(args[0]).endsWith('/.state.lock')) {
+    if (!paused && String(args[0]).endsWith(`/${stateLockName}`)) {
       paused = true;
       // 入口加载失败且执行锁已释放，暂停监护者送达启动错误。
       pause(startupError);
@@ -78,7 +92,7 @@ if (worker && mutation) {
   const open = fs.openSync;
   let paused = false;
   fs.openSync = (...args: Parameters<typeof open>) => {
-    if (!paused && String(args[0]).endsWith('/.state.lock')) {
+    if (!paused && String(args[0]).endsWith(`/${stateLockName}`)) {
       paused = true;
       // 模拟执行已结束、结果或错误的通知迟到；不再持有执行锁。
       fs.closeSync(3);
@@ -91,7 +105,7 @@ const publication = process.env.SOFA_FIXTURE_BACKGROUND_PUBLICATION;
 if (worker && publication) {
   const link = fs.linkSync;
   fs.linkSync = (source, target) => {
-    if (String(target).endsWith('/report.json')) pause(publication);
+    if (String(target).endsWith(`/${reportFileName}`)) pause(publication);
     link(source, target);
   };
 }
@@ -103,7 +117,7 @@ if (
 ) {
   const open = fs.openSync;
   fs.openSync = (...args: Parameters<typeof open>) => {
-    if (String(args[0]).endsWith('/retro/.state.lock'))
+    if (String(args[0]).endsWith(`/retro/${stateLockName}`))
       throw new Error('注入自动交接前存储不可用');
     return open(...args);
   };

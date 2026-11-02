@@ -16,6 +16,13 @@ import {
 import { join, relative } from 'node:path';
 import { z } from 'zod';
 import { tryLock, waitForLockSync } from 'fs-native-extensions';
+import {
+  executorLeaseName,
+  reportFileName,
+  stateFileName,
+  stateLockName,
+  temporaryName,
+} from './artifacts.js';
 
 const identity = z.object({
   version: z.literal(1),
@@ -115,7 +122,7 @@ export function backgroundStore(dataRoot: string, runId: string, role: string) {
   function leasePath(lease: string) {
     const base = directory();
     if (!base) throw new Error('后台角色目录不可用');
-    return join(base, `.executor.${lease}.lock`);
+    return join(base, executorLeaseName(lease));
   }
   function liveness(
     state: BackgroundState,
@@ -143,7 +150,7 @@ export function backgroundStore(dataRoot: string, runId: string, role: string) {
     const base = directory(true);
     if (!base) throw new Error('后台角色目录不可用');
     const fd = openSync(
-      join(base, '.state.lock'),
+      join(base, stateLockName),
       constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW,
       0o600,
     );
@@ -158,9 +165,9 @@ export function backgroundStore(dataRoot: string, runId: string, role: string) {
   function view(): BackgroundView {
     try {
       // 正式结果是完成事实；残留认领不影响查询。
-      const report = read('report.json', reportSchema);
+      const report = read(reportFileName, reportSchema);
       if (report) return { status: 'reported', state: null, report };
-      const state = read('state.json', stateSchema);
+      const state = read(stateFileName, stateSchema);
       return {
         status:
           state?.status === 'failed'
@@ -178,7 +185,7 @@ export function backgroundStore(dataRoot: string, runId: string, role: string) {
   function publish(name: string, value: unknown, exclusive: boolean) {
     const base = directory(true);
     if (!base) throw new Error('后台角色目录不可用');
-    const temporary = join(base, `.${name}.${randomUUID()}.tmp`);
+    const temporary = join(base, temporaryName(name, randomUUID()));
     writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', {
       flag: 'wx',
       mode: 0o600,
@@ -267,7 +274,7 @@ export function backgroundStore(dataRoot: string, runId: string, role: string) {
         )
           throw new Error('后台角色认领不匹配');
         publish(
-          'report.json',
+          reportFileName,
           {
             version: 1,
             runId,

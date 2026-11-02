@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
-import { fileURLToPath } from 'node:url';
 import { extname, resolve, sep } from 'node:path';
+import { webRoot } from '../assets/index.js';
 
-const resourceRoot = fileURLToPath(new URL('../../web/', import.meta.url));
+const resourceRoot = webRoot();
 const mime: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',

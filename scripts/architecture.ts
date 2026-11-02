@@ -4,10 +4,10 @@ import ts from 'typescript';
 // 与既定 Module 一级依赖表一致。
 const dependencies = new Map<string, readonly string[]>(
   Object.entries({
-    console: ['execution', 'history', 'settings', 'web', 'retro'],
-    web: ['history'],
+    console: ['assets', 'execution', 'history', 'settings', 'web', 'retro'],
+    web: ['assets', 'history'],
     retro: ['background', 'history', 'settings', 'agents'],
-    background: ['history', 'settings', 'commands', 'agents'],
+    background: ['assets', 'history', 'settings', 'commands', 'agents'],
     execution: [
       'settings',
       'locking',
@@ -17,11 +17,12 @@ const dependencies = new Map<string, readonly string[]>(
       'agents',
     ],
     builtin: ['settings', 'commands', 'agents'],
-    agents: ['settings', 'commands'],
+    agents: ['assets', 'settings', 'commands'],
     settings: [],
     locking: [],
     commands: [],
-    history: [],
+    history: ['assets'],
+    assets: [],
   }),
 );
 
@@ -253,9 +254,13 @@ export function checkArchitecture(directory: string): ArchitectureDiagnostic[] {
       if (target.split(sep).includes('node_modules')) continue;
       const targetOwner = moduleOf(target);
       const sameModule = owner !== undefined && owner === targetOwner;
+      // 工程脚本（含测试夹具）可深挖模块内部，例如共享工件命名合同；
+      // 主程序边界不变，仍只能导入各 Module 的 index.ts。
+      const fromScripts = local.startsWith('scripts/');
       if (
         targetOwner &&
         !sameModule &&
+        !fromScripts &&
         targetName !== `src/modules/${targetOwner}/index.ts`
       ) {
         report(

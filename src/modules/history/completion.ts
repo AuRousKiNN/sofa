@@ -13,6 +13,11 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
+import {
+  completionFileName,
+  legacyCompletionFileName,
+  temporarySuffix,
+} from './artifacts.js';
 
 const completionSchema = z.object({
   version: z.literal(1),
@@ -36,8 +41,8 @@ export function runCompletionStore(dataRoot: string, runId: string) {
     return join(
       base,
       executionId === undefined
-        ? 'host-completed.json'
-        : `host-completed.${executionId}.json`,
+        ? legacyCompletionFileName
+        : completionFileName(executionId),
     );
   }
   function read(executionId: string, legacy = false): boolean | null {
@@ -56,8 +61,8 @@ export function runCompletionStore(dataRoot: string, runId: string) {
       if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT')
         return null;
       const name = legacy
-        ? 'host-completed.json'
-        : `host-completed.${executionId}.json`;
+        ? legacyCompletionFileName
+        : completionFileName(executionId);
       throw new Error(`无法读取运行收尾工件：${runId}/${name}`, {
         cause,
       });
@@ -72,7 +77,7 @@ export function runCompletionStore(dataRoot: string, runId: string) {
     },
     complete(executionId: string) {
       const target = path(executionId);
-      const temporary = `${target}.${randomUUID()}.tmp`;
+      const temporary = `${target}.${randomUUID()}${temporarySuffix}`;
       try {
         writeFileSync(
           temporary,

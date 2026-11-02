@@ -13,6 +13,19 @@ export { HistoryQueryError, validateLogRange } from './logs.js';
 
 export type { BackgroundState, BackgroundView } from './background.js';
 export { canClaimBackgroundRole } from './background.js';
+export {
+  completionFileName,
+  completionFilePrefix,
+  executorLeaseName,
+  executorLeasePrefix,
+  executorLeaseSuffix,
+  legacyCompletionFileName,
+  reportFileName,
+  stateFileName,
+  stateLockName,
+  temporaryName,
+  temporarySuffix,
+} from './artifacts.js';
 
 /** 收尾事实独立于已关闭的写连接，不改变 SQLite schema。 */
 export function openRunCompletionStore(dataRoot: string, runId: string) {

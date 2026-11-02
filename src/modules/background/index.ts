@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { supervisorFile } from '../assets/index.js';
 import {
   openHistoryReader,
   openBackgroundStore,
@@ -39,12 +39,7 @@ export async function requestBackgroundRole(options: {
         process.execPath,
         [
           ...process.execArgv,
-          fileURLToPath(
-            new URL(
-              `./supervisor.${import.meta.url.endsWith('.ts') ? 'ts' : 'js'}`,
-              import.meta.url,
-            ),
-          ),
+          supervisorFile(),
           options.worker,
           options.dataRoot,
           options.runId,

@@ -1,7 +1,8 @@
-import { cpSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { buildSync } from 'esbuild';
 const root = fileURLToPath(new URL('../', import.meta.url));
 rmSync(join(root, 'dist'), { recursive: true, force: true });
 const result = spawnSync(
@@ -22,3 +23,31 @@ cpSync(
   join(root, 'dist/modules/agents/prompts'),
   { recursive: true },
 );
+
+// 入口在 dist 根；banner 在打包模块求值前写入资源根。
+const temporaryRoot = join(root, 'dist/.bundle');
+rmSync(temporaryRoot, { recursive: true, force: true });
+mkdirSync(temporaryRoot, { recursive: true });
+function bundle(entry: string, name: string): void {
+  const output = join(temporaryRoot, name);
+  buildSync({
+    entryPoints: [entry],
+    outfile: output,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node24',
+    external: ['fs-native-extensions'],
+    sourcemap: true,
+    banner: {
+      js: 'globalThis.__SOFA_DIST_ROOT__ = import.meta.dirname;',
+    },
+    logLevel: 'warning',
+  });
+  renameSync(output, join(root, 'dist', name));
+  renameSync(`${output}.map`, join(root, 'dist', `${name}.map`));
+}
+bundle(join(root, 'dist/main.js'), 'main.js');
+bundle(join(root, 'dist/background-main.js'), 'background-main.js');
+bundle(join(root, 'dist/modules/background/supervisor.js'), 'supervisor.js');
+rmSync(temporaryRoot, { recursive: true, force: true });

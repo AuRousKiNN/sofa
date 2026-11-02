@@ -1,7 +1,7 @@
 import { realpathSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { backgroundMainFile } from '../assets/index.js';
 import { requestRetro, retroView } from '../retro/index.js';
 import { Command, CommanderError, InvalidArgumentError } from 'commander';
 import { executeWorkflow, resumeWorkflow } from '../execution/index.js';
@@ -21,12 +21,7 @@ function number(value: string): number {
 }
 export async function runCli(args: string[]): Promise<number> {
   const dataRoot = join(homedir(), '.sofa');
-  const retroWorker = fileURLToPath(
-    new URL(
-      `../../background-main.${import.meta.url.endsWith('.ts') ? 'ts' : 'js'}`,
-      import.meta.url,
-    ),
-  );
+  const retroWorker = backgroundMainFile();
   const program = new Command()
     .name('sofa')
     .description(

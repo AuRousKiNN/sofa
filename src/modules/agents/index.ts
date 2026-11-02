@@ -6,8 +6,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { delimiter, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
+import { promptFile, promptsDirectory } from '../assets/index.js';
 import type {
   CommandInput,
   CommandInteraction,
@@ -72,10 +72,7 @@ const duties: Record<Role, string> = {
     '按规格实施或修复，同时更新相关项目文档；必要范围扩展必须说明原因，说明遗留问题。',
 };
 function referenceInstructions(role: Role, subagents: boolean): string {
-  const prompt = readFileSync(
-    new URL(`./prompts/${role}.md`, import.meta.url),
-    'utf8',
-  );
+  const prompt = readFileSync(promptFile(`${role}.md`), 'utf8');
   if (role === 'reviewer')
     return prompt.replace(
       '{{review_execution}}',
@@ -86,19 +83,15 @@ function referenceInstructions(role: Role, subagents: boolean): string {
   if (role === 'retro')
     return [
       prompt,
-      readFileSync(
-        new URL('./prompts/writing-for-agents.md', import.meta.url),
-        'utf8',
-      ),
+      readFileSync(promptFile('writing-for-agents.md'), 'utf8'),
       '以上为固定版本完整参考原文。指定会话为输入中的原运行会话；两份原文已内嵌，无需另行调用 Skill。依据实际可读记录调查，明确缺口；零建议也是完整报告。',
     ].join('\n\n');
   if (role !== 'builder') return prompt;
   return [
     prompt,
-    `以下内嵌技能及引用资料随 SOFA 发布；没有 Skill 工具时直接按这些资料执行。在输入 issue 已确认的测试边界使用 TDD，不重复请求确认。相对参考链接以此目录解析：${fileURLToPath(new URL('./prompts/', import.meta.url))}`,
+    `以下内嵌技能及引用资料随 SOFA 发布；没有 Skill 工具时直接按这些资料执行。在输入 issue 已确认的测试边界使用 TDD，不重复请求确认。相对参考链接以此目录解析：${promptsDirectory()}`,
     ...['tdd.md', 'tests.md', 'mocking.md', 'codebase-design.md'].map(
-      (name) =>
-        `参考资料 ${name}:\n${readFileSync(new URL(`./prompts/${name}`, import.meta.url), 'utf8')}`,
+      (name) => `参考资料 ${name}:\n${readFileSync(promptFile(name), 'utf8')}`,
     ),
   ].join('\n\n');
 }

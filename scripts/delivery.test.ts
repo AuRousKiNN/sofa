@@ -1,0 +1,737 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { join, resolve } from 'node:path';
+import {
+  array,
+  builder,
+  config,
+  issue,
+  object,
+  review,
+  setup,
+  stages,
+  startWeb,
+} from './fixtures/harness.ts';
+
+await test('交付工作流在建库前拒绝暂存、未暂存、删除及未跟踪改动', (t) => {
+  for (const dirty of ['modified', 'staged', 'deleted', 'untracked']) {
+    const f = setup(t, []);
+    if (dirty === 'deleted') rmSync(join(f.checkout, 'README.md'));
+    else if (dirty === 'untracked')
+      writeFileSync(join(f.checkout, '未跟踪文件.txt'), '待处理');
+    else writeFileSync(join(f.checkout, 'README.md'), '已有修改');
+    if (dirty === 'staged') f.git('add', 'README.md');
+    const status = f.git('status', '--porcelain');
+    const result = f.run('build', '实施任务');
+    assert.equal(result.code, 2, `build/${dirty}: ${result.stderr}`);
+    assert.match(result.stderr, /工作区不不干净/);
+    assert.equal(existsSync(join(f.home, '.sofa', 'sofa.db')), false);
+    assert.equal(existsSync(join(f.home, '.sofa', 'runs')), false);
+    assert.equal(readFileSync(f.trace, 'utf8'), '');
+    assert.equal(f.git('status', '--porcelain'), status);
+    assert.equal(f.git('rev-parse', 'HEAD'), f.base);
+  }
+
+});
+await test('已有数据库时脏工作区不新增运行记录，全部变化提交仍遵守保护清单', (t) => {
+  const f = setup(t, [{ role: 'builder', output: builder('实现', '实现') }]);
+  config(f, {
+    protectedPaths: ['protected.txt'],
+    quality: [
+      {
+        name: '修改保护文件',
+        command: process.execPath,
+        args: [
+          '-e',
+          "require('node:fs').writeFileSync('protected.txt', '变化')",
+        ],
+      },
+    ],
+  });
+  // 从仓库子目录执行，Git 根目录路径仍须映射到当前 checkout 的保护清单。
+  const nested = join(f.checkout, '子 目录');
+  mkdirSync(nested);
+  writeFileSync(
+    join(nested, 'sofa.json'),
+    readFileSync(join(f.checkout, 'sofa.json')),
+  );
+  writeFileSync(join(nested, 'protected.txt'), '原始内容');
+  f.git('add', '.');
+  f.git('commit', '-qm', '准备子目录工作区');
+  const run = f.run('build', '实施任务', '--cwd', nested);
+  assert.equal(run.data.status, 'interrupted');
+  assert.match(String(run.data.error), /提交路径无效或受保护：protected.txt/);
+  assert.equal(f.git('diff', '--cached', '--name-only'), '');
+  const before = f.run('runs').raw;
+  const rejected = f.run('build', '再次实施', '--cwd', nested);
+  assert.equal(rejected.code, 2, rejected.stderr);
+  assert.match(rejected.stderr, /工作区不不干净/);
+  assert.deepEqual(f.run('runs').raw, before);
+});
+await test('提交通过 Git 发现全部增删改名及检查产物，保留特殊文件名和提交消息', (t) => {
+  const message = '实现功能及文档调整\n\n包含检查生成的产物';
+  const renamed = '新 文档\n说明.md';
+  const generated = '-生成 文件.txt';
+  const f = setup(t, [
+    {
+      role: 'builder',
+      writes: { 'feature.txt': '实现' },
+      output: builder('实现', message),
+    },
+    { role: 'reviewer', output: review() },
+  ]);
+  writeFileSync(join(f.checkout, '旧文件.txt'), '删除');
+  f.git('add', '旧文件.txt');
+  f.git('commit', '-qm', '准备删除场景');
+  config(f, {
+    quality: [
+      {
+        name: '生成产物并调整文档',
+        command: process.execPath,
+        args: [
+          '-e',
+          `const fs = require('node:fs'); fs.renameSync('README.md', ${JSON.stringify(renamed)}); fs.rmSync('旧文件.txt'); fs.writeFileSync(${JSON.stringify(generated)}, '产物');`,
+        ],
+      },
+    ],
+  });
+  const result = f.run('build', '实施功能');
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(f.git('status', '--porcelain'), '');
+  assert.equal(f.git('log', '-1', '--format=%B'), message);
+  assert.equal(f.git('show', `HEAD:${renamed}`), '初始文档');
+  assert.equal(f.git('show', `HEAD:${generated}`), '产物');
+  assert.equal(f.git('ls-files', 'README.md', '旧文件.txt'), '');
+  const commit = object(
+    object(array(object(result.data.result).commits)[0]).result,
+  );
+  assert.deepEqual(
+    array(commit.files).sort(),
+    ['README.md', 'feature.txt', '旧文件.txt', renamed, generated].sort(),
+  );
+});
+await test('build 使用 builder 消息提交实现与相关文档，固定基准审查通过即完成', (t) => {
+  const f = setup(t, [
+    {
+      role: 'builder',
+      writes: { 'feature.txt': '实现\n', 'README.md': '使用新功能\n' },
+      output: builder('实现功能', '实现：新增功能'),
+    },
+    {
+      role: 'reviewer',
+      expectedHeadMessage: '实现：新增功能',
+      output: review(),
+    },
+  ]);
+  const result = f.run('build', `实施 ${issue.url}`);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.data.acceptance, 'passed');
+  assert.equal(object(result.data.result).reviewBase, f.base);
+  assert.equal(result.data.status, 'completed');
+  assert.equal(f.git('log', '-1', '--format=%s'), '实现：新增功能');
+  assert.equal(f.git('show', 'HEAD:README.md'), '使用新功能');
+  assert.equal(f.git('status', '--porcelain'), '');
+  const trace = readFileSync(f.trace, 'utf8');
+  assert.match(trace, new RegExp(`git diff ${f.base}\\.\\.\\.HEAD`));
+  assert.match(trace, /Implement the work described/);
+  assert.match(trace, /同时更新相关项目文档/);
+  assert.match(trace, /smell baseline/);
+  assert.match(trace, /Standards/);
+  assert.match(trace, /Spec/);
+  const detail = f.run('show', String(result.data.runId));
+  assert.deepEqual(
+    array(detail.data.stages)
+      .map((v) => object(v).key)
+      .sort(),
+    [
+      'review-base',
+      'builder',
+      'quality',
+      'implementation-commit',
+      'reviewer',
+      'acceptance',
+    ].sort(),
+  );
+});
+await test('交付仅将本轮检查日志路径交给 reviewer，恢复沿用原检查证据', async (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('实现', '实现提交') },
+    { role: 'reviewer', fail: true },
+    { role: 'reviewer', output: review() },
+  ]);
+  config(f, {
+    quality: [
+      {
+        name: '自定义协议检查',
+        command: process.execPath,
+        args: [
+          '-e',
+          'console.log("custom-output"); console.error("custom-warning"); process.exit(7)',
+        ],
+        passWhen:
+          'result.exitCode === 7 && stdout.includes("custom-output")',
+      },
+      {
+        name: '任意脚本检查',
+        command: process.execPath,
+        args: ['-e', 'console.log("script-output")'],
+      },
+    ],
+  });
+  const first = f.run('build', `实施 ${issue.url}`);
+  assert.equal(first.data.status, 'interrupted');
+  const before = f.run('show', String(first.data.runId)).data;
+  const quality = object(stages(before, 'quality')[0]?.result);
+  const checks = array(quality.checks).map(object);
+  const input = String(object(stages(before, 'reviewer')[0]?.result).input);
+  assert.equal(quality.passed, true);
+  assert.equal(checks.length, 2);
+  const paths = checks.flatMap((check) => [check.stdout, check.stderr]);
+  assert.equal(
+    input.slice(input.indexOf('本轮 quality 日志：')),
+    [
+      '本轮 quality 日志：',
+      ...paths.map((path) => `- ${String(path)}`),
+    ].join('\n'),
+  );
+  for (const [index, check] of checks.entries()) {
+    for (const stream of ['stdout', 'stderr']) {
+      const path = String(check[stream]);
+      assert.equal(path, resolve(path));
+      assert.ok(path.startsWith(`${String(first.data.logs)}/`));
+      assert.ok(input.includes(path));
+      assert.equal(
+        readFileSync(path, 'utf8'),
+        stream === 'stdout'
+          ? index === 0
+            ? 'custom-output\n'
+            : 'script-output\n'
+          : index === 0
+            ? 'custom-warning\n'
+            : '',
+      );
+    }
+  }
+  config(f, {
+    quality: [
+      {
+        name: '恢复时的新配置不应执行',
+        command: process.execPath,
+        args: ['-e', 'process.exit(1)'],
+      },
+    ],
+  });
+  const resumed = f.run('resume', String(first.data.runId));
+  assert.equal(resumed.code, 0, resumed.stderr);
+  const after = f.run('show', String(first.data.runId)).data;
+  assert.deepEqual(stages(after, 'quality')[0]?.result, quality);
+  assert.equal(array(stages(after, 'quality')[0]?.attempts).length, 1);
+  const reviewer = object(stages(after, 'reviewer')[0]?.result);
+  assert.ok(String(reviewer.input).startsWith(input));
+  assert.doesNotMatch(String(reviewer.input), /恢复时的新配置不应执行/);
+  assert.match(
+    String(reviewer.instructions),
+    /Include these paths in both review briefs/,
+  );
+
+});
+
+await test('检查失败不提交或审查；下一轮提交包括失败轮次遗留文件，审查拒绝共享额度', (t) => {
+  const f = setup(t, [
+    {
+      role: 'builder',
+      threadId: 'builder-session',
+      writes: { 'first.txt': '保留' },
+      output: builder('第一轮', '不应提交'),
+    },
+    {
+      role: 'builder',
+      threadId: 'builder-session',
+      writes: { 'second.txt': '修复' },
+      output: builder('修复检查', '检查修复提交'),
+    },
+    {
+      role: 'reviewer',
+      expectedHeadMessage: '检查修复提交',
+      output: review(false),
+    },
+    {
+      role: 'builder',
+      threadId: 'builder-session',
+      writes: { 'second.txt': '再次修复' },
+      output: builder('修复审查', '审查修复提交'),
+    },
+    {
+      role: 'reviewer',
+      expectedHeadMessage: '审查修复提交',
+      output: review(false),
+    },
+  ]);
+  config(f, {
+    defaults: { fast: true },
+    roles: { reviewer: { fast: false } },
+    quality: [
+      {
+        name: '首轮失败',
+        command: process.execPath,
+        args: [
+          '-e',
+          "process.exit(require('node:fs').existsSync('second.txt') ? 0 : 1)",
+        ],
+      },
+      {
+        name: '后续检查仍执行',
+        command: process.execPath,
+        args: ['-e', "require('node:fs').appendFileSync('check-count', 'x')"],
+      },
+    ],
+  });
+  const result = f.run('build', `实施 ${issue.url}`);
+  assert.equal(result.code, 1, result.stderr);
+  assert.equal(result.data.status, 'completed');
+  assert.equal(result.data.acceptance, 'failed');
+  assert.equal(readFileSync(join(f.checkout, 'check-count'), 'utf8'), 'xxx');
+  assert.equal(f.git('show', 'HEAD~1:first.txt'), '保留');
+  const calls = readFileSync(f.trace, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => object(JSON.parse(line) as unknown))
+    .filter((entry) => entry.method);
+  assert.deepEqual(
+    calls.map((entry) => [entry.role, entry.method, entry.threadId]),
+    [
+      ['builder', 'thread/start', undefined],
+      ['builder', 'thread/resume', 'builder-session'],
+      ['reviewer', 'thread/start', undefined],
+      ['builder', 'thread/resume', 'builder-session'],
+      ['reviewer', 'thread/start', undefined],
+    ],
+  );
+  assert.deepEqual(
+    calls.map((entry) => entry.serviceTier),
+    ['fast', 'fast', 'default', 'fast', 'default'],
+  );
+  const detail = f.run('show', String(result.data.runId)).data;
+  assert.deepEqual(
+    stages(detail, 'implementation-commit').map((v) => v.round),
+    [1, 2],
+  );
+  assert.deepEqual(
+    stages(detail, 'reviewer').map((v) => v.round),
+    [1, 2],
+  );
+  assert.equal(stages(detail, 'quality').length, 3);
+  for (const stage of stages(detail, 'reviewer')) {
+    const input = String(object(stage.result).input);
+    assert.match(input, new RegExp(f.base));
+    for (const quality of stages(detail, 'quality')) {
+      for (const check of array(object(quality.result).checks).map(object)) {
+        assert.equal(
+          input.includes(String(check.stdout)),
+          quality.round === stage.round,
+        );
+        assert.equal(
+          input.includes(String(check.stderr)),
+          quality.round === stage.round,
+        );
+      }
+    }
+  }
+  config(f, { maxRepairRounds: 9 });
+  assert.equal(f.run('resume', String(result.data.runId)).code, 2);
+});
+await test('提交失败恢复复用 builder 消息和检查，通过后才调用 reviewer', (t) => {
+  const f = setup(t, [
+    {
+      role: 'builder',
+      writes: { 'feature.txt': '实现' },
+      output: builder('实现', '保存的提交消息'),
+    },
+    {
+      role: 'reviewer',
+      expectedHeadMessage: '保存的提交消息',
+      output: review(),
+    },
+  ]);
+  const hook = join(f.checkout, '.git/hooks/pre-commit');
+  writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const first = f.run('build', `实施 ${issue.url}`);
+  assert.equal(first.data.status, 'interrupted');
+  assert.equal(f.git('rev-parse', 'HEAD'), f.base);
+  rmSync(hook);
+  const resumed = f.run('resume', String(first.data.runId));
+  assert.equal(resumed.code, 0, resumed.stderr);
+  const detail = f.run('show', String(first.data.runId)).data;
+  assert.equal(array(stages(detail, 'builder')[0]?.attempts).length, 1);
+  assert.equal(array(stages(detail, 'quality')[0]?.attempts).length, 1);
+  assert.equal(
+    array(stages(detail, 'implementation-commit')[0]?.attempts).length,
+    2,
+  );
+  assert.equal(object(resumed.data.result).reviewBase, f.base);
+});
+await test('实现提交后 reviewer 中断，恢复保留最初基准并使用当前角色配置', async (t) => {
+  const f = setup(t, [
+    {
+      role: 'builder',
+      writes: { 'feature.txt': '实现' },
+      output: builder('实现', '实现提交'),
+    },
+    { role: 'reviewer', fail: true },
+    { role: 'reviewer', expectedHeadMessage: '实现提交', output: review() },
+  ]);
+  const first = f.run('build', `实施 ${issue.url}`);
+  assert.equal(first.data.status, 'interrupted');
+  const head = f.git('rev-parse', 'HEAD');
+  assert.notEqual(head, f.base);
+  writeFileSync(join(f.checkout, 'review-prompt.md'), '本次恢复的新提示词');
+  config(f, {
+    roles: {
+      reviewer: {
+        promptFile: 'review-prompt.md',
+        model: 'test-model',
+        subagents: false,
+        reasoningEffort: 'high',
+      },
+    },
+  });
+  const resumed = f.run('resume', String(first.data.runId));
+  assert.equal(resumed.code, 0, resumed.stderr);
+  assert.equal(object(resumed.data.result).reviewBase, f.base);
+  assert.equal(f.git('rev-parse', 'HEAD'), head);
+  const { retro, ...detail } = f.run('show', String(first.data.runId)).data;
+  assert.deepEqual(retro, { status: 'none', state: null, report: null });
+  const web = await startWeb(t, f);
+  const path = `/api/runs/${String(first.data.runId)}`;
+  assert.deepEqual((await web.get(path)).data, detail);
+  const executions = array(detail.executions).map(object);
+  for (const stage of array(detail.stages).map(object)) {
+    const attempts = array(stage.attempts).map(object);
+    if (
+      stage.key === 'builder' ||
+      stage.key === 'quality' ||
+      stage.key === 'implementation-commit'
+    ) {
+      assert.equal(attempts.length, 1);
+      assert.equal(attempts[0]?.executionId, executions[0]?.id);
+    }
+    if (stage.key !== 'reviewer') continue;
+    for (const [index, attempt] of attempts.entries()) {
+      const response = await web.get(`${path}/attempts/${String(attempt.id)}`);
+      assert.equal(response.status, 200);
+      assert.equal(object(response.data.execution).id, executions[index]?.id);
+      const record = object(object(response.data.attempt).result);
+      if (index === 0) {
+        assert.ok(record.error);
+        assert.equal(object(record.settings).subagents, true);
+        assert.doesNotMatch(String(record.instructions), /本次恢复的新提示词/);
+      } else {
+        assert.equal(object(record.settings).model, 'test-model');
+        assert.equal(object(record.settings).subagents, false);
+        assert.equal(object(record.settings).reasoningEffort, 'high');
+        assert.match(String(record.instructions), /本次恢复的新提示词/);
+        assert.equal(object(record.result).approved, true);
+      }
+    }
+  }
+  const stage = stages(detail, 'reviewer')[0];
+  assert.equal(array(stage?.attempts).length, 2);
+  assert.match(
+    String(object(stage?.result).instructions),
+    /本次恢复的新提示词/,
+  );
+  assert.equal(
+    array(stages(detail, 'implementation-commit')[0]?.attempts).length,
+    1,
+  );
+});
+await test('builder 缺少提交消息及 reviewer 阻塞却批准时在同会话纠正', (t) => {
+  const invalidReview = review(false);
+  invalidReview.approved = true;
+  const suggestion = review();
+  suggestion.spec.findings = [
+    { finding: '建议改善命名', evidence: ['feature.txt'], blocking: false },
+  ];
+  const f = setup(t, [
+    {
+      role: 'builder',
+      replies: [
+        {
+          summary: '缺消息',
+          scopeExtensions: [],
+          remainingIssues: [],
+        },
+        builder('完整结果', '无需变动'),
+      ],
+    },
+    { role: 'reviewer', replies: [invalidReview, suggestion] },
+  ]);
+  const result = f.run('build', `实施 ${issue.url}`);
+  assert.equal(result.code, 0, result.stderr);
+  const detail = f.run('show', String(result.data.runId)).data;
+  for (const name of ['builder', 'reviewer']) {
+    const record = object(stages(detail, name)[0]?.result);
+    assert.equal(array(record.turns).length, 2);
+    assert.equal(record.threadId, 'thread');
+  }
+});
+await test('reviewer 缺少报告原文时纠正，旧审查结果仍可恢复为可读报告', async (t) => {
+  const completed = review(false);
+  const missingStandards = {
+    ...completed,
+    standards: { summary: completed.standards.summary, findings: [] },
+  };
+  const missingSpec = { ...completed, spec: { ...completed.spec, report: '' } };
+  const f = setup(
+    t,
+    [
+      { role: 'builder', output: builder('已有实现', '无需改动') },
+      { role: 'reviewer', replies: [missingStandards, missingSpec, completed] },
+    ],
+    0,
+  );
+  const result = f.run('build', '检查审查报告传递');
+  assert.equal(result.data.status, 'completed');
+  const detail = f.run('show', String(result.data.runId)).data;
+  const record = object(stages(detail, 'reviewer')[0]?.result);
+  const turns = array(record.turns).map(object);
+  assert.equal(turns.length, 3);
+  assert.match(String(turns[0]?.validationError), /standards.report/);
+  assert.match(String(turns[1]?.validationError), /spec.report/);
+  assert.equal(
+    object(object(record.result).spec).report,
+    completed.spec.report,
+  );
+  const { savedAgent } = await import('../dist/modules/execution/saved.js');
+  const historical = savedAgent(
+    {
+      ...record,
+      result: {
+        ...object(record.result),
+        standards: { summary: completed.standards.summary, findings: [] },
+        spec: {
+          summary: completed.spec.summary,
+          findings: completed.spec.findings,
+        },
+      },
+    },
+    'reviewer',
+  );
+  const saved = historical.result;
+  assert.ok(saved?.role === 'reviewer');
+  assert.equal(saved.standards.report, '规范符合');
+  assert.equal(
+    saved.spec.report,
+    '需求符合\n\n尚缺验收行为\nissue #1 验收条件',
+  );
+});
+await test('发布得到 issue 后保护核查失败，保留结果并恢复已有用户内容', (t) => {
+  const f = setup(t, [
+    {
+      role: 'planner',
+      replies: [
+        { summary: '发布部分完成', issue },
+        { summary: '发布部分完成', issue },
+      ],
+      writes: { 'protected.txt': '违规修改' },
+    },
+  ]);
+  writeFileSync(join(f.checkout, 'protected.txt'), '已有用户内容');
+  config(f, { protectedPaths: ['protected.txt'] });
+  const result = f.run('plan', '为 example/project 规划');
+  assert.equal(result.data.status, 'interrupted');
+  assert.equal(
+    readFileSync(join(f.checkout, 'protected.txt'), 'utf8'),
+    '已有用户内容',
+  );
+  const detail = f.run('show', String(result.data.runId)).data;
+  const record = object(stages(detail, 'planner')[0]?.result);
+  assert.deepEqual(object(record.result).issue, issue);
+  assert.match(String(record.error), /保护/);
+  assert.ok(array(f.run('logs', String(result.data.runId)).raw).length);
+});
+await test('scout 与 quality 独立入口仍可执行及查询', (t) => {
+  const f = setup(t, [
+    {
+      role: 'scout',
+      output: {
+        summary: '调查',
+        findings: [{ finding: '已存在功能', evidence: ['README.md'] }],
+      },
+    },
+  ]);
+  const scout = f.run('scout', '调查当前实现');
+  assert.equal(scout.code, 0, scout.stderr);
+  const quality = f.run('quality');
+  assert.equal(quality.code, 0, quality.stderr);
+  assert.equal(quality.data.acceptance, 'unknown');
+  assert.equal(f.git('rev-parse', 'HEAD'), f.base);
+});
+await test('进入修复轮次后中断，降低上限仍完成该轮且沿用审查基准', (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('初次实现', '初次提交') },
+    { role: 'reviewer', output: review(false) },
+    { role: 'builder', fail: true },
+    { role: 'builder', output: builder('完成已进入的修复', '修复提交') },
+    { role: 'reviewer', output: review() },
+  ]);
+  const first = f.run('build', `实施 ${issue.url}`);
+  assert.equal(first.data.status, 'interrupted');
+  config(f, { maxRepairRounds: 0 });
+  const resumed = f.run('resume', String(first.data.runId));
+  assert.equal(resumed.code, 0, resumed.stderr);
+  assert.equal(object(resumed.data.result).reviewBase, f.base);
+  const detail = f.run('show', String(first.data.runId)).data;
+  assert.deepEqual(
+    stages(detail, 'builder').map((v) => v.round),
+    [0, 1],
+  );
+  assert.equal(array(stages(detail, 'builder')[1]?.attempts).length, 2);
+  const calls = readFileSync(f.trace, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => object(JSON.parse(line) as unknown))
+    .filter((entry) => entry.role === 'builder' && entry.method);
+  assert.deepEqual(
+    calls.map((entry) => entry.method),
+    ['thread/start', 'thread/resume', 'thread/start'],
+  );
+});
+
+await test('恢复 run 后审查拒绝仍复用已保存的 builder 会话', (t) => {
+  const f = setup(t, [
+    {
+      role: 'builder',
+      threadId: 'saved-builder',
+      output: builder('初次实现', '实现'),
+    },
+    { role: 'reviewer', fail: true },
+    { role: 'reviewer', output: review(false) },
+    {
+      role: 'builder',
+      threadId: 'saved-builder',
+      output: builder('修复', '修复'),
+    },
+    { role: 'reviewer', output: review() },
+  ]);
+  const first = f.run('build', '实现功能');
+  assert.equal(first.data.status, 'interrupted');
+  const resumed = f.run('resume', String(first.data.runId));
+  assert.equal(resumed.code, 0, resumed.stderr);
+  const calls = readFileSync(f.trace, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => object(JSON.parse(line) as unknown))
+    .filter((entry) => entry.role === 'builder' && entry.method);
+  assert.deepEqual(
+    calls.map((entry) => [entry.method, entry.threadId]),
+    [
+      ['thread/start', undefined],
+      ['thread/resume', 'saved-builder'],
+    ],
+  );
+});
+await test('builder 会话恢复失败记录技术中断，不静默新建会话', (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('实现', '实现') },
+    { role: 'reviewer', output: review(false) },
+    { role: 'builder', threadError: 'session unavailable' },
+  ]);
+  const result = f.run('build', '实现功能');
+  assert.equal(result.data.status, 'interrupted');
+  assert.match(String(result.data.error), /session unavailable/);
+  const calls = readFileSync(f.trace, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => object(JSON.parse(line) as unknown))
+    .filter((entry) => entry.role === 'builder' && entry.method);
+  assert.deepEqual(
+    calls.map((entry) => entry.method),
+    ['thread/start', 'thread/resume'],
+  );
+});
+
+await test('quality passWhen 覆盖退出码、读取输出且 false 后继续整组检查', (t) => {
+  const f = setup(t, []);
+  config(f, {
+    quality: [
+      {
+        name: '跳过',
+        command: process.execPath,
+        args: [
+          '-e',
+          'console.log(JSON.stringify({status:"skipped"})); process.exit(7)',
+        ],
+        passWhen:
+          'JSON.parse(stdout).status !== "failed" && result.exitCode === 7',
+      },
+      {
+        name: '拒绝',
+        command: process.execPath,
+        args: ['-e', 'console.error("failed")'],
+        passWhen: '!stderr.includes("failed")',
+      },
+      {
+        name: '后续',
+        command: process.execPath,
+        args: ['-e', 'process.exit(0)'],
+      },
+    ],
+  });
+  const run = f.run('quality');
+  assert.equal(run.code, 1, run.stderr);
+  assert.equal(run.data.status, 'completed');
+  assert.equal(object(run.data.result).passed, false);
+  assert.equal(array(object(run.data.result).checks).length, 3);
+  config(f, {
+    quality: [
+      {
+        name: '允许',
+        command: process.execPath,
+        args: ['-e', 'process.exit(7)'],
+        passWhen: 'result.exitCode === 7',
+      },
+    ],
+  });
+  assert.equal(f.run('quality').code, 0);
+});
+
+await test('quality CLI 区分配置错误、求值中断及命令启动失败', (t) => {
+  const f = setup(t, []);
+  config(f, {
+    quality: [{ name: '语法', command: process.execPath, passWhen: 'result.' }],
+  });
+  const invalid = f.run('quality');
+  assert.equal(invalid.code, 2);
+  assert.match(invalid.stderr, /passWhen/);
+  config(f, {
+    quality: [
+      {
+        name: '求值',
+        command: process.execPath,
+        args: ['-e', ''],
+        passWhen: '1',
+      },
+    ],
+  });
+  const interrupted = f.run('quality');
+  assert.equal(interrupted.data.status, 'interrupted');
+  assert.equal(object(interrupted.data.result).passed, null);
+  config(f, {
+    quality: [
+      {
+        name: '启动失败',
+        command: 'sofa-nonexistent-check-command',
+        passWhen: 'true',
+      },
+    ],
+  });
+  assert.equal(f.run('quality').data.status, 'interrupted');
+});

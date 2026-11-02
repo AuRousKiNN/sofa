@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/node-sqlite';
+import { schemaFile } from '../assets/index.js';
 function catalog(client: DatabaseSync): string {
   return JSON.stringify(
     client
@@ -14,9 +15,7 @@ function catalog(client: DatabaseSync): string {
 function expectedCatalog(): string {
   const reference = new DatabaseSync(':memory:');
   try {
-    reference.exec(
-      readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'),
-    );
+    reference.exec(readFileSync(schemaFile(), 'utf8'));
     return catalog(reference);
   } finally {
     reference.close();
@@ -75,7 +74,7 @@ export function openDatabase(path: string) {
   const client = new DatabaseSync(path, { timeout: 5000 });
   try {
     client.exec('PRAGMA foreign_keys = ON');
-    const sql = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
+    const sql = readFileSync(schemaFile(), 'utf8');
     const expected = expectedCatalog();
     client.exec('BEGIN IMMEDIATE');
     try {

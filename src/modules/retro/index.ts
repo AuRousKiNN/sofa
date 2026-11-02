@@ -5,7 +5,11 @@ import {
   requestBackgroundRole,
   executeBackgroundRole,
 } from '../background/index.js';
-import { openHistoryReader, openRunCompletionStore } from '../history/index.js';
+import {
+  openHistoryReader,
+  openRunCompletionStore,
+  reportFileName,
+} from '../history/index.js';
 import type { HistoryReader, BackgroundView } from '../history/index.js';
 import { InputError } from '../settings/index.js';
 import { validateResult } from '../agents/index.js';
@@ -231,7 +235,7 @@ export function retroView(view: BackgroundView) {
     };
   } catch (cause) {
     throw new Error(
-      `无法读取后台角色工件：${view.report.runId}/retro/report.json`,
+      `无法读取后台角色工件：${view.report.runId}/retro/${reportFileName}`,
       { cause },
     );
   }

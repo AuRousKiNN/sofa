@@ -1,0 +1,1204 @@
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { test } from 'node:test';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import {
+  lstatSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import {
+  array,
+  builder,
+  cli,
+  config,
+  issue,
+  object,
+  review,
+  setup,
+  stages,
+  startWeb,
+} from './fixtures/harness.ts';
+
+await test(
+  'web 在角色运行中持续读取事件，工具完成使用新游标且关闭服务不影响记录',
+  { timeout: 15000 },
+  async (t) => {
+    const tool = {
+      id: 'pending',
+      type: 'commandExecution',
+      command: 'pwd',
+      status: 'inProgress',
+    };
+    const f = setup(t, [
+      {
+        role: 'planner',
+        output: { summary: '完成', issue },
+        waitForFile: 'release',
+        notifications: [
+          { method: 'item/started', params: { item: tool } },
+          {
+            method: 'item/started',
+            params: {
+              item: {
+                type: 'collabAgentToolCall',
+                id: 'child',
+                tool: 'spawnAgent',
+              },
+            },
+          },
+        ],
+        deferredNotifications: [
+          {
+            method: 'item/completed',
+            params: {
+              item: { ...tool, status: 'completed', aggregatedOutput: 'done' },
+            },
+          },
+        ],
+      },
+    ]);
+    const child = spawn(process.execPath, [cli, 'plan', '实时事件'], {
+      cwd: f.checkout,
+      env: f.env,
+      stdio: 'ignore',
+    });
+    const ended = once(child, 'exit');
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null)
+        child.kill('SIGTERM');
+      await ended;
+    });
+    const web = await startWeb(t, f);
+    let path = '',
+      initial: Record<string, unknown> | undefined;
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const list = await web.get('/api/runs');
+      if (list.status === 200 && array(list.data.runs).length) {
+        const run = object(array(list.data.runs)[0]);
+        path = `/api/runs/${String(run.id)}/events`;
+        const response = await web.get(path);
+        if (array(response.data.events).length) {
+          initial = response.data;
+          assert.equal(run.status, 'running');
+          assert.deepEqual(run.recentTools, []);
+          break;
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(initial, '角色尚未结束时应已保存协作开始事件');
+    assert.equal(array(initial.events).length, 1);
+    assert.equal(object(array(initial.events)[0]).kind, 'collaboration');
+    const event = object(array(initial.events)[0]);
+    const diagnostic = await web.get(
+      `/api/runs/${String(event.runId)}/attempts/${String(event.attemptId)}`,
+    );
+    assert.equal(diagnostic.status, 200);
+    const attempt = object(diagnostic.data.attempt);
+    assert.equal(attempt.status, 'running');
+    assert.equal(attempt.endedAt, null);
+    const record = object(attempt.result);
+    assert.equal(record.input, '实时事件');
+    assert.equal(record.threadId, 'thread');
+    assert.equal(record.result, null);
+    assert.ok(record.actual);
+    web.child.kill('SIGTERM');
+    await web.ended;
+    writeFileSync(join(f.checkout, 'release'), '继续');
+    await ended;
+    assert.equal(child.exitCode, 0);
+    const restarted = await startWeb(t, f);
+    const page = (
+      await restarted.get(`${path}?after=${String(initial.nextCursor)}`)
+    ).data;
+    assert.equal(array(page.events).length, 1);
+    const completed = object(array(page.events)[0]);
+    assert.equal(completed.kind, 'tool');
+    assert.equal(completed.resultSummary, 'done');
+    assert.equal(typeof completed.startedAt, 'string');
+    assert.ok(Number(completed.id) > Number(initial.nextCursor));
+  },
+);
+await test('web 工具事件离线留存，完成后可见且重复通知不重复', async (t) => {
+  const started = {
+    id: 'shell',
+    type: 'commandExecution',
+    command: 'pwd',
+    status: 'inProgress',
+  };
+  const completed = {
+    ...started,
+    status: 'completed',
+    aggregatedOutput: '/checkout',
+    exitCode: 0,
+  };
+  const f = setup(t, [
+    {
+      role: 'planner',
+      output: { summary: '已发布', issue },
+      notifications: [
+        { method: 'item/started', params: { item: started } },
+        { method: 'item/completed', params: { item: completed } },
+        { method: 'item/completed', params: { item: completed } },
+        {
+          method: 'item/started',
+          params: { item: { ...started, id: 'unfinished' } },
+        },
+      ],
+    },
+  ]);
+  const run = f.run('plan', '事件留存');
+  assert.equal(run.code, 0, run.stderr);
+  const web = await startWeb(t, f);
+  const response = await web.get(`/api/runs/${String(run.data.runId)}/events`);
+  assert.equal(response.status, 200);
+  const events = array(response.data.events).map(object);
+  assert.equal(events.length, 1);
+  const event = events[0]!;
+  assert.equal(event.name, 'commandExecution');
+  assert.equal(event.status, 'completed');
+  assert.equal(event.inputSummary, 'pwd');
+  assert.equal(event.resultSummary, '/checkout');
+  assert.equal(typeof event.startedAt, 'string');
+  assert.equal(typeof event.completedAt, 'string');
+  assert.equal(event.threadId, 'thread');
+  assert.equal(event.turnId, '1');
+  const detail = (await web.get(`/api/runs/${String(run.data.runId)}`)).data;
+  const stage = object(array(detail.stages)[0]);
+  assert.equal(event.stageId, stage.id);
+  assert.equal(event.attemptId, object(array(stage.attempts)[0]).id);
+  assert.deepEqual(
+    (
+      await web.get(
+        `/api/runs/${String(run.data.runId)}/events?after=${String(response.data.nextCursor)}`,
+      )
+    ).data.events,
+    [],
+  );
+  assert.deepEqual(
+    (await web.get(`/api/runs/${String(run.data.runId)}/events`)).data,
+    response.data,
+  );
+  assert.deepEqual(
+    object(array((await web.get('/api/runs')).data.runs)[0]).recentTools,
+    events,
+  );
+});
+
+await test('web 保留子 agent 生命周期状态及图像生成失败摘要', async (t) => {
+  const f = setup(t, [
+    {
+      role: 'planner',
+      output: { summary: '完成', issue },
+      notifications: [
+        ...[
+          'started',
+          'interacted',
+          'interrupted',
+          'completed',
+          'completed',
+        ].map((kind) => ({
+          method: 'item/completed',
+          params: {
+            item: {
+              type: 'subAgentActivity',
+              id: 'lifecycle',
+              agentThreadId: 'child',
+              agentPath: '/root/research',
+              kind,
+            },
+          },
+        })),
+        {
+          method: 'item/completed',
+          params: {
+            item: {
+              type: 'imageGeneration',
+              id: 'image',
+              status: 'failed',
+              revisedPrompt: '绘制活动图',
+              result: '',
+              failure: { message: '生成失败' },
+            },
+          },
+        },
+      ],
+    },
+  ]);
+  const run = f.run('plan', '可见协作状态');
+  assert.equal(run.code, 0, run.stderr);
+  const web = await startWeb(t, f);
+  const events = array(
+    (await web.get(`/api/runs/${String(run.data.runId)}/events`)).data.events,
+  ).map(object);
+  assert.equal(events.length, 5);
+  assert.deepEqual(
+    events
+      .slice(0, 4)
+      .map((e) => [e.kind, e.status, object(e.details).agentThreadId]),
+    [
+      ['collaboration', 'started', 'child'],
+      ['collaboration', 'interacted', 'child'],
+      ['collaboration', 'interrupted', 'child'],
+      ['collaboration', 'completed', 'child'],
+    ],
+  );
+  assert.equal(events[4]?.inputSummary, '绘制活动图');
+  assert.match(String(events[4]?.resultSummary), /生成失败/);
+});
+await test('web 事件隔离格式纠正 turn、恢复尝试和业务轮次，离线恢复后可增量查询', async (t) => {
+  const notifications = [
+    {
+      method: 'item/completed',
+      params: {
+        item: {
+          id: 'same',
+          type: 'commandExecution',
+          command: 'pwd',
+          status: 'completed',
+          aggregatedOutput: 'ok',
+        },
+      },
+    },
+  ];
+  const f = setup(t, [
+    {
+      role: 'builder',
+      output: builder('中断', '中断'),
+      failAfterReply: true,
+      notifications,
+    },
+    {
+      role: 'builder',
+      replies: [{ invalid: true }, builder('恢复', '恢复提交')],
+      writes: { 'feature.txt': '实现' },
+      notifications,
+    },
+    { role: 'reviewer', output: review(false), notifications },
+    {
+      role: 'builder',
+      output: builder('修复', '修复提交'),
+      writes: { 'feature.txt': '修复' },
+      notifications,
+    },
+    { role: 'reviewer', output: review(), notifications },
+  ]);
+  const first = f.run('build', '事件关联');
+  assert.equal(first.code, 1);
+  const web = await startWeb(t, f),
+    path = `/api/runs/${String(first.data.runId)}/events`;
+  const before = (await web.get(path)).data;
+  assert.equal(array(before.events).length, 1);
+  web.child.kill('SIGTERM');
+  await web.ended;
+  const resumed = f.run('resume', String(first.data.runId));
+  assert.equal(resumed.code, 0, resumed.stderr);
+  const restarted = await startWeb(t, f);
+  const all = array((await restarted.get(path)).data.events).map(object);
+  assert.equal(all.length, 6);
+  assert.deepEqual(
+    all.map((e) => [e.stage, e.round, e.attempt, e.turnId]),
+    [
+      ['builder', 0, 1, '1'],
+      ['builder', 0, 2, '1'],
+      ['builder', 0, 2, '2'],
+      ['reviewer', 0, 1, '1'],
+      ['builder', 1, 1, '1'],
+      ['reviewer', 1, 1, '1'],
+    ],
+  );
+  assert.notEqual(all[0]?.executionId, all[1]?.executionId);
+  assert.equal(all[1]?.attemptId, all[2]?.attemptId);
+  const detail = (await restarted.get(`/api/runs/${String(first.data.runId)}`))
+    .data;
+  assert.equal(array(detail.executions).length, 2);
+  const executions = array(detail.executions).map(object);
+  assert.deepEqual(
+    executions.map((e) => e.status),
+    ['interrupted', 'completed'],
+  );
+  for (const stage of array(detail.stages).map(object)) {
+    for (const attempt of array(stage.attempts).map(object)) {
+      const response = await restarted.get(
+        `/api/runs/${String(first.data.runId)}/attempts/${String(attempt.id)}`,
+      );
+      assert.equal(response.status, 200);
+      assert.equal(response.data.runId, first.data.runId);
+      assert.equal(object(response.data.stage).id, stage.id);
+      assert.equal(object(response.data.stage).round, stage.round);
+      assert.deepEqual(response.data.attempt, attempt);
+      assert.deepEqual(
+        response.data.execution,
+        executions.find((e) => e.id === attempt.executionId),
+      );
+      assert.equal(object(response.data.reviewBase).sha, f.base);
+      if (stage.key === 'builder') {
+        const record = object(attempt.result);
+        assert.equal(record.role, 'builder');
+        if (stage.round === 0) assert.match(String(record.input), /事件关联/);
+        assert.match(String(record.instructions), /SOFA 的 builder/);
+        assert.equal(record.threadId, 'thread');
+        assert.equal(record.usage, null);
+        assert.ok(record.actual);
+        assert.ok(record.settings);
+        if (attempt.status === 'interrupted') {
+          assert.match(String(record.error), /Codex turn 未完成/);
+          assert.match(String(object(array(record.turns)[0]).reply), /中断/);
+          assert.equal(record.result, null);
+        }
+        if (attempt.attempt === 2) {
+          const turns = array(record.turns).map(object);
+          assert.equal(turns.length, 2);
+          assert.ok(turns[0]?.validationError);
+          assert.equal(turns[1]?.validationError, null);
+          assert.equal(object(record.result).commitMessage, '恢复提交');
+        }
+      }
+      if (stage.key === 'quality') {
+        const checks = array(object(attempt.result).checks).map(object);
+        assert.equal(object(checks[0]?.result).exitCode, 0);
+        assert.equal(object(checks[0]?.command).command, process.execPath);
+      }
+      if (stage.key === 'reviewer') {
+        const result = object(object(attempt.result).result);
+        assert.equal(result.approved, stage.round === 1);
+        assert.ok(result.standards);
+        assert.ok(result.spec);
+      }
+      if (stage.key === 'implementation-commit')
+        assert.match(String(object(attempt.result).commit), /^[0-9a-f]{40}$/);
+    }
+  }
+  assert.equal(
+    (
+      await restarted.get(
+        `/api/runs/${String(first.data.runId)}/attempts/missing`,
+      )
+    ).status,
+    404,
+  );
+  assert.equal((await restarted.get(`${path}?attemptId=missing`)).status, 404);
+  for (const event of all) {
+    const stage = array(detail.stages)
+      .map(object)
+      .find((s) => s.id === event.stageId)!;
+    assert.equal(stage.key, event.stage);
+    assert.equal(stage.round, event.round);
+    const attempt = array(stage.attempts)
+      .map(object)
+      .find((a) => a.id === event.attemptId)!;
+    assert.equal(attempt.executionId, event.executionId);
+    assert.equal(attempt.attempt, event.attempt);
+  }
+  assert.deepEqual(
+    (await restarted.get(`${path}?after=${String(before.nextCursor)}`)).data
+      .events,
+    all.slice(1),
+  );
+  assert.deepEqual(
+    (await restarted.get(`${path}?attemptId=${String(all[1]?.attemptId)}`)).data
+      .events,
+    all.slice(1, 3),
+  );
+  assert.equal(
+    array(
+      object(array((await restarted.get('/api/runs')).data.runs)[0])
+        .recentTools,
+    ).length,
+    3,
+  );
+});
+await test('web 事件跨页连续读取，子 agent 和失败工具保留实际信息，未知通知不影响执行', async (t) => {
+  const notices = [
+    {
+      method: 'item/started',
+      params: {
+        item: {
+          id: 'spawn',
+          type: 'collabAgentToolCall',
+          tool: 'spawnAgent',
+          prompt: '调查问题',
+          receiverThreadIds: ['child'],
+        },
+      },
+    },
+    {
+      method: 'item/completed',
+      params: {
+        item: {
+          id: 'spawn',
+          type: 'collabAgentToolCall',
+          tool: 'spawnAgent',
+          agentsStates: {
+            child: { status: 'completed', message: '已找到原因' },
+          },
+        },
+      },
+    },
+    {
+      method: 'item/completed',
+      params: {
+        threadId: 'child',
+        item: {
+          id: 'tool',
+          type: 'mcpToolCall',
+          tool: 'lookup',
+          arguments: { query: '原因' },
+          status: 'failed',
+          error: { message: '查询失败' },
+        },
+      },
+    },
+    {
+      method: 'item/completed',
+      params: {
+        item: {
+          id: 'tool',
+          type: 'dynamicToolCall',
+          tool: 'lookup',
+          arguments: {},
+          contentItems: [],
+          status: 'completed',
+        },
+      },
+    },
+    { method: 'unknown/future', params: { evidence: '保留未知原始通知' } },
+    { method: 'item/completed', params: { item: null } },
+  ];
+  const f = setup(t, [
+    {
+      role: 'planner',
+      output: { summary: '已发布', issue },
+      notifications: notices,
+    },
+  ]);
+  const run = f.run('plan', '协作事件');
+  assert.equal(run.code, 0, run.stderr);
+  const web = await startWeb(t, f),
+    path = `/api/runs/${String(run.data.runId)}/events`;
+  let cursor = 0;
+  const events: Record<string, unknown>[] = [];
+  for (let i = 0; i < 4; i++) {
+    const page = await web.get(`${path}?limit=1&after=${cursor}`);
+    assert.equal(page.status, 200);
+    assert.equal(array(page.data.events).length, 1);
+    assert.equal(page.data.hasMore, i < 3);
+    assert.deepEqual(
+      (await web.get(`${path}?limit=1&after=${cursor}`)).data,
+      page.data,
+    );
+    events.push(object(array(page.data.events)[0]));
+    cursor = Number(page.data.nextCursor);
+  }
+  assert.deepEqual((await web.get(`${path}?after=${cursor}`)).data.events, []);
+  assert.deepEqual(
+    events.map((e) => [e.kind, e.phase, e.threadId, e.status]),
+    [
+      ['collaboration', 'started', 'thread', null],
+      ['collaboration', 'completed', 'thread', null],
+      ['tool', 'completed', 'child', 'failed'],
+      ['tool', 'completed', 'thread', 'completed'],
+    ],
+  );
+  assert.equal(events[1]?.inputSummary, '调查问题');
+  assert.match(String(events[1]?.resultSummary), /已找到原因/);
+  assert.equal(events[2]?.startedAt, null);
+  assert.match(String(events[2]?.resultSummary), /查询失败/);
+  assert.equal(new Set(events.map((e) => e.attemptId)).size, 1);
+  for (const query of [
+    'after=-1',
+    'after=1.5',
+    'after=',
+    'after=9007199254740992',
+    'limit=0',
+    'limit=101',
+    'limit=1&limit=2',
+    'unused=1',
+    'attemptId=',
+  ])
+    assert.equal((await web.get(`${path}?${query}`)).status, 400);
+  assert.equal((await web.get('/api/runs/missing/events')).status, 404);
+  const detail = f.run('show', String(run.data.runId)).data;
+  const commands = array(
+    object(array(object(array(detail.stages)[0]).attempts)[0]).commands,
+  ).map(object);
+  const protocol = commands.find((c) => array(c.args).includes('app-server'))!;
+  assert.match(
+    readFileSync(String(protocol.stdout), 'utf8'),
+    /保留未知原始通知/,
+  );
+});
+
+await test(
+  'web 默认本机监听，通过 HTTP 查询真实运行及基础详情',
+  { timeout: 15000 },
+  async (t) => {
+    const f = setup(t, []);
+    const run = f.run('quality');
+    assert.equal(run.code, 0, run.stderr);
+    const web = await startWeb(t, f);
+    assert.match(web.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+    const list = await web.get('/api/runs');
+    assert.equal(list.status, 200);
+    assert.equal(list.data.page, 1);
+    assert.equal(list.data.pageSize, 10);
+    assert.equal(list.data.total, 1);
+    const summary = object(array(list.data.runs)[0]);
+    assert.equal(summary.id, run.data.runId);
+    assert.equal(summary.workflow, 'quality');
+    assert.equal(summary.status, 'completed');
+    assert.equal(summary.acceptance, 'unknown');
+    assert.equal(summary.usage, null);
+    assert.deepEqual(summary.stageProgress, {
+      total: 1,
+      completed: 1,
+      running: 0,
+      interrupted: 0,
+      pending: 0,
+    });
+    assert.equal(typeof summary.elapsedMs, 'number');
+    const detail = await web.get(`/api/runs/${String(run.data.runId)}`);
+    assert.equal(detail.status, 200);
+    const { retro, ...cliDetail } = f.run('show', String(run.data.runId)).data;
+    assert.deepEqual(retro, { status: 'none', state: null, report: null });
+    assert.deepEqual(detail.data, cliDetail);
+    assert.equal(
+      array(object(array(detail.data.stages)[0]).attempts).length,
+      1,
+    );
+    web.child.kill('SIGTERM');
+    await web.ended;
+    assert.equal(web.child.exitCode, 143);
+  },
+);
+
+await test(
+  'web 超过十条跨 checkout 运行按倒序分页并筛选，拒绝无效查询',
+  { timeout: 30000 },
+  async (t) => {
+    const f = setup(t, []),
+      other = setup(t, []);
+    const ids: unknown[] = [],
+      filtered: unknown[] = [];
+    for (let i = 0; i < 12; i++) {
+      const run = f.run(
+        'quality',
+        '--cwd',
+        i % 2 === 0 ? f.checkout : other.checkout,
+      );
+      assert.equal(run.code, 0, run.stderr);
+      ids.unshift(run.data.runId);
+      if (i % 2 === 0) filtered.unshift(run.data.runId);
+    }
+    const web = await startWeb(t, f);
+    const projects = await web.get('/api/projects');
+    assert.equal(projects.status, 200);
+    assert.deepEqual(
+      projects.data.projects,
+      [realpathSync(f.checkout), realpathSync(other.checkout)]
+        .sort()
+        .map((checkout) => ({ checkout, runCount: 6 })),
+    );
+    assert.equal((await web.get('/api/projects?page=1')).status, 400);
+    const first = await web.get('/api/runs');
+    assert.equal(first.data.total, 12);
+    assert.deepEqual(
+      array(first.data.runs).map((row) => object(row).id),
+      ids.slice(0, 10),
+    );
+    const second = await web.get('/api/runs?page=2');
+    assert.deepEqual(
+      array(second.data.runs).map((row) => object(row).id),
+      ids.slice(10),
+    );
+    const selected = await web.get(
+      `/api/runs?checkout=${encodeURIComponent(realpathSync(f.checkout))}&pageSize=3&page=2`,
+    );
+    assert.equal(selected.data.total, 6);
+    assert.deepEqual(
+      array(selected.data.runs).map((row) => object(row).id),
+      filtered.slice(3),
+    );
+    for (const path of [
+      '/api/runs?page=3',
+      `/api/runs?checkout=${encodeURIComponent(join(f.root, 'deleted'))}`,
+    ])
+      assert.deepEqual((await web.get(path)).data.runs, []);
+    for (const query of [
+      'page=0',
+      'page=-1',
+      'page=1.5',
+      'page=2147483648',
+      'pageSize=101',
+      'pageSize=0',
+      'pageSize=',
+      'page=1&page=2',
+      'checkout=',
+      'checkout=relative',
+      'checkout=%00',
+      'unknown=1',
+    ]) {
+      const invalid = await web.get(`/api/runs?${query}`);
+      assert.equal(invalid.status, 400, query);
+      assert.equal(object(invalid.data.error).code, 'invalid_query');
+    }
+    assert.equal((await web.get('/api/runs/missing')).status, 404);
+    assert.equal((await web.get('/api/runs/%XX')).status, 400);
+    assert.equal((await web.get('/api/runs/%00')).status, 400);
+    assert.equal((await web.get('/api/runs/missing?page=1')).status, 400);
+    assert.equal((await web.get('/unknown')).status, 404);
+    const mutation = await fetch(web.url + '/api/runs', { method: 'POST' });
+    assert.equal(mutation.status, 405);
+    assert.equal(mutation.headers.get('allow'), 'GET');
+    await mutation.arrayBuffer();
+    const occupied = f.run('web', '--port', new URL(web.url).port);
+    assert.equal(occupied.code, 1);
+    assert.match(occupied.stderr, /EADDRINUSE/);
+    for (const port of ['-1', '65536', '1.5'])
+      assert.equal(f.run('web', '--port', port).code, 2);
+  },
+);
+function snapshot(directory: string): unknown {
+  return [
+    directory,
+    ...readdirSync(directory, { recursive: true, encoding: 'utf8' }).map(
+      (path) => join(directory, path),
+    ),
+  ]
+    .sort()
+    .map((path) => {
+      const stat = lstatSync(path);
+      return {
+        path,
+        mode: stat.mode,
+        mtime: stat.mtimeMs,
+        content: stat.isSymbolicLink()
+          ? readlinkSync(path)
+          : stat.isFile()
+            ? createHash('sha256').update(readFileSync(path)).digest('hex')
+            : null,
+      };
+    });
+}
+await test(
+  'web 缺库不创建资料，执行建立数据库后同一服务可查询',
+  { timeout: 15000 },
+  async (t) => {
+    const f = setup(t, []);
+    const before = [snapshot(f.home), snapshot(f.checkout)];
+    assert.deepEqual(f.run('runs').raw, []);
+    assert.equal(f.run('show', 'missing').code, 2);
+    assert.equal(f.run('logs', 'missing').code, 2);
+    const web = await startWeb(t, f);
+    const missing = await web.get('/api/runs');
+    assert.equal(missing.status, 503);
+    assert.equal(object(missing.data.error).code, 'history_unavailable');
+    assert.equal((await web.get('/api/runs/missing')).status, 503);
+    assert.deepEqual([snapshot(f.home), snapshot(f.checkout)], before);
+    const run = f.run('quality');
+    assert.equal(run.code, 0, run.stderr);
+    assert.equal((await web.get('/api/runs')).data.total, 1);
+  },
+);
+await test(
+  'web 查询和停止保持文件不变，读取与 SQLite 写事务及 CLI 查询并行',
+  { timeout: 15000 },
+  async (t) => {
+    const f = setup(t, []);
+    const run = f.run('quality');
+    assert.equal(run.code, 0, run.stderr);
+    const before = [snapshot(f.home), snapshot(f.checkout)];
+    const web = await startWeb(t, f);
+    const writer = new DatabaseSync(join(f.home, '.sofa', 'sofa.db'));
+    try {
+      writer.exec('BEGIN IMMEDIATE');
+      const detail = await web.get(`/api/runs/${String(run.data.runId)}`);
+      assert.equal(detail.status, 200);
+      const path = `/api/runs/${String(run.data.runId)}`;
+      const attempt = object(
+        array(object(array(detail.data.stages)[0]).attempts)[0],
+      );
+      assert.equal(
+        (await web.get(`${path}/attempts/${String(attempt.id)}`)).status,
+        200,
+      );
+      const command = object(
+        array((await web.get(`${path}/logs`)).data.commands)[0],
+      );
+      assert.equal(
+        (await web.get(`${path}/logs?command=${String(command.id)}`)).status,
+        200,
+      );
+      assert.equal(
+        (await web.get(`${path}/events?attemptId=${String(attempt.id)}`))
+          .status,
+        200,
+      );
+      assert.equal((await web.get('/api/runs')).data.total, 1);
+      assert.equal(f.run('show', String(run.data.runId)).code, 0);
+      assert.equal(f.run('runs').code, 0);
+      writer.exec('ROLLBACK');
+    } finally {
+      writer.close();
+    }
+    web.child.kill('SIGTERM');
+    await web.ended;
+    assert.deepEqual([snapshot(f.home), snapshot(f.checkout)], before);
+    // 同一个端口可以重新绑定，且服务停止后工作流仍能执行和保留新运行。
+    assert.equal(f.run('quality').code, 0);
+    const restarted = await startWeb(t, f, new URL(web.url).port);
+    assert.equal((await restarted.get('/api/runs')).data.total, 2);
+  },
+);
+
+async function startWaitingWorkflow(
+  t: { after(fn: () => Promise<void>): void },
+  f: ReturnType<typeof setup>,
+  args: string[],
+) {
+  const child = spawn(process.execPath, [cli, ...args], {
+    cwd: f.checkout,
+    env: f.env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const ended = once(child, 'exit');
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null)
+      child.kill('SIGTERM');
+    await ended;
+  });
+  await new Promise<void>((resolve, reject) => {
+    let progress = '';
+    child.once('error', reject);
+    child.once('exit', () => reject(new Error('运行提前结束')));
+    child.stderr.on('data', (chunk: Buffer) => {
+      progress += chunk.toString();
+      if (progress.includes('检查 等待释放')) resolve();
+    });
+  });
+  return { child, ended };
+}
+await test(
+  'web 独立停止及重启，工作流保持执行并可读取离线期间完成结果',
+  { timeout: 15000 },
+  async (t) => {
+    const f = setup(t, []);
+    config(f, {
+      quality: [
+        {
+          name: '等待释放',
+          command: process.execPath,
+          args: [
+            '-e',
+            "const fs = require('node:fs'); const timer = setInterval(() => { if (fs.existsSync('release')) { clearInterval(timer); console.log('已完成'); } }, 20)",
+          ],
+        },
+      ],
+    });
+    const { child, ended } = await startWaitingWorkflow(t, f, ['quality']);
+    const web = await startWeb(t, f);
+    const active = object(array((await web.get('/api/runs')).data.runs)[0]);
+    assert.equal(active.status, 'running');
+    assert.equal(active.endedAt, null);
+    assert.equal(active.acceptance, 'unknown');
+    assert.equal(active.usage, null);
+    assert.equal(object(active.stageProgress).running, 1);
+    web.child.kill('SIGINT');
+    await web.ended;
+    assert.equal(web.child.exitCode, 130);
+    assert.equal(child.exitCode, null);
+    writeFileSync(join(f.checkout, 'release'), '继续');
+    await ended;
+    assert.equal(child.exitCode, 0);
+    const restarted = await startWeb(t, f, new URL(web.url).port);
+    const completed = await restarted.get(`/api/runs/${String(active.id)}`);
+    assert.equal(completed.data.status, 'completed');
+    assert.equal(object(completed.data.result).passed, true);
+  },
+);
+await test(
+  'web 分别返回运行状态与实现验收，保存真实用量并保留崩溃后的 running',
+  { timeout: 15000 },
+  async (t) => {
+    const tokenUsage = {
+      total: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
+    };
+    const f = setup(
+      t,
+      [
+        {
+          role: 'scout',
+          usage: tokenUsage,
+          output: { summary: '调查', findings: [] },
+        },
+        { role: 'scout', fail: true },
+        {
+          role: 'builder',
+          writes: { 'feature.txt': '实现' },
+          output: builder('实现', '实现功能'),
+        },
+        { role: 'reviewer', output: review(false) },
+      ],
+      0,
+    );
+    const scout = f.run('scout', '调查');
+    assert.equal(scout.code, 0, scout.stderr);
+    const interrupted = f.run('scout', '中断');
+    assert.equal(interrupted.code, 1);
+    const rejected = f.run('build', '实现功能');
+    assert.equal(rejected.code, 1);
+    config(f, {
+      quality: [
+        {
+          name: '模拟宿主崩溃',
+          command: process.execPath,
+          args: ['-e', "process.kill(process.ppid, 'SIGKILL')"],
+        },
+      ],
+    });
+    const crashed = f.run('quality');
+    assert.equal(crashed.code, null);
+    const web = await startWeb(t, f);
+    const list = array((await web.get('/api/runs')).data.runs).map(object);
+    assert.deepEqual(
+      list.map((row) => [row.status, row.acceptance]),
+      [
+        ['running', 'unknown'],
+        ['completed', 'failed'],
+        ['interrupted', 'unknown'],
+        ['completed', 'unknown'],
+      ],
+    );
+    const detail = await web.get(`/api/runs/${String(scout.data.runId)}`);
+    assert.deepEqual(detail.data.usage, tokenUsage);
+    assert.deepEqual(list.at(-1)?.usage, tokenUsage);
+    for (const row of list) {
+      const observed = await web.get(`/api/runs/${String(row.id)}`);
+      assert.equal(observed.data.status, row.status);
+      assert.equal(observed.data.acceptance, row.acceptance);
+      assert.equal(array(observed.data.executions).length, 1);
+      assert.ok(array(observed.data.stages).length > 0);
+    }
+  },
+);
+
+await test(
+  'web 空运行库返回空分页，未知运行可诊断且不产生写入',
+  { timeout: 15000 },
+  async (t) => {
+    const f = setup(t, []);
+    config(f, { quality: [] });
+    assert.equal(f.run('quality').code, 2);
+    const before = [snapshot(f.home), snapshot(f.checkout)];
+    const web = await startWeb(t, f);
+    assert.deepEqual((await web.get('/api/projects')).data.projects, []);
+    const empty = await web.get('/api/runs');
+    assert.equal(empty.status, 200);
+    assert.deepEqual(empty.data, { page: 1, pageSize: 10, total: 0, runs: [] });
+    assert.equal((await web.get('/api/runs/missing')).status, 404);
+    web.child.kill('SIGTERM');
+    await web.ended;
+    assert.deepEqual([snapshot(f.home), snapshot(f.checkout)], before);
+  },
+);
+
+await test(
+  'web 运行与恢复期间读取最新角色用量，并保留各次尝试归属',
+  { timeout: 15000 },
+  async (t) => {
+    const firstUsage = { total: { totalTokens: 10 } },
+      currentUsage = { total: { totalTokens: 25 } };
+    const f = setup(t, [
+      {
+        role: 'builder',
+        usage: firstUsage,
+        failAfterReply: true,
+        writes: { 'feature.txt': '中断' },
+        output: builder('中断', '尚未提交'),
+      },
+      {
+        role: 'builder',
+        usage: currentUsage,
+        writes: { 'feature.txt': '完成' },
+        output: builder('恢复实现', '恢复实现'),
+      },
+      { role: 'reviewer', output: review() },
+    ]);
+    config(f, {
+      quality: [
+        {
+          name: '等待释放',
+          command: process.execPath,
+          args: [
+            '-e',
+            "const fs = require('node:fs'); const timer = setInterval(() => { if (fs.existsSync('release')) clearInterval(timer); }, 20)",
+          ],
+        },
+      ],
+    });
+    const first = f.run('build', '实现功能');
+    assert.equal(first.code, 1);
+    const { child, ended } = await startWaitingWorkflow(t, f, [
+      'resume',
+      String(first.data.runId),
+    ]);
+    const web = await startWeb(t, f);
+    const summary = object(array((await web.get('/api/runs')).data.runs)[0]);
+    const expected = [{ round: 0, role: 'builder', usage: currentUsage }];
+    assert.equal(summary.status, 'running');
+    assert.deepEqual(summary.usage, expected);
+    const detail = (await web.get(`/api/runs/${String(first.data.runId)}`))
+      .data;
+    assert.deepEqual(detail.usage, expected);
+    const records = array(detail.usageByAttempt).map(object);
+    assert.deepEqual(
+      records.map((row) => [row.attempt, row.usage]),
+      [
+        [1, firstUsage],
+        [2, currentUsage],
+      ],
+    );
+    const attempts = array(stages(detail, 'builder')[0]?.attempts).map(object);
+    assert.deepEqual(
+      records.map((row) => [row.attemptId, row.executionId]),
+      attempts.map((row) => [row.id, row.executionId]),
+    );
+    assert.deepEqual(summary.usageByAttempt, detail.usageByAttempt);
+    writeFileSync(join(f.checkout, 'release'), '继续');
+    await ended;
+    assert.equal(child.exitCode, 0);
+    const completed = (await web.get(`/api/runs/${String(first.data.runId)}`))
+      .data;
+    assert.equal(completed.status, 'completed');
+    assert.deepEqual(
+      array(completed.usage).map((row) => object(row).usage),
+      [currentUsage, null],
+    );
+  },
+);
+
+await test('web 日志按命令和字节范围读取，与 CLI 输出一致', async (t) => {
+  const f = setup(t, []);
+  writeFileSync(
+    join(f.checkout, 'sofa.json'),
+    JSON.stringify({
+      version: 1,
+      quality: [
+        {
+          name: '日志检查',
+          command: process.execPath,
+          args: [
+            '-e',
+            'process.stdout.write("abcdef");process.stderr.write("failure")',
+          ],
+        },
+      ],
+    }),
+  );
+  const run = f.run('quality');
+  assert.equal(run.code, 0, run.stderr);
+  const web = await startWeb(t, f);
+  const path = `/api/runs/${String(run.data.runId)}`;
+  const logs = await web.get(`${path}/logs`);
+  assert.equal(logs.status, 200);
+  const command = object(array(logs.data.commands)[0]);
+  const query = `command=${String(command.id)}&offset=1&limit=3`;
+  const chunk = await web.get(`${path}/logs?${query}`);
+  assert.equal(chunk.status, 200);
+  assert.equal(chunk.data.text, 'bcd');
+  assert.equal(chunk.data.bytesRead, 3);
+  assert.equal(chunk.data.nextOffset, 4);
+  const stderr = await web.get(`${path}/logs?${query}&stream=stderr`);
+  assert.equal(stderr.data.text, 'ail');
+  const raw = spawnSync(
+    process.execPath,
+    [
+      cli,
+      'logs',
+      String(run.data.runId),
+      '--command',
+      String(command.id),
+      '--offset',
+      '1',
+      '--limit',
+      '3',
+    ],
+    { cwd: f.checkout, env: f.env },
+  );
+  assert.equal(raw.status, 0);
+  assert.equal(raw.stdout.toString(), chunk.data.text);
+  assert.equal(
+    (await web.get(`${path}/logs?command=${String(command.id)}&offset=999`))
+      .data.bytesRead,
+    0,
+  );
+});
+
+await test('web 与 CLI 拒绝跨运行命令、未知尝试、越界日志引用及无效范围', async (t) => {
+  const f = setup(t, []);
+  const first = f.run('quality'),
+    second = f.run('quality');
+  const web = await startWeb(t, f);
+  const path = `/api/runs/${String(first.data.runId)}`;
+  const otherPath = `/api/runs/${String(second.data.runId)}`;
+  const command = object(
+    array((await web.get(`${path}/logs`)).data.commands)[0],
+  );
+  const other = object(
+    array((await web.get(`${otherPath}/logs`)).data.commands)[0],
+  );
+  const detail = (await web.get(otherPath)).data;
+  const attempt = object(array(object(array(detail.stages)[0]).attempts)[0]);
+  for (const route of [
+    `attempts/${String(attempt.id)}`,
+    `events?attemptId=${String(attempt.id)}`,
+  ]) {
+    const response = await web.get(`${path}/${route}`);
+    assert.equal(response.status, 404);
+    assert.equal(object(response.data.error).code, 'attempt_not_found');
+  }
+  const wrong = await web.get(`${path}/logs?command=${String(other.id)}`);
+  assert.equal(wrong.status, 404);
+  assert.equal(object(wrong.data.error).code, 'command_not_found');
+  assert.equal(
+    f.run('logs', String(first.data.runId), '--command', String(other.id)).code,
+    2,
+  );
+  for (const query of [
+    'offset=-1',
+    'offset=1.2',
+    'offset=9007199254740992',
+    'limit=0',
+    'limit=1048577',
+    'stream=stdin',
+    'command=',
+    'offset=0&offset=1',
+    'unknown=x',
+  ]) {
+    assert.equal((await web.get(`${path}/logs?${query}`)).status, 400, query);
+  }
+  assert.equal((await web.get('/api/runs/missing/logs')).status, 404);
+  assert.equal(
+    (await web.get('/api/runs/missing/attempts/missing')).status,
+    404,
+  );
+  assert.equal((await web.get(`${path}/attempts/%ZZ`)).status, 400);
+  assert.equal((await web.get(`${path}/attempts/%2F`)).status, 400);
+  const outside = join(f.root, 'outside.log');
+  writeFileSync(outside, '不得读取');
+  rmSync(String(command.stdout));
+  symlinkSync(outside, String(command.stdout));
+  const escaped = await web.get(`${path}/logs?command=${String(command.id)}`);
+  assert.equal(escaped.status, 400);
+  assert.equal(object(escaped.data.error).code, 'invalid_log');
+  assert.doesNotMatch(JSON.stringify(escaped.data), /不得读取/);
+  const cliResult = f.run(
+    'logs',
+    String(first.data.runId),
+    '--command',
+    String(command.id),
+  );
+  assert.equal(cliResult.code, 2);
+  assert.match(cliResult.stderr, /日志引用超出运行目录/);
+});
+
+await test('web 拒绝 FIFO 日志且仍能响应其他查询', async (t) => {
+  const f = setup(t, []);
+  const run = f.run('quality');
+  const web = await startWeb(t, f);
+  const path = `/api/runs/${String(run.data.runId)}`;
+  const command = object(
+    array((await web.get(`${path}/logs`)).data.commands)[0],
+  );
+  rmSync(String(command.stdout));
+  execFileSync('mkfifo', [String(command.stdout)]);
+  try {
+    const response = await web.get(
+      `${path}/logs?command=${String(command.id)}`,
+    );
+    assert.equal(response.status, 400);
+    assert.equal(object(response.data.error).code, 'invalid_log');
+    assert.equal((await web.get('/api/runs')).status, 200);
+  } finally {
+    // 错误实现可能阻塞在 FIFO 打开，强制结束以确保回归失败也能收尾。
+    web.child.kill('SIGKILL');
+    await web.ended;
+  }
+});
+
+await test('web 保留回复后进程退出且没有 turn 完成通知的诊断', async (t) => {
+  const f = setup(t, [
+    {
+      role: 'planner',
+      output: { summary: '已发布', issue },
+      exitAfterReply: true,
+    },
+  ]);
+  const run = f.run('plan', '中断诊断');
+  assert.equal(run.data.status, 'interrupted');
+  const web = await startWeb(t, f);
+  const path = `/api/runs/${String(run.data.runId)}`;
+  const detail = (await web.get(path)).data;
+  const attempt = object(array(object(array(detail.stages)[0]).attempts)[0]);
+  const response = await web.get(`${path}/attempts/${String(attempt.id)}`);
+  const record = object(object(response.data.attempt).result);
+  assert.match(String(record.error), /Codex 进程提前结束/);
+  assert.equal(record.result, null);
+  assert.deepEqual(JSON.parse(String(object(array(record.turns)[0]).reply)), {
+    summary: '已发布',
+    issue,
+  });
+});
+
+await test('web 发布页面、静态资源与详情直达路由，缺库仍可加载且保持 API 合同', async (t) => {
+  const f = setup(t, []);
+  const web = await startWeb(t, f);
+  const response = await fetch(web.url);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type') ?? '', /text\/html/);
+  const html = await response.text();
+  assert.match(html, /href="\/favicon\.png"/);
+  const favicon = await fetch(`${web.url}/favicon.png`);
+  assert.equal(favicon.status, 200);
+  assert.match(favicon.headers.get('content-type') ?? '', /image\/png/);
+  assert.ok((await favicon.arrayBuffer()).byteLength > 0);
+  const resources = [
+    ...html.matchAll(/(?:src|href)="(\/assets\/[^" ]+)"/g),
+  ].map((match) => match[1]);
+  assert.ok(resources.some((path) => path?.endsWith('.js')));
+  assert.ok(resources.some((path) => path?.endsWith('.css')));
+  for (const path of resources) {
+    const asset = await fetch(web.url + path);
+    assert.equal(asset.status, 200);
+    const contentType = asset.headers.get('content-type') ?? '';
+    if (path?.endsWith('.js')) assert.match(contentType, /javascript/);
+    if (path?.endsWith('.css')) assert.match(contentType, /css/);
+    assert.ok((await asset.text()).length > 0);
+  }
+  for (const path of ['/runs/example', '/runs/example/attempts/example']) {
+    const page = await fetch(web.url + path);
+    assert.equal(page.status, 200);
+    assert.equal(await page.text(), html);
+  }
+  for (const path of [
+    '/assets/missing.js',
+    '/api/unknown',
+    '/src/main.ts',
+    '/package.json',
+  ])
+    assert.equal((await fetch(web.url + path)).status, 404);
+  assert.equal((await fetch(web.url, { method: 'POST' })).status, 405);
+  assert.equal((await web.get('/api/projects')).status, 503);
+  assert.equal((await web.get('/api/runs')).status, 503);
+  assert.deepEqual(readdirSync(f.home), []);
+});
