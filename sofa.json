@@ -36,6 +36,13 @@
       "promptFile": null,
       "subagents": true
     },
+    "retro": {
+      "model": "gpt-6.1-sol",
+      "reasoningEffort": "medium",
+      "fast": false,
+      "promptFile": null,
+      "subagents": true
+    },
     "scout": {
       "model": "gpt-6-sol",
       "reasoningEffort": "high",
@@ -51,7 +58,10 @@
       "args": [
         "run",
         "check"
-      ]
+      ],
+      "cwd": ".",
+      "timeoutMs": null,
+      "passWhen": null
     }
   ],
   "maxRepairRounds": 2,
