@@ -13,6 +13,7 @@ import {
 } from '../history/index.js';
 import type { HistoryReader } from '../history/index.js';
 import { serveHistory } from '../web/index.js';
+import { createWorktree } from '../worktree/index.js';
 import { InputError, setupConfiguration } from '../settings/index.js';
 function number(value: string): number {
   if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))
@@ -25,7 +26,7 @@ export async function runCli(args: string[]): Promise<number> {
   const program = new Command()
     .name('sofa')
     .description(
-      '在已有 checkout 执行内置工作流；支持 setup、plan、decompose、plan-decompose、build、scout、quality、resume、retro、web 与全局查询',
+      '在已有 checkout 执行内置工作流；支持 setup、worktree、plan、decompose、plan-decompose、build、scout、quality、resume、retro、web 与全局查询',
     )
     .exitOverride();
   let exitCode = 0;
@@ -114,6 +115,26 @@ export async function runCli(args: string[]): Promise<number> {
       print(setupConfiguration(options.cwd));
       console.error(
         '请根据仓库实际确认 quality 命令后写入 sofa.json；模板检查会失败。',
+      );
+    });
+  program
+    .command('worktree')
+    .description('显式创建带有项目配置的 Git 工作树')
+    .command('create')
+    .argument('<branch>', '新分支名，基于来源工作区当前 HEAD')
+    .description('从干净工作区创建新分支和工作树，不启动工作流')
+    .option('--cwd <path>', '来源工作区目录', '.')
+    .option(
+      '--path <path>',
+      '目标目录，默认在主工作树同级的 <project>-worktrees/<branch>',
+    )
+    .action(async (branch: string, options: { cwd: string; path?: string }) => {
+      print(
+        await createWorktree({
+          directory: options.cwd,
+          branch,
+          ...(options.path === undefined ? {} : { path: options.path }),
+        }),
       );
     });
   program
