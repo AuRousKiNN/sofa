@@ -82,9 +82,9 @@ function referenceInstructions(role: Role, subagents: boolean): string {
     );
   if (role === 'retro')
     return [
+      '执行以下 retro 和 writing-for-agents skills；两份正文已加载，直接执行。指定会话见输入。',
       prompt,
       readFileSync(promptFile('writing-for-agents.md'), 'utf8'),
-      '以上为固定版本完整参考原文。指定会话为输入中的原运行会话；两份原文已内嵌，无需另行调用 Skill。依据实际可读记录调查，明确缺口；零建议也是完整报告。',
     ].join('\n\n');
   if (role !== 'builder') return prompt;
   return [
@@ -119,16 +119,27 @@ export async function callAgent(options: {
   activity: (activity: Activity) => void;
 }): Promise<AgentRecord> {
   const subagents = options.settings.subagents ?? true;
-  const instructions = [
-    `你是 SOFA 的 ${options.role}。${duties[options.role]}`,
-    referenceInstructions(options.role, subagents),
-    subagentInstructions(options.role, subagents),
-    '规格与任务以 GitHub issue 为唯一权威来源。目标仓库和 tracker 约定从输入指令、checkout 的 AGENTS.md 及 Git remote 获取；使用已有 GitHub 登录，默认标签 ready-for-agent。GitHub 发布后的核对补齐、issue 关闭与远端交付由外部调度 agent 负责。',
-    '不要执行 Git 暂存、提交、推送等操作；提交由宿主完成。保持用户已有改动。',
-    `固定保护路径不可修改、删除或在目录中新增。存在冲突请明确报告。\n${options.protectedPaths.length ? options.protectedPaths.map((path) => `- ${path}`).join('\n') : '未配置固定保护路径。'}`,
-    `最终回复必须符合此 JSON 结构：${contracts[options.role]}。文件路径相对 checkout。`,
-    options.settings.prompt ?? '',
-  ].join('\n');
+  const instructions = (
+    options.role === 'retro'
+      ? [
+          '你是 SOFA 的 retro。',
+          referenceInstructions(options.role, subagents),
+          '只读调查并提出建议，依据实际可读会话记录，说明取证缺口。',
+          ...(subagents ? [] : [subagentInstructions(options.role, false)]),
+          contracts.retro,
+          options.settings.prompt ?? '',
+        ]
+      : [
+          `你是 SOFA 的 ${options.role}。${duties[options.role]}`,
+          referenceInstructions(options.role, subagents),
+          subagentInstructions(options.role, subagents),
+          '规格与任务以 GitHub issue 为唯一权威来源。目标仓库和 tracker 约定从输入指令、checkout 的 AGENTS.md 及 Git remote 获取；使用已有 GitHub 登录，默认标签 ready-for-agent。GitHub 发布后的核对补齐、issue 关闭与远端交付由外部调度 agent 负责。',
+          '不要执行 Git 暂存、提交、推送等操作；提交由宿主完成。保持用户已有改动。',
+          `固定保护路径不可修改、删除或在目录中新增。存在冲突请明确报告。\n${options.protectedPaths.length ? options.protectedPaths.map((path) => `- ${path}`).join('\n') : '未配置固定保护路径。'}`,
+          `最终回复必须符合此 JSON 结构：${contracts[options.role]}。文件路径相对 checkout。`,
+          options.settings.prompt ?? '',
+        ]
+  ).join('\n');
   const observeActivity = activityCollector(options.activity);
   const snapshot = join(options.directory, 'protected-before.json');
   const record: AgentRecord = {
@@ -626,23 +637,7 @@ export async function callAgent(options: {
                       `Codex turn 未完成：${JSON.stringify(completed)}`,
                     );
                   try {
-                    const result = parseResult(options.role, reply);
-                    if (result.role === 'retro' && record.evidence) {
-                      for (const finding of result.findings)
-                        for (const ref of finding.evidence)
-                          if (
-                            !record.evidence.references.some(
-                              (known) =>
-                                known.threadId === ref.threadId &&
-                                known.turnId === ref.turnId &&
-                                known.itemId === ref.itemId,
-                            )
-                          )
-                            throw new Error(
-                              `建议引用不在实际可读会话条目中：${ref.threadId}/${ref.turnId}/${ref.itemId}；只能引用输入中的 references，正文全不可读时返回取证缺口报告及空 findings`,
-                            );
-                    }
-                    record.result = result;
+                    record.result = parseResult(options.role, reply);
                   } catch (cause) {
                     attempt.validationError = String(cause);
                   }

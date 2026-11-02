@@ -246,6 +246,7 @@ lines.on('line', (line) => {
       });
     const current = step;
     function finish() {
+      const reply = current.replies?.[turn - 1] ?? current.output;
       for (const notification of current.deferredNotifications ?? [])
         send({
           ...notification,
@@ -259,7 +260,7 @@ lines.on('line', (line) => {
           item: {
             id: 'message',
             type: 'agentMessage',
-            text: JSON.stringify(current.replies?.[turn - 1] ?? current.output),
+            text: typeof reply === 'string' ? reply : JSON.stringify(reply),
           },
         },
       });

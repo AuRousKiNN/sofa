@@ -85,7 +85,7 @@ await test('retro CLI 启动失败记录具体原因并允许按原运行补跑'
     { role: 'reviewer', output: review() },
     {
       role: 'retro',
-      output: { summary: '补跑', report: '启动失败后补跑成功', findings: [] },
+      output: '启动失败后补跑成功',
     },
   ]);
   const built = f.run('build', '实施任务');
@@ -117,7 +117,7 @@ await test('retro CLI 在请求进程退出且后台入口尚未就绪时仍复�
     { role: 'reviewer', output: review() },
     {
       role: 'retro',
-      output: { summary: '完成', report: '交接后的正式报告', findings: [] },
+      output: '交接后的正式报告',
     },
   ]);
   const built = f.run('build', '实施任务');
@@ -147,7 +147,7 @@ await test('retro CLI 通过 pnpm dev 源码入口启动后台角色并取得正
     { role: 'reviewer', output: review() },
     {
       role: 'retro',
-      output: { summary: '完成', report: '源码模式的正式报告', findings: [] },
+      output: '源码模式的正式报告',
     },
   ]);
   const built = f.run('build', '实施任务');
@@ -180,7 +180,7 @@ await test('retro CLI 进程创建成功但后台入口缺失时记录具体错�
     { role: 'reviewer', output: review() },
     {
       role: 'retro',
-      output: { summary: '补跑', report: '入口修复后的正式报告', findings: [] },
+      output: '入口修复后的正式报告',
     },
   ]);
   const built = f.run('build', '实施任务');
@@ -211,11 +211,7 @@ await test('retro CLI 区分后台入口未处理异常与没有错误依据的�
         { role: 'reviewer', output: review() },
         {
           role: 'retro',
-          output: {
-            summary: '补跑',
-            report: '入口退出后补跑成功',
-            findings: [],
-          },
+          output: '入口退出后补跑成功',
         },
       ]);
       const built = f.run('build', '实施任务');

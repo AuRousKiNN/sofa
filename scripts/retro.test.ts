@@ -34,14 +34,8 @@ import {
 
 await test('retro CLI 跨修复和恢复纳入成功创建的子会话并排除通信对象及其他运行', async (t) => {
   const ref = { threadId: 'U', turnId: 'later-turn', itemId: 'tool-error' };
-  const report = {
-    summary: '工具错误需要检查',
-    report:
-      '后续页的工具错误可由自动检查提前发现。T 的条目仅归属线程，不推断属于 A 或 B；已确认子会话 C 的正文不可读。',
-    findings: [
-      { severity: 'high', finding: '增加确定性检查', evidence: [ref] },
-    ],
-  };
+  const report =
+    '后续页的工具错误可由自动检查提前发现。T 的条目仅归属线程，不推断属于 A 或 B；已确认子会话 C 的正文不可读。';
   const f = setup(t, [
     { role: 'builder', threadId: 'T', output: builder('初次实现 A', '实现') },
     { role: 'reviewer', threadId: 'T', output: review(false) },
@@ -175,7 +169,7 @@ await test('retro CLI 跨修复和恢复纳入成功创建的子会话并排除�
     )
     .filter(({ attempt }) => attempt.result && object(attempt.result).role);
   const actual = await retroReport(f, runId);
-  assert.deepEqual(actual.result, { role: 'retro', ...report });
+  assert.deepEqual(actual.result, { role: 'retro', report });
   const evidence = object(actual.evidence);
   assert.equal(evidence.coverage, 'partial');
   assert.match(JSON.stringify(evidence.gaps), /C.*正文不可读/);
@@ -264,12 +258,8 @@ await test('retro CLI 旧版缺少读取接口时报告能力限制并列出实�
           first: { error: { code: -32601, message: 'Method not found' } },
         },
       },
-      output: {
-        summary: '取证受限',
-        report:
-          '当前 Codex 不支持会话读取，仅有 SOFA 原始记录可核对，无法调查会话正文。',
-        findings: [],
-      },
+      output:
+        '当前 Codex 不支持会话读取，仅有 SOFA 原始记录可核对，无法调查会话正文。',
     },
   ]);
   const built = f.run('build', '实施');
@@ -285,7 +275,10 @@ await test('retro CLI 旧版缺少读取接口时报告能力限制并列出实�
   );
   assert.deepEqual(evidence.references, []);
   assert.deepEqual(evidence.contents, [{ threadId: 'source', turns: [] }]);
-  assert.deepEqual(object(report.result).findings, []);
+  assert.deepEqual(Object.keys(object(report.result)).sort(), [
+    'report',
+    'role',
+  ]);
   const materials = array(evidence.materials).map(object);
   const attempts = array(original.data.stages)
     .map(object)
@@ -333,11 +326,7 @@ await test('retro CLI 缺线程 ID 的历史尝试保留缺口和恢复后的可
     {
       role: 'retro',
       threadId: 'retro-self',
-      output: {
-        summary: '部分可读',
-        report: '早期尝试缺少线程 ID，只调查恢复后的正文。',
-        findings: [],
-      },
+      output: '早期尝试缺少线程 ID，只调查恢复后的正文。',
     },
   ]);
   const interrupted = f.run('build', '实施');
@@ -371,19 +360,8 @@ await test('retro CLI 缺线程 ID 的历史尝试保留缺口和恢复后的可
 });
 
 await test('retro CLI 按原运行独立调查单线程并通过 show 返回实际报告与引用', async (t) => {
-  const report = {
-    summary: '检查接线可改进',
-    report: '实际复盘正文：把机械性导入错误交给现有检查。',
-    findings: [
-      {
-        severity: 'high',
-        finding: '检查没有接线',
-        evidence: [
-          { threadId: 'source', turnId: 'source-turn', itemId: 'source-item' },
-        ],
-      },
-    ],
-  };
+  const report =
+    '# 复盘\n\n把机械性导入错误交给现有检查。\n\n```json\n{"check": true}\n```\n';
   const f = setup(t, [
     {
       role: 'builder',
@@ -404,7 +382,7 @@ await test('retro CLI 按原运行独立调查单线程并通过 show 返回实�
   assert.equal(result.data.status, 'reported', JSON.stringify(result.data));
   assert.deepEqual(object(result.data.report).result, {
     role: 'retro',
-    ...report,
+    report,
   });
   const evidence = object(object(result.data.report).evidence);
   assert.equal(evidence.coverage, 'complete');
@@ -440,6 +418,11 @@ await test('retro CLI 按原运行独立调查单线程并通过 show 返回实�
         readFileSync(resolve('src/modules/agents/prompts', file), 'utf8'),
       ),
     );
+  assert.match(String(retro.instructions), /直接输出 Markdown/);
+  assert.doesNotMatch(
+    String(retro.instructions),
+    /最终回复必须符合此 JSON 结构|"findings"|"summary"/,
+  );
   assert.equal(retro.approvalPolicy, 'never');
   assert.equal(f.git('status', '--porcelain'), '');
 });
@@ -454,11 +437,7 @@ await test('retro CLI 保留配置快照，零建议也是报告，并复用并�
     { role: 'reviewer', threadId: 'source', output: review() },
     {
       role: 'retro',
-      output: {
-        summary: '无需建议',
-        report: '已调查完整正文，未发现需要改进之处。',
-        findings: [],
-      },
+      output: '已调查完整正文，未发现需要改进之处。',
       waitForFile: 'release-retro',
     },
   ]);
@@ -519,7 +498,10 @@ await test('retro CLI 保留配置快照，零建议也是报告，并复用并�
   const shown = f.run('show', runId, '--retro');
   assert.equal(shown.code, 0, shown.stderr);
   assert.equal(shown.data.status, 'reported', JSON.stringify(shown.data));
-  assert.deepEqual(object(object(shown.data.report).result).findings, []);
+  assert.deepEqual(
+    Object.keys(object(object(shown.data.report).result)).sort(),
+    ['report', 'role'],
+  );
   assert.equal(
     readFileSync(join(f.checkout, 'README.md'), 'utf8'),
     '下一次运行的新改动',
@@ -612,7 +594,12 @@ await test('retro CLI 忽略临时工件、优先正式报告，并具体诊断�
   const reportPath = join(directory, reportFileName);
   writeFileSync(reportPath, JSON.stringify(envelope));
   assert.equal(f.run('show', runId).code, 0);
-  assert.equal(f.run('show', runId, '--retro').data.status, 'reported');
+  const legacy = f.run('show', runId, '--retro');
+  assert.equal(legacy.data.status, 'reported');
+  assert.deepEqual(object(legacy.data.report).result, {
+    role: 'retro',
+    report: '实际零建议报告',
+  });
   writeFileSync(reportPath, JSON.stringify({ ...envelope, result: {} }));
   const invalidReport = f.run('show', runId, '--retro');
   assert.notEqual(invalidReport.code, 0);
@@ -651,11 +638,7 @@ await test('retro CLI 对修复耗尽的成功收尾 build 可执行，并保留
       { role: 'retro', fail: true },
       {
         role: 'retro',
-        output: {
-          summary: '补跑完成',
-          report: '明确失败后重新调查。',
-          findings: [],
-        },
+        output: '明确失败后重新调查。',
       },
     ],
     0,
@@ -750,11 +733,7 @@ await test('retro CLI 收尾记录发布失败后可恢复原运行并取得报�
           { role: 'reviewer', output: review(acceptance === 'passed') },
           {
             role: 'retro',
-            output: {
-              summary: '复盘完成',
-              report: '原运行恢复收尾后的报告。',
-              findings: [],
-            },
+            output: '原运行恢复收尾后的报告。',
           },
         ],
         0,
@@ -826,11 +805,7 @@ await test('retro CLI 兼容旧版共享收尾记录且优先使用执行专属�
     { role: 'reviewer', output: review() },
     {
       role: 'retro',
-      output: {
-        summary: '复盘完成',
-        report: '旧版收尾记录的报告。',
-        findings: [],
-      },
+      output: '旧版收尾记录的报告。',
     },
   ]);
   const built = f.run('build', '实施任务');
@@ -869,11 +844,7 @@ await test('retro CLI 恢复收尾后不受旧执行晚到发布影响', async (
     { role: 'reviewer', output: review() },
     {
       role: 'retro',
-      output: {
-        summary: '复盘完成',
-        report: '恢复成功后的报告。',
-        findings: [],
-      },
+      output: '恢复成功后的报告。',
     },
   ]);
   const pause = join(f.root, 'completion-pause');
@@ -934,11 +905,7 @@ await test('retro CLI 首次请求跨越恢复时拒绝旧快照且不消耗认�
     { role: 'reviewer', output: review() },
     {
       role: 'retro',
-      output: {
-        summary: '完成',
-        report: '最新执行收尾后的报告。',
-        findings: [],
-      },
+      output: '最新执行收尾后的报告。',
     },
   ]);
   function start(args: string[], variable: string, name: string) {
@@ -1032,11 +999,7 @@ await test('retro CLI 拒绝技术中断，原运行恢复并成功收尾后允�
     { role: 'reviewer', threadId: 'after-resume', output: review() },
     {
       role: 'retro',
-      output: {
-        summary: '复盘完成',
-        report: '包含恢复前后会话。',
-        findings: [],
-      },
+      output: '包含恢复前后会话。',
     },
   ]);
   const interrupted = f.run('build', '实施任务');

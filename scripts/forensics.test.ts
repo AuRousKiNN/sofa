@@ -271,10 +271,6 @@ async function investigate(
   }
 }
 
-function inputOf(entry: Record<string, unknown>): Record<string, unknown> {
-  return object(array(entry.input)[0]);
-}
-
 await test('agents 取证分页累加正文，并区分分页中断与重复游标', async (t) => {
   const interrupted = [
     turn('interrupted-turn', [message('interrupted-item', '已读正文')]),
@@ -319,7 +315,7 @@ await test('agents 取证分页累加正文，并区分分页中断与重复游�
             },
           },
         },
-        output: { summary: '分页调查', report: '按页读取正文。', findings: [] },
+        output: '按页读取正文。',
       },
     ],
   });
@@ -547,23 +543,7 @@ await test('agents 取证递归父子会话、归档枚举、循环去重与归�
             },
           },
         },
-        output: {
-          summary: '递归调查',
-          report: '后代与归档会话均已读取。',
-          findings: [
-            {
-              severity: 'high',
-              finding: '增加检查',
-              evidence: [
-                {
-                  threadId: 'G',
-                  turnId: 'child-turn',
-                  itemId: 'child-message',
-                },
-              ],
-            },
-          ],
-        },
+        output: '后代与归档会话均已读取。',
       },
     ],
   });
@@ -727,23 +707,7 @@ await test('agents 取证记录协议能力限制并保留可读正文或缺口�
               },
             },
           },
-          output: {
-            summary: '能力受限',
-            report: '子会话无法枚举，但正文仍可读。',
-            findings: [
-              {
-                severity: 'high',
-                finding: '保留可核查引用',
-                evidence: [
-                  {
-                    threadId: 'T',
-                    turnId: 'source-turn',
-                    itemId: 'source-item',
-                  },
-                ],
-              },
-            ],
-          },
+          output: '子会话无法枚举，但正文仍可读。',
         },
       ],
     });
@@ -785,11 +749,7 @@ await test('agents 取证记录协议能力限制并保留可读正文或缺口�
               first: { error: { code: -32601, message: 'Method not found' } },
             },
           },
-          output: {
-            summary: '取证受限',
-            report: '正文不可读取，已保留具体缺口。',
-            findings: [],
-          },
+          output: '正文不可读取，已保留具体缺口。',
         },
       ],
     });
@@ -808,249 +768,83 @@ await test('agents 取证记录协议能力限制并保留可读正文或缺口�
     assert.ok(
       gaps.some((gap) => gap === 'T：正文不可读，没有可调查的会话条目'),
     );
-    assert.deepEqual(array(object(f.record.result).findings), []);
+    assert.deepEqual(f.record.result, {
+      role: 'retro',
+      report: '正文不可读取，已保留具体缺口。',
+    });
     const prompt = prompts(f)[0]!;
     assert.match(prompt, /能力限制：Codex 缺少 thread\/turns\/list/);
     assert.match(prompt, /正文不可读，没有可调查的会话条目/);
   });
 });
 
-await test('agents 取证纠正不可核实引用并接受后续合法结果', async (t) => {
-  const valid = {
-    summary: '可核实的建议',
-    report: '可见工具错误应接入检查。',
-    findings: [
+await test('agents 原样保存 Markdown 报告，取证记录独立生成', async (t) => {
+  const report =
+    '# 复盘\n\n## 建议\n接入检查，依据 source/source-turn/source-item。\n\n```json\n{"example": true}\n```\n';
+  const f = await investigate(t, {
+    evidenceThreads: ['source'],
+    excludedEvidenceThreads: ['other-run'],
+    steps: [
       {
-        severity: 'high',
-        finding: '接入检查',
-        evidence: [
-          { threadId: 'source', turnId: 'source-turn', itemId: 'source-item' },
-        ],
+        role: 'retro',
+        threadId: 'retro-self',
+        evidencePages: {
+          source: {
+            first: {
+              result: {
+                data: [
+                  turn('source-turn', [message('source-item', '可读正文')]),
+                ],
+                nextCursor: null,
+              },
+            },
+          },
+        },
+        output: report,
       },
     ],
-  };
-  await t.test('其他运行条目', async (t) => {
-    const f = await investigate(t, {
-      evidenceThreads: ['source'],
-      excludedEvidenceThreads: ['other-run'],
-      steps: [
-        {
-          role: 'retro',
-          threadId: 'retro-self',
-          evidencePages: {
-            source: {
-              first: {
-                result: {
-                  data: [
-                    turn('source-turn', [message('source-item', '可读正文')]),
-                  ],
-                  nextCursor: null,
-                },
-              },
-            },
-          },
-          replies: [
-            {
-              ...valid,
-              findings: [
-                {
-                  severity: 'high',
-                  finding: '未知会话中的建议',
-                  evidence: [
-                    {
-                      threadId: 'other-run',
-                      turnId: 'hidden-turn',
-                      itemId: 'hidden-item',
-                    },
-                  ],
-                },
-              ],
-            },
-            valid,
-          ],
-        },
-      ],
-    });
-    assert.equal(f.record.error, null);
-    assert.deepEqual(f.record.result, { role: 'retro', ...valid });
-    assert.equal(f.record.turns.length, 2);
-    assert.match(
-      String(f.record.turns[0]?.validationError),
-      /建议引用不在实际可读会话条目中：other-run\/hidden-turn\/hidden-item/,
-    );
-    assert.equal(f.record.turns[1]?.validationError, null);
-    const sent = pages(f).filter(
-      (entry) => entry.role === 'retro' && Array.isArray(entry.input),
-    );
-    assert.equal(sent.length, 2);
-    assert.match(
-      text(inputOf(sent[0]!).text),
-      /实际读取的 Codex 会话正文与缺口/,
-    );
-    const correction = text(inputOf(sent[1]!).text);
-    assert.match(correction, /只纠正最终输出格式/);
-    assert.match(correction, /校验错误：Error: 建议引用不在实际可读会话条目中/);
-    assert.match(correction, /hidden-item/);
-    assert.match(correction, /要求：\{"summary":"摘要"/);
   });
-  await t.test('首个回复引用自身线程', async (t) => {
-    const f = await investigate(t, {
-      evidenceThreads: ['source'],
-      steps: [
-        {
-          role: 'retro',
-          threadId: 'retro-self',
-          evidencePages: {
-            source: {
-              first: {
-                result: {
-                  data: [
-                    turn('source-turn', [message('source-item', '可读正文')]),
-                  ],
-                  nextCursor: null,
-                },
-              },
-            },
-          },
-          replies: [
-            {
-              ...valid,
-              findings: [
-                {
-                  severity: 'high',
-                  finding: '自我引用',
-                  evidence: [
-                    {
-                      threadId: 'retro-self',
-                      turnId: '1',
-                      itemId: 'message',
-                    },
-                  ],
-                },
-              ],
-            },
-            valid,
-          ],
-        },
-      ],
-    });
-    assert.equal(f.record.error, null);
-    assert.deepEqual(f.record.result, { role: 'retro', ...valid });
-    assert.equal(f.record.turns.length, 2);
-    assert.match(
-      String(f.record.turns[0]?.validationError),
-      /建议引用不在实际可读会话条目中：retro-self\/1\/message/,
-    );
-    assert.equal(f.record.turns[1]?.validationError, null);
-    const sent = pages(f).filter(
-      (entry) => entry.role === 'retro' && Array.isArray(entry.input),
-    );
-    assert.match(text(inputOf(sent[1]!).text), /只纠正最终输出格式/);
-    assert.match(
-      text(inputOf(sent[1]!).text),
-      /校验错误：Error: 建议引用不在实际可读会话条目中：retro-self\/1\/message/,
-    );
+  assert.equal(f.record.error, null);
+  assert.deepEqual(f.record.result, { role: 'retro', report });
+  assert.deepEqual(f.record.turns, [{ reply: report, validationError: null }]);
+  assert.deepEqual(object(f.record.evidence).references, [
+    { threadId: 'source', turnId: 'source-turn', itemId: 'source-item' },
+  ]);
+  assert.equal(prompts(f).length, 1);
+});
+
+await test('agents 仅纠正空报告，不要求 JSON 字段', async (t) => {
+  const report = '# 取证缺口\n\n没有可读会话。\n';
+  const f = await investigate(t, {
+    evidenceThreads: [],
+    steps: [{ role: 'retro', replies: ['  \n', report] }],
   });
-  await t.test('不可读条目与自身线程', async (t) => {
-    const f = await investigate(t, {
-      evidenceThreads: ['source'],
-      steps: [
-        {
-          role: 'retro',
-          threadId: 'retro-self',
-          evidencePages: {
-            source: {
-              first: {
-                result: {
-                  data: [
-                    turn('source-turn', [
-                      message('source-item', '可读正文'),
-                      message('unreadable-item', ''),
-                    ]),
-                  ],
-                  nextCursor: null,
-                },
-              },
-            },
-          },
-          replies: [
-            {
-              ...valid,
-              findings: [
-                {
-                  severity: 'high',
-                  finding: '不可读条目',
-                  evidence: [
-                    {
-                      threadId: 'source',
-                      turnId: 'source-turn',
-                      itemId: 'unreadable-item',
-                    },
-                  ],
-                },
-              ],
-            },
-            {
-              ...valid,
-              findings: [
-                {
-                  severity: 'high',
-                  finding: '自我引用',
-                  evidence: [
-                    {
-                      threadId: 'retro-self',
-                      turnId: '1',
-                      itemId: 'message',
-                    },
-                  ],
-                },
-              ],
-            },
-            valid,
-          ],
-        },
-      ],
-    });
-    assert.equal(f.record.error, null);
-    assert.deepEqual(f.record.result, { role: 'retro', ...valid });
-    assert.equal(f.record.turns.length, 3);
-    assert.match(
-      String(f.record.turns[0]?.validationError),
-      /建议引用不在实际可读会话条目中：source\/source-turn\/unreadable-item/,
-    );
-    assert.match(
-      String(f.record.turns[1]?.validationError),
-      /建议引用不在实际可读会话条目中：retro-self\/1\/message/,
-    );
-    assert.equal(f.record.turns[2]?.validationError, null);
-    const sent = pages(f).filter(
-      (entry) => entry.role === 'retro' && Array.isArray(entry.input),
-    );
-    assert.equal(sent.length, 3);
-    assert.match(
-      text(inputOf(sent[1]!).text),
-      /校验错误：Error: 建议引用不在实际可读会话条目中：source\/source-turn\/unreadable-item/,
-    );
-    assert.match(
-      text(inputOf(sent[2]!).text),
-      /校验错误：Error: 建议引用不在实际可读会话条目中：retro-self\/1\/message/,
-    );
-    for (const entry of sent.slice(1)) {
-      assert.match(text(inputOf(entry).text), /只纠正最终输出格式/);
-      assert.match(text(inputOf(entry).text), /要求：\{"summary":"摘要"/);
-    }
-    const evidence = object(f.record.evidence);
-    assert.deepEqual(
-      array(evidence.threads).map((value) => object(value).threadId),
-      ['source'],
-    );
-    assert.equal(
-      array(evidence.references).some(
-        (value) => object(value).threadId === 'retro-self',
-      ),
-      false,
-    );
+  assert.equal(f.record.error, null);
+  assert.deepEqual(f.record.result, { role: 'retro', report });
+  assert.equal(f.record.turns.length, 2);
+  assert.match(
+    String(f.record.turns[0]?.validationError),
+    /report 必须是非空字符串/,
+  );
+  assert.equal(f.record.turns[1]?.validationError, null);
+  const correction = prompts(f)[1]!;
+  assert.match(correction, /直接输出 Markdown/);
+  assert.doesNotMatch(correction, /"summary"|"findings"|JSON/);
+  assert.deepEqual(object(f.record.evidence).references, []);
+});
+
+await test('agents 连续空报告耗尽纠正额度后失败', async (t) => {
+  const f = await investigate(t, {
+    evidenceThreads: [],
+    steps: [{ role: 'retro', replies: ['', ' ', '\n'] }],
   });
+  assert.match(
+    String(f.record.error),
+    /格式纠正额度耗尽.*report 必须是非空字符串/,
+  );
+  assert.equal(f.record.result, null);
+  assert.equal(f.record.turns.length, 3);
+  assert.deepEqual(object(f.record.evidence).references, []);
 });
 
 await test('agents 取证正文全不可读时保留缺口报告与实际提示词材料', async (t) => {
@@ -1082,12 +876,7 @@ await test('agents 取证正文全不可读时保留缺口报告与实际提示�
             first: { error: { code: -32000, message: '正文无访问权限' } },
           },
         },
-        output: {
-          summary: '会话正文无法调查',
-          report:
-            '会话正文全部不可读，已保留原始记录与具体缺口；没有环境建议。',
-          findings: [],
-        },
+        output: '会话正文全部不可读，已保留原始记录与具体缺口；没有环境建议。',
       },
     ],
   });
@@ -1111,9 +900,7 @@ await test('agents 取证正文全不可读时保留缺口报告与实际提示�
   assert.ok(gaps.some((gap) => /missing-output.*字段缺失.*output/.test(gap)));
   assert.deepEqual(f.record.result, {
     role: 'retro',
-    summary: '会话正文无法调查',
     report: '会话正文全部不可读，已保留原始记录与具体缺口；没有环境建议。',
-    findings: [],
   });
   const prompt = prompts(f)[0]!;
   const marker = '实际读取的 Codex 会话正文与缺口：\n';

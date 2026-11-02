@@ -8,6 +8,6 @@ builder 附带 tdd、tests、mocking 和 codebase-design 参考资料，运行�
 
 业务规则的权威来源是仓库现有工作流实现与测试。
 
-retro 与 writing-for-agents 使用父规格 #6 指定的固定提交 [`5beb35b040e3de97e54fa9e386d7e42d15c295c2`](https://github.com/mattpocock/skills/tree/5beb35b040e3de97e54fa9e386d7e42d15c295c2) 的两份完整英文 `SKILL.md`，分别来自 `skills/engineering/retro/` 与 `skills/productivity/writing-for-agents/`。两份原文保存在 [retro.md](retro.md) 和 [writing-for-agents.md](writing-for-agents.md)，在角色调用开始时完整嵌入系统指令，无运行时网络依赖；保留七个调查方向及适用条件，机械性错误建议确定性检查，判断性规范交给审查角色。SOFA 另附原运行证据范围、只读权限及报告输出合同。
+retro 与 writing-for-agents 使用父规格 #6 指定的固定提交 [`5beb35b040e3de97e54fa9e386d7e42d15c295c2`](https://github.com/mattpocock/skills/tree/5beb35b040e3de97e54fa9e386d7e42d15c295c2) 的两份完整英文 `SKILL.md`，分别来自 `skills/engineering/retro/` 与 `skills/productivity/writing-for-agents/`。两份原文保存在 [retro.md](retro.md) 和 [writing-for-agents.md](writing-for-agents.md)，在角色调用开始时完整嵌入系统指令，无运行时网络依赖；保留七个调查方向及适用条件，机械性错误建议确定性检查，判断性规范交给审查角色。retro 直接执行两份 skill，仅附原运行证据范围、只读权限、子 agent 开关及Markdown 正文输出要求，不附其他角色的 GitHub 发布、提交和文件保护指令。
 
 这两份固定来源文件通过根目录 `.prettierignore` 排除格式化，以保留上游完整原文，包括 frontmatter 引号格式；SOFA 自有提示词和本说明继续接受格式检查。

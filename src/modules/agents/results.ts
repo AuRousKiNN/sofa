@@ -10,13 +10,7 @@ export interface ReviewAxis {
 }
 export interface RetroResult {
   role: 'retro';
-  summary: string;
   report: string;
-  findings: {
-    severity: string;
-    finding: string;
-    evidence: { threadId: string; turnId: string; itemId: string }[];
-  }[];
 }
 export type RoleResult =
   | RetroResult
@@ -64,8 +58,7 @@ function strings(value: unknown, field: string): string[] {
   return value.map((item: unknown) => text(item, field));
 }
 export const contracts: Record<Role, string> = {
-  retro:
-    '{"summary":"摘要","report":"实际报告正文，含调查结论及取证限制","findings":[{"severity":"保留你给出的严重程度，按严重程度排序","finding":"建议","evidence":[{"threadId":"线程","turnId":"轮次","itemId":"条目"}]}]}',
+  retro: '直接输出 Markdown 复盘报告正文，包含调查结论及取证限制。',
   scout:
     '{"summary":"摘要","findings":[{"finding":"发现","evidence":["可核查依据"]}]}',
   planner:
@@ -77,8 +70,9 @@ export const contracts: Record<Role, string> = {
   reviewer:
     '{"summary":"摘要","approved":true,"standards":{"report":"Standards 子 agent 的最终文字报告，原样保留","summary":"规范结论","findings":[{"finding":"问题或建议","evidence":["规则与代码依据"],"blocking":false}]},"spec":{"report":"Spec 子 agent 的最终文字报告，原样保留","summary":"规格结论","findings":[]}}',
 };
-/** 扫描平衡对象，兼容说明文字与围栏；不把字符串中的括号当边界。 */
+/** retro 原样保留正文；其他角色扫描 JSON，兼容说明文字与围栏。 */
 export function parseResult(role: Role, reply: string): RoleResult {
+  if (role === 'retro') return { role, report: text(reply, 'report') };
   const errors: string[] = [];
   for (let start = 0; start < reply.length; start++) {
     if (reply[start] !== '{') continue;
@@ -114,29 +108,9 @@ export function parseResult(role: Role, reply: string): RoleResult {
 }
 export function validateResult(role: Role, value: unknown): RoleResult {
   const raw = object(value);
+  if (role === 'retro') return { role, report: text(raw.report, 'report') };
   const summary = text(raw.summary, 'summary');
   switch (role) {
-    case 'retro': {
-      if (!Array.isArray(raw.findings)) throw new Error('findings 必须是数组');
-      const findings = raw.findings.map((value: unknown) => {
-        const item = object(value);
-        if (!Array.isArray(item.evidence) || !item.evidence.length)
-          throw new Error('建议必须有会话引用');
-        return {
-          severity: text(item.severity, 'severity'),
-          finding: text(item.finding, 'finding'),
-          evidence: item.evidence.map((value: unknown) => {
-            const ref = object(value);
-            return {
-              threadId: text(ref.threadId, 'threadId'),
-              turnId: text(ref.turnId, 'turnId'),
-              itemId: text(ref.itemId, 'itemId'),
-            };
-          }),
-        };
-      });
-      return { role, summary, report: text(raw.report, 'report'), findings };
-    }
     case 'scout': {
       if (!Array.isArray(raw.findings)) throw new Error('findings 必须是数组');
       const findings = raw.findings.map((value: unknown) => {

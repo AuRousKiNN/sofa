@@ -35,12 +35,12 @@ await test('retro CLI 保留未知存活认领，确认执行者退出后并发�
     {
       role: 'retro',
       waitForFile: 'first-release',
-      output: { summary: '旧执行', report: '旧报告', findings: [] },
+      output: '旧报告',
     },
     {
       role: 'retro',
       waitForFile: 'retry-release',
-      output: { summary: '补跑', report: '中断后的正式报告', findings: [] },
+      output: '中断后的正式报告',
     },
   ]);
   const built = f.run('build', '实施任务');
@@ -89,7 +89,7 @@ await test('retro CLI 发布期间忽略临时报告，正式报告优先残留�
     { role: 'reviewer', output: review() },
     {
       role: 'retro',
-      output: { summary: '完成', report: '原子发布的实际正文', findings: [] },
+      output: '原子发布的实际正文',
     },
   ]);
   const built = f.run('build', '实施任务');
@@ -142,12 +142,12 @@ await test('retro CLI 并发重新认领后拒绝迟到的错误和结果，保�
         {
           role: 'retro',
           fail,
-          output: { summary: '旧执行', report: '迟到旧报告', findings: [] },
+          output: '迟到旧报告',
         },
         {
           role: 'retro',
           waitForFile: 'retry-release',
-          output: { summary: '新执行', report: '保留的新报告', findings: [] },
+          output: '保留的新报告',
         },
       ]);
       const built = f.run('build', '实施任务');
@@ -200,11 +200,11 @@ await test('retro CLI 不同运行的同一角色分别认领并独立发布报�
     {
       role: 'retro',
       waitForFile: 'release-first',
-      output: { summary: '一', report: '第一份报告', findings: [] },
+      output: '第一份报告',
     },
     {
       role: 'retro',
-      output: { summary: '二', report: '第二份报告', findings: [] },
+      output: '第二份报告',
     },
   ]);
   const first = f.run('build', '实施任务一'),
@@ -239,16 +239,12 @@ await test('retro CLI 并发查询已中断执行者时不互相误报存活且�
     {
       role: 'retro',
       waitForFile: 'first-release',
-      output: { summary: '旧执行', report: '旧报告', findings: [] },
+      output: '旧报告',
     },
     {
       role: 'retro',
       waitForFile: 'retry-release',
-      output: {
-        summary: '补跑',
-        report: '并发查询期间补跑的正式报告',
-        findings: [],
-      },
+      output: '并发查询期间补跑的正式报告',
     },
   ]);
   const built = f.run('build', '实施任务');

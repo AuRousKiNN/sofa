@@ -29,11 +29,7 @@ await test('build CLI 成功收尾后自动复盘两种业务终局并保持原�
           { role: 'reviewer', output: review(passed) },
           {
             role: 'retro',
-            output: {
-              summary: '自动复盘',
-              report: '原运行调查完成。',
-              findings: [],
-            },
+            output: '原运行调查完成。',
           },
         ],
         0,
@@ -71,7 +67,7 @@ await test(
         {
           role: 'retro',
           waitForFile: 'release-first-retro',
-          output: { summary: '首次复盘', report: '原运行报告。', findings: [] },
+          output: '原运行报告。',
         },
         {
           role: 'builder',
@@ -81,11 +77,7 @@ await test(
         { role: 'reviewer', output: review() },
         {
           role: 'retro',
-          output: {
-            summary: '再次复盘',
-            report: '后续运行报告。',
-            findings: [],
-          },
+          output: '后续运行报告。',
         },
       ],
       0,
@@ -154,11 +146,7 @@ await test(
         { role: 'reviewer', output: review() },
         {
           role: 'retro',
-          output: {
-            summary: '手动先完成',
-            report: '唯一正式报告。',
-            findings: [],
-          },
+          output: '唯一正式报告。',
         },
       ],
       0,
@@ -194,11 +182,7 @@ await test('build CLI 自动交接失败不改变验收及退出结果，无记�
           { role: 'reviewer', output: review() },
           {
             role: 'retro',
-            output: {
-              summary: '补跑完成',
-              report: '手动补跑报告。',
-              findings: [],
-            },
+            output: '手动补跑报告。',
           },
         ],
         0,
@@ -242,11 +226,7 @@ await test('build CLI 自动交接的迟到启动错误不覆盖手动补跑认�
           {
             role: 'retro',
             waitForFile: 'retry-release',
-            output: {
-              summary: '补跑',
-              report: '保留手动补跑报告。',
-              findings: [],
-            },
+            output: '保留手动补跑报告。',
           },
         ],
         0,
@@ -303,11 +283,7 @@ await test('build CLI 验收已落盘但收尾失败不交接，resume 成功后
             { role: 'reviewer', output: review(passed) },
             {
               role: 'retro',
-              output: {
-                summary: '恢复后复盘',
-                report: '收尾恢复成功。',
-                findings: [],
-              },
+              output: '收尾恢复成功。',
             },
           ],
           0,
@@ -348,11 +324,7 @@ await test('build CLI 阶段技术中断不交接，resume 成功后自动复盘
       { role: 'reviewer', output: review() },
       {
         role: 'retro',
-        output: {
-          summary: '恢复后复盘',
-          report: '包含中断前后尝试。',
-          findings: [],
-        },
+        output: '包含中断前后尝试。',
       },
       { role: 'planner', output: { summary: '规划', issue } },
     ],

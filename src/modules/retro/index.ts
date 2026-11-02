@@ -293,7 +293,7 @@ export function executeRetro(options: {
           `所属会话、阶段尝试及已知缺口：${JSON.stringify(evidence)}`,
           `SOFA 证据入口：${join(options.dataRoot, 'runs', run.id)}；可使用 sofa show ${run.id} 和 sofa logs ${run.id}。`,
           '只读调查输入指定的原运行会话及已确认归属的后代；origins 保存父子元数据或成功 spawnAgent 条目依据，通信、等待、活动提示和 fork 关系本身不能证明归属。排除本次 retro 自己和同工作区其他运行。后代通过归属链关联原运行，不推断其阶段尝试。建议按严重程度排序，保留 threadId / turnId / itemId 引用。',
-          '复用线程只保留线程级归属，不能将条目猜测分配给某次尝试。只根据实际可读正文及合法事件标记提出发现；reasoning 的空 summary/content 不提供正文依据，contextCompaction 本身是无需正文的合法事件。字段缺失、读取失败和分页中断均限制覆盖，禁止将部分材料描述为完整调查。没有任何可调查的会话条目时仍输出取证缺口报告，findings 可以为空。SOFA 材料以清单中实际可读的尝试记录和日志定位，不猜测文件路径。',
+          '复用线程只保留线程级归属，不能将条目猜测分配给某次尝试。只根据实际可读正文及合法事件标记提出发现；reasoning 的空 summary/content 不提供正文依据，contextCompaction 本身是无需正文的合法事件。字段缺失、读取失败和分页中断均限制覆盖，禁止将部分材料描述为完整调查。没有任何可调查的会话条目时仍输出取证缺口报告。SOFA 材料以清单中实际可读的尝试记录和日志定位，不猜测文件路径。',
         ].join('\n'),
       };
     },
