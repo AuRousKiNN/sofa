@@ -129,13 +129,33 @@ export async function runCli(args: string[]): Promise<number> {
       '目标目录，默认在主工作树同级的 <project>-worktrees/<branch>',
     )
     .action(async (branch: string, options: { cwd: string; path?: string }) => {
-      print(
-        await createWorktree({
-          directory: options.cwd,
-          branch,
-          ...(options.path === undefined ? {} : { path: options.path }),
-        }),
-      );
+      const controller = new AbortController();
+      let interrupted: 'SIGINT' | 'SIGTERM' | undefined;
+      const interrupt = (signal: 'SIGINT' | 'SIGTERM') => {
+        interrupted ??= signal;
+        controller.abort(new Error(`收到 ${signal}`));
+      };
+      const sigint = () => interrupt('SIGINT'),
+        sigterm = () => interrupt('SIGTERM');
+      process.on('SIGINT', sigint);
+      process.on('SIGTERM', sigterm);
+      try {
+        print(
+          await createWorktree({
+            directory: options.cwd,
+            branch,
+            signal: controller.signal,
+            ...(options.path === undefined ? {} : { path: options.path }),
+          }),
+        );
+      } catch (cause) {
+        if (!interrupted) throw cause;
+        console.error(errorDetails(cause));
+      } finally {
+        process.off('SIGINT', sigint);
+        process.off('SIGTERM', sigterm);
+        if (interrupted) exitCode = interrupted === 'SIGINT' ? 130 : 143;
+      }
     });
   program
     .command('quality')

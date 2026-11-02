@@ -40,7 +40,7 @@ SOFA 先准备工作树和配置，再在新树根目录执行 `sofa.json` 中�
 
 ## 工作树创建职责（任务 #14）
 
-新增 Worktree Module 集中处理创建、配置准备与前置诊断，Interface 为 `createWorktree({ directory?, branch, path? })`。Console 只组装 CLI 参数并输出就绪信息；Worktree 仅依赖 Settings 与 Commands，通过各 Module 的入口使用现有配置校验、命令执行范围和 Git 干净工作区判断，不引入 Execution 或 History。这样创建不会生成运行记录或触发角色。架构依赖表同步登记 `console → worktree` 与 `worktree → settings / commands`。
+新增 Worktree Module 集中处理创建、配置准备与前置诊断，Interface 为 `createWorktree({ directory?, branch, path?, signal? })`。Console 只组装 CLI 参数并输出就绪信息；Worktree 仅依赖 Settings 与 Commands，通过各 Module 的入口使用现有配置校验、命令执行范围和 Git 干净工作区判断，不引入 Execution 或 History。这样创建不会生成运行记录或触发角色。架构依赖表同步登记 `console → worktree` 与 `worktree → settings / commands`。
 
 来源目录默认为当前目录，经 Git 定位到所属工作树根目录；相对 `--path` 也以该根目录解析。Git 工作树列表的主树位置决定默认目录，来源 HEAD 决定提交起点，两者分别取得。目标路径通过最近的真实父目录定位，以便正确诊断符号链接、非目录、不可写位置和已登记但目录丢失的工作树；已有空目录可用。分支校验拒绝已有分支、层级冲突及会被 Git 展开为其他名字的分支表达式。所有前置检查在 Git 创建之前完成，避免 Git 先创建分支再发现目标不可用。
 
@@ -59,3 +59,7 @@ Commands 的 `CommandInput` 增加可选 `env`，与当前进程环境合并后�
 初始化非零退出、无法启动或被信号终止均抛出带步骤、目标、可用退出状态及诊断的错误，由现有 Console 错误处理返回非零状态。保留新分支、工作树、配置和脚本已经写出的文件，便于用户在现场继续处理；创建失败不会触发自动清理或工作流。
 
 影响范围限于 Settings 配置校验、Worktree 初始化及 Commands 的可选环境传递，不改变 Module 依赖、运行持久化或工作区占用规则。模块级灰盒集成测试使用真实 Git 仓库与脚本，覆盖跟踪及忽略配置的准备顺序、从主树和子树发起、工作目录、三个路径、参数完整性、单次执行、退出失败与现场保留。真实 CLI 代表路径覆盖声明项目、创建与初始化、用户自行启动 quality、查询运行详情和历史列表。
+
+## 工作树创建的取消与收尾
+
+Console 将 SIGINT/SIGTERM 转为 AbortSignal，传入 Worktree 的命令执行范围，等待现有 Commands 完成进程组终止与输出收尾后，分别返回 130/143。初始化取消保留已创建的工作树、分支和中间产物，并报告失败步骤及目标路径。这样沿用终端取消的既有行为，避免 CLI 退出后初始化脚本继续写入。Module 边界与持久化结构不变；取消行为以临时真实 CLI 测试验证初始化进程及后代停止、退出状态与现场保留。

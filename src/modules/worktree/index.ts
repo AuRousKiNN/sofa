@@ -82,9 +82,12 @@ export async function createWorktree(options: {
   directory?: string;
   branch: string;
   path?: string;
+  signal?: AbortSignal;
 }): Promise<WorktreeResult> {
   const temporary = mkdtempSync(join(tmpdir(), 'sofa-worktree-'));
-  const scope = createCommandScope(new AbortController().signal);
+  const scope = createCommandScope(
+    options.signal ?? new AbortController().signal,
+  );
   let ordinal = 0;
   let source = resolve(options.directory ?? '.');
   let outcome: { result: WorktreeResult } | { cause: unknown };
