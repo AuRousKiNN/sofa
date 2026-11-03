@@ -121,8 +121,8 @@ export async function runCli(args: string[]): Promise<number> {
     .command('worktree')
     .description('显式创建带有项目配置的 Git 工作树')
     .command('create')
-    .argument('<branch>', '新分支名，基于来源工作区当前 HEAD')
-    .description('从干净工作区创建新分支和工作树，不启动工作流')
+    .argument('<branch>', '交给项目命令的分支名')
+    .description('调用项目命令创建工作树并核对结果，不启动工作流')
     .option('--cwd <path>', '来源工作区目录', '.')
     .option(
       '--path <path>',

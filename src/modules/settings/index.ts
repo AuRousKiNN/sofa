@@ -49,7 +49,7 @@ export interface Configuration {
   maxRepairRounds: number;
   protectedPaths: string[];
   worktree?: {
-    afterCreate?: { command: string; args: string[] };
+    create?: { command: string; args: string[] };
   };
 }
 function object(value: unknown, at: string): Record<string, unknown> {
@@ -184,17 +184,27 @@ export function loadConfiguration(directory: string): Configuration {
     let worktree: Configuration['worktree'];
     if (raw.worktree !== undefined) {
       const item = object(raw.worktree, 'worktree');
-      keys(item, ['afterCreate'], 'worktree');
+      keys(item, ['create'], 'worktree');
       worktree = {};
-      if (item.afterCreate !== undefined) {
-        const command = object(item.afterCreate, 'worktree.afterCreate');
-        keys(command, ['command', 'args'], 'worktree.afterCreate');
-        worktree.afterCreate = {
-          command: text(command.command, 'worktree.afterCreate.command'),
-          args: strings(
-            command.args === undefined ? [] : command.args,
-            'worktree.afterCreate.args',
-          ),
+      if (item.create !== undefined) {
+        const command = object(item.create, 'worktree.create');
+        keys(command, ['command', 'args'], 'worktree.create');
+        const args = strings(command.args, 'worktree.create.args');
+        for (const placeholder of ['{branch}', '{path}'])
+          if (args.filter((arg) => arg === placeholder).length !== 1)
+            throw new InputError(
+              `worktree.create.args 必须包含一次完整的 ${placeholder}`,
+            );
+        for (const arg of args)
+          if (
+            arg !== '{branch}' &&
+            arg !== '{path}' &&
+            /\{[A-Za-z_][A-Za-z0-9_-]*/.test(arg)
+          )
+            throw new InputError(`worktree.create.args 包含无效占位符：${arg}`);
+        worktree.create = {
+          command: text(command.command, 'worktree.create.command'),
+          args,
         };
       }
     }
