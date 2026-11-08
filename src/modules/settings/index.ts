@@ -297,6 +297,18 @@ export function setupConfiguration(directory: string): { path: string } {
     const configuration = {
       version: 1,
       project: null,
+      worktree: {
+        create: {
+          command: 'node',
+          args: [
+            '-e',
+            'console.error("请先配置 sofa.json 中的 worktree.create 项目工作树创建命令"); process.exit(1)',
+            '--',
+            '{branch}',
+            '{path}',
+          ],
+        },
+      },
       defaults: {
         model: 'gpt-6.1-sol',
         reasoningEffort: 'medium',

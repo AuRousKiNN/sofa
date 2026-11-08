@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import {
   array,
   builder,
+  buildSteps,
   cli,
   config,
   issue,
@@ -543,8 +544,10 @@ await test(
   'web 默认本机监听，通过 HTTP 查询真实运行及基础详情',
   { timeout: 15000 },
   async (t) => {
-    const f = setup(t, []);
-    const run = f.run('quality');
+    const f = setup(t, [
+      { role: 'scout', output: { summary: '调查', findings: [] } },
+    ]);
+    const run = f.run('scout', '调查');
     assert.equal(run.code, 0, run.stderr);
     const web = await startWeb(t, f);
     assert.match(web.url, /^http:\/\/127\.0\.0\.1:\d+$/);
@@ -555,7 +558,7 @@ await test(
     assert.equal(list.data.total, 1);
     const summary = object(array(list.data.runs)[0]);
     assert.equal(summary.id, run.data.runId);
-    assert.equal(summary.workflow, 'quality');
+    assert.equal(summary.workflow, 'scout');
     assert.equal(summary.status, 'completed');
     assert.equal(summary.acceptance, 'unknown');
     assert.equal(summary.usage, null);
@@ -586,13 +589,20 @@ await test(
   'web 超过十条跨 checkout 运行按倒序分页并筛选，拒绝无效查询',
   { timeout: 30000 },
   async (t) => {
-    const f = setup(t, []),
-      other = setup(t, []);
+    const f = setup(
+      t,
+      Array.from({ length: 12 }, () => ({
+        role: 'scout',
+        output: { summary: '调查', findings: [] },
+      })),
+    );
+    const other = setup(t, []);
     const ids: unknown[] = [],
       filtered: unknown[] = [];
     for (let i = 0; i < 12; i++) {
       const run = f.run(
-        'quality',
+        'scout',
+        '调查',
         '--cwd',
         i % 2 === 0 ? f.checkout : other.checkout,
       );
@@ -699,7 +709,9 @@ await test(
   'web 缺库不创建资料，执行建立数据库后同一服务可查询',
   { timeout: 15000 },
   async (t) => {
-    const f = setup(t, []);
+    const f = setup(t, [
+      { role: 'scout', output: { summary: '调查', findings: [] } },
+    ]);
     const before = [snapshot(f.home), snapshot(f.checkout)];
     assert.deepEqual(f.run('runs').raw, []);
     assert.equal(f.run('show', 'missing').code, 2);
@@ -710,7 +722,7 @@ await test(
     assert.equal(object(missing.data.error).code, 'history_unavailable');
     assert.equal((await web.get('/api/runs/missing')).status, 503);
     assert.deepEqual([snapshot(f.home), snapshot(f.checkout)], before);
-    const run = f.run('quality');
+    const run = f.run('scout', '调查');
     assert.equal(run.code, 0, run.stderr);
     assert.equal((await web.get('/api/runs')).data.total, 1);
   },
@@ -719,8 +731,11 @@ await test(
   'web 查询和停止保持文件不变，读取与 SQLite 写事务及 CLI 查询并行',
   { timeout: 15000 },
   async (t) => {
-    const f = setup(t, []);
-    const run = f.run('quality');
+    const f = setup(t, [
+      { role: 'scout', output: { summary: '调查', findings: [] } },
+      { role: 'scout', output: { summary: '调查', findings: [] } },
+    ]);
+    const run = f.run('scout', '调查');
     assert.equal(run.code, 0, run.stderr);
     const before = [snapshot(f.home), snapshot(f.checkout)];
     const web = await startWeb(t, f);
@@ -760,7 +775,7 @@ await test(
     await web.ended;
     assert.deepEqual([snapshot(f.home), snapshot(f.checkout)], before);
     // 同一个端口可以重新绑定，且服务停止后工作流仍能执行和保留新运行。
-    assert.equal(f.run('quality').code, 0);
+    assert.equal(f.run('scout', '调查').code, 0);
     const restarted = await startWeb(t, f, new URL(web.url).port);
     assert.equal((await restarted.get('/api/runs')).data.total, 2);
   },
@@ -797,7 +812,8 @@ await test(
   'web 独立停止及重启，工作流保持执行并可读取离线期间完成结果',
   { timeout: 15000 },
   async (t) => {
-    const f = setup(t, []);
+    const f = setup(t, buildSteps());
+    const release = join(f.root, 'release');
     config(f, {
       quality: [
         {
@@ -805,30 +821,36 @@ await test(
           command: process.execPath,
           args: [
             '-e',
-            "const fs = require('node:fs'); const timer = setInterval(() => { if (fs.existsSync('release')) { clearInterval(timer); console.log('已完成'); } }, 20)",
+            "const fs = require('node:fs'); const timer = setInterval(() => { if (fs.existsSync(process.argv[1])) { clearInterval(timer); console.log('已完成'); } }, 20)",
+            release,
           ],
         },
       ],
     });
-    const { child, ended } = await startWaitingWorkflow(t, f, ['quality']);
+    const { child, ended } = await startWaitingWorkflow(t, f, [
+      'build',
+      '实施任务',
+    ]);
     const web = await startWeb(t, f);
     const active = object(array((await web.get('/api/runs')).data.runs)[0]);
     assert.equal(active.status, 'running');
     assert.equal(active.endedAt, null);
     assert.equal(active.acceptance, 'unknown');
-    assert.equal(active.usage, null);
     assert.equal(object(active.stageProgress).running, 1);
     web.child.kill('SIGINT');
     await web.ended;
     assert.equal(web.child.exitCode, 130);
     assert.equal(child.exitCode, null);
-    writeFileSync(join(f.checkout, 'release'), '继续');
+    writeFileSync(release, '继续');
     await ended;
     assert.equal(child.exitCode, 0);
     const restarted = await startWeb(t, f, new URL(web.url).port);
     const completed = await restarted.get(`/api/runs/${String(active.id)}`);
     assert.equal(completed.data.status, 'completed');
-    assert.equal(object(completed.data.result).passed, true);
+    assert.equal(
+      object(stages(completed.data, 'quality')[0]?.result).passed,
+      true,
+    );
   },
 );
 await test(
@@ -853,6 +875,7 @@ await test(
           output: builder('实现', '实现功能'),
         },
         { role: 'reviewer', output: review(false) },
+        { role: 'builder', output: builder('完成', '实现功能') },
       ],
       0,
     );
@@ -871,7 +894,9 @@ await test(
         },
       ],
     });
-    const crashed = f.run('quality');
+    f.git('add', 'sofa.json');
+    f.git('commit', '-qm', '配置崩溃检查');
+    const crashed = f.run('build', '实施任务');
     assert.equal(crashed.code, null);
     const web = await startWeb(t, f);
     const list = array((await web.get('/api/runs')).data.runs).map(object);
@@ -903,7 +928,7 @@ await test(
   async (t) => {
     const f = setup(t, []);
     config(f, { quality: [] });
-    assert.equal(f.run('quality').code, 2);
+    assert.equal(f.run('scout', '调查').code, 2);
     const before = [snapshot(f.home), snapshot(f.checkout)];
     const web = await startWeb(t, f);
     assert.deepEqual((await web.get('/api/projects')).data.projects, []);
@@ -993,30 +1018,28 @@ await test(
 );
 
 await test('web 日志按命令和字节范围读取，与 CLI 输出一致', async (t) => {
-  const f = setup(t, []);
-  writeFileSync(
-    join(f.checkout, 'sofa.json'),
-    JSON.stringify({
-      version: 1,
-      quality: [
-        {
-          name: '日志检查',
-          command: process.execPath,
-          args: [
-            '-e',
-            'process.stdout.write("abcdef");process.stderr.write("failure")',
-          ],
-        },
-      ],
-    }),
-  );
-  const run = f.run('quality');
+  const f = setup(t, buildSteps());
+  config(f, {
+    quality: [
+      {
+        name: '日志检查',
+        command: process.execPath,
+        args: [
+          '-e',
+          'process.stdout.write("abcdef");process.stderr.write("failure")',
+        ],
+      },
+    ],
+  });
+  const run = f.run('build', '实施任务');
   assert.equal(run.code, 0, run.stderr);
   const web = await startWeb(t, f);
   const path = `/api/runs/${String(run.data.runId)}`;
   const logs = await web.get(`${path}/logs`);
   assert.equal(logs.status, 200);
-  const command = object(array(logs.data.commands)[0]);
+  const command = array(logs.data.commands)
+    .map(object)
+    .find((item) => item.name === '日志检查')!;
   const query = `command=${String(command.id)}&offset=1&limit=3`;
   const chunk = await web.get(`${path}/logs?${query}`);
   assert.equal(chunk.status, 200);
@@ -1050,9 +1073,9 @@ await test('web 日志按命令和字节范围读取，与 CLI 输出一致', as
 });
 
 await test('web 与 CLI 拒绝跨运行命令、未知尝试、越界日志引用及无效范围', async (t) => {
-  const f = setup(t, []);
-  const first = f.run('quality'),
-    second = f.run('quality');
+  const f = setup(t, buildSteps(2));
+  const first = f.run('build', '实施任务'),
+    second = f.run('build', '实施任务');
   const web = await startWeb(t, f);
   const path = `/api/runs/${String(first.data.runId)}`;
   const otherPath = `/api/runs/${String(second.data.runId)}`;
@@ -1118,8 +1141,8 @@ await test('web 与 CLI 拒绝跨运行命令、未知尝试、越界日志引�
 });
 
 await test('web 拒绝 FIFO 日志且仍能响应其他查询', async (t) => {
-  const f = setup(t, []);
-  const run = f.run('quality');
+  const f = setup(t, buildSteps());
+  const run = f.run('build', '实施任务');
   const web = await startWeb(t, f);
   const path = `/api/runs/${String(run.data.runId)}`;
   const command = object(

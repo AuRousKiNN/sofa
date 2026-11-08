@@ -4,7 +4,7 @@
 
 ## 决定
 
-项目提供可脱离 SOFA 独立运行的工作树创建命令，并在来源工作区的 `sofa.json` 中以 `worktree.create.command` 和 `args` 配置调用方式。`args` 用完整的 `{branch}` 与 `{path}` 参数占位符映射项目命令原有的参数格式；SOFA 替换为请求的分支名和绝对目标路径，直接启动进程，不进行 shell 展开或字符串拼接。命令以来源工作区根目录为工作目录，不依赖 SOFA 专用环境变量，也不需要输出目标路径。缺少创建命令时，`sofa worktree create` 返回配置错误。
+项目提供可脱离 SOFA 独立运行的工作树创建命令，并在来源工作区的 `sofa.json` 中以 `worktree.create.command` 和 `args` 配置调用方式。`args` 用完整的 `{branch}` 与 `{path}` 参数占位符映射项目命令原有的参数格式；SOFA 替换为请求的分支名和绝对目标路径，直接启动进程，不进行 shell 展开或字符串拼接。命令以来源工作区根目录为工作目录，不依赖 SOFA 专用环境变量，也不需要输出目标路径。缺少创建命令时，`sofa worktree create` 返回配置错误。`sofa setup` 在模板中提供 `worktree.create` 占位命令，保留完整的分支与路径参数；占位命令输出待配置诊断并以非零退出码结束，项目接入自己的创建命令后才可使用。这样可在初始化配置中发现接入入口，同时将 Git 创建和环境准备策略保留给项目。
 
 用户仍显式执行 `sofa worktree create <branch>`，可用 `--cwd` 指定来源、`--path` 指定目标。来源 `sofa.json` 必须声明有效且非 `null` 的 `project`，即使显式指定目标路径也是如此。SOFA 沿用主工作树同级的 `<project>-worktrees/<branch>` 默认位置；相对 `--path` 以来源工作区根目录解析，`project` 含 `/` 时必须显式提供 `--path`。SOFA 将确定的绝对路径传给项目命令，并要求它在该精确位置创建工作树。
 

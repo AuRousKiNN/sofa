@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import {
   array,
   builder,
+  buildSteps,
   config,
   issue,
   object,
@@ -23,8 +24,11 @@ import {
   startWeb,
 } from './fixtures/harness.ts';
 
-await test('setup 创建完整配置、采用角色模型且待配置 quality 不会通过', async (t) => {
-  const f = setup(t, []);
+await test('setup 创建完整配置、采用角色模型且待配置 quality 和工作树命令不会通过', async (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('完成', '实现功能') },
+    ...buildSteps(),
+  ]);
   const path = join(f.checkout, 'sofa.json');
   rmSync(path);
   const result = f.run('setup');
@@ -42,6 +46,7 @@ await test('setup 创建完整配置、采用角色模型且待配置 quality �
     'quality',
     'roles',
     'version',
+    'worktree',
   ]);
   assert.deepEqual(config.defaults, {
     model: 'gpt-6.1-sol',
@@ -113,10 +118,27 @@ await test('setup 创建完整配置、采用角色模型且待配置 quality �
     assert.equal('prompt' in value, false, role);
   }
   assert.equal(loaded.quality[0]?.timeoutMs, undefined);
-  const quality = f.run('quality');
+  assert.ok(loaded.worktree?.create);
+  const target = join(f.root, '待配置工作树');
+  config.project = '模板项目';
+  writeFileSync(path, JSON.stringify(config));
+  const worktrees = f.git('worktree', 'list', '--porcelain');
+  const worktree = f.run('worktree', 'create', 'template', '--path', target);
+  assert.equal(worktree.code, 1, worktree.stderr);
+  assert.match(worktree.stderr, /请先配置 sofa.json 中的 worktree.create/);
+  assert.equal(existsSync(target), false);
+  assert.equal(f.git('worktree', 'list', '--porcelain'), worktrees);
+  assert.equal(existsSync(join(f.home, '.sofa')), false);
+  config.maxRepairRounds = 0;
+  writeFileSync(path, JSON.stringify(config));
+  f.git('add', 'sofa.json');
+  f.git('commit', '-qm', '使用模板检查');
+  const quality = f.run('build', '实施任务');
   assert.equal(quality.code, 1, quality.stderr);
   assert.equal(quality.data.status, 'completed');
-  assert.equal(object(quality.data.result).passed, false);
+  assert.equal(quality.data.acceptance, 'failed');
+  const detail = f.run('show', String(quality.data.runId)).data;
+  assert.equal(object(stages(detail, 'quality')[0]?.result).passed, false);
   config.quality = [
     {
       name: '已确认检查',
@@ -127,7 +149,9 @@ await test('setup 创建完整配置、采用角色模型且待配置 quality �
     },
   ];
   writeFileSync(path, JSON.stringify(config));
-  assert.equal(f.run('quality').code, 0);
+  f.git('add', 'sofa.json');
+  f.git('commit', '-qm', '配置实际检查');
+  assert.equal(f.run('build', '实施任务').code, 0);
 });
 
 await test('setup 支持 --cwd，拒绝覆盖文件及符号链接并诊断无效目录', (t) => {
@@ -514,7 +538,7 @@ await test('移除文档入口、目标参数与文档角色配置', (t) => {
   assert.equal(target.code, 2);
   assert.match(target.stderr, /unknown option '--target'/);
   config(f, { roles: { documenter: {} } });
-  const configured = f.run('quality');
+  const configured = f.run('scout', '调查');
   assert.equal(configured.code, 2);
   assert.match(configured.stderr, /roles.documenter 是未知字段/);
   assert.equal(f.git('rev-parse', 'HEAD'), f.base);

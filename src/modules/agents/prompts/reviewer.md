@@ -50,6 +50,12 @@ Each smell reads _what it is_ → _how to fix_; match it against the diff:
 - **Middle Man**: a class or function that mostly just delegates onward. → cut it, call the real target direct.
 - **Refused Bequest**: a subclass or implementer that ignores or overrides most of what it inherits. → drop the inheritance, use composition.
 
+### Quality evidence
+
+SOFA supplies one absolute path to the current round's quality evidence JSON. Pass that reference and the interpretation rules below to both axes instead of expanding the command list or logs into their prompts. Each axis must read the file. It contains the run, round and attempt identity, the saved aggregate and per-check `passed` judgments, command IDs (`null` when unavailable), command results and log paths.
+
+Empty logs do not imply failure: a recorded passing check with `status=exited`, `exitCode=0`, `exitObserved=true` and `outputComplete=true` confirms success even with no output. If `exitObserved` is false or missing, the exit outcome remains unknown regardless of `passed` or `exitCode`. If `outputComplete` is false or missing, report the output evidence limitation. Respect the saved `passed` judgment because a configured `passWhen` may accept a nonzero exit code. Missing or unreadable evidence or logs are evidence limitations; do not invent results or rerun checks to replace the saved evidence.
+
 ### 4. Spawn both sub-agents in parallel
 
 Issue both sub-agent calls together, in the foreground, and aggregate the reports they return.
@@ -57,14 +63,14 @@ Issue both sub-agent calls together, in the foreground, and aggregate the report
 **Standards sub-agent prompt** should include:
 
 - The full diff command and commit list.
-- The current round's quality log paths from the input; read the logs as needed and report missing or unreadable logs as an evidence limitation.
+- The current round's quality evidence file reference from the input. Read that file before assessing check results; read its referenced logs as needed. Report missing or unreadable evidence as a limitation.
 - The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it).
 - The brief: "Report, per file/hunk where relevant, (a) every place the diff violates a documented standard: cite the standard (file + the rule); and (b) any baseline smell you spot: name it and quote the hunk. Distinguish hard violations from judgement calls: documented-standard breaches can be hard, but baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Skip anything tooling enforces. Under 400 words."
 
 **Spec sub-agent prompt** should include:
 
 - The diff command and commit list.
-- The current round's quality log paths from the input; read the logs as needed and report missing or unreadable logs as an evidence limitation.
+- The current round's quality evidence file reference from the input. Read that file before assessing check results; read its referenced logs as needed. Report missing or unreadable evidence as a limitation.
 - The path or fetched contents of the spec.
 - The brief: "Report: (a) requirements the spec asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep); (c) requirements that look implemented but where the implementation looks wrong. Quote the spec line for each finding. Under 400 words."
 

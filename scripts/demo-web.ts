@@ -153,7 +153,7 @@ function seed() {
       const workflow =
         i === 7 || i === 11
           ? 'build'
-          : (['plan', 'scout', 'quality', 'build'][(i - 1) % 4] ?? 'build');
+          : (['plan', 'scout', 'build', 'build'][(i - 1) % 4] ?? 'build');
       history.start({
         runId,
         executionId,
@@ -166,15 +166,6 @@ function seed() {
         specification: null,
         config,
       });
-      if (workflow === 'quality') {
-        const stage = history.beginStage(runId, executionId, 'quality', 0);
-        history.finishStage(stage, {
-          status: 'completed',
-          result: { simulated: true, passed: true, checks: [] },
-        });
-        finish(history, runId, executionId);
-        continue;
-      }
       const roles: DemoRole[] =
         workflow === 'plan'
           ? ['planner']
@@ -182,6 +173,13 @@ function seed() {
             ? ['scout']
             : ['builder', 'reviewer'];
       for (const role of roles) {
+        if (role === 'reviewer') {
+          const stage = history.beginStage(runId, executionId, 'quality', 0);
+          history.finishStage(stage, {
+            status: 'completed',
+            result: { simulated: true, passed: true, checks: [] },
+          });
+        }
         let stage = history.beginStage(runId, executionId, role, 0);
         let result = agentRecord(role, stage.attemptId, 6);
         activity(

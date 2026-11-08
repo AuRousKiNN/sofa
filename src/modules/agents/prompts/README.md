@@ -4,7 +4,7 @@
 
 planner、decomposer、builder、reviewer 分别取自 to-spec、to-tickets、implement、code-review 的正文。SOFA 适配输入指令、直接 GitHub 发布、针对性测试、宿主检查与提交、固定审查基准和结构化结果；保留规格模板、纵向切片与 expand–contract、TDD 方法、双子 agent 审查及完整 smell baseline。
 
-reviewer 以 code-review 原文正文为基础，保留并行启动 Standards、Spec 子 agent、自包含 brief、各维度 400 词限制及分别汇总报告的流程。仅适配 SOFA 已提供的固定基准、GitHub 需求来源、空差异验收、两个 brief 中的 quality 日志引用和结构化结果；配置关闭子 agent 时，运行时将并行步骤切换为当前线程内依次审查两个维度。
+reviewer 以 code-review 原文正文为基础，保留并行启动 Standards、Spec 子 agent、自包含 brief、各维度 400 词限制及分别汇总报告的流程。仅适配 SOFA 已提供的固定基准、GitHub 需求来源、空差异验收、两个 brief 中的 quality 证据文件引用及状态解释规则和结构化结果；配置关闭子 agent 时，运行时将并行步骤切换为当前线程内依次审查两个维度。
 
 builder 附带 tdd、tests、mocking 和 codebase-design 参考资料，运行时嵌入角色指令。它们来自已安装的同源 skills；缺少 Skill 工具时仍可执行。默认角色提示词和资料随构建复制到 dist，运行时无需访问开发者的 skills 目录。配置 promptFile 在默认方法之后追加项目指令。
 

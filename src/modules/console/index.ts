@@ -26,7 +26,7 @@ export async function runCli(args: string[]): Promise<number> {
   const program = new Command()
     .name('sofa')
     .description(
-      '在已有 checkout 执行内置工作流；支持 setup、worktree、plan、decompose、plan-decompose、build、scout、quality、resume、retro、web 与全局查询',
+      '在已有 checkout 执行内置工作流；支持 setup、worktree、plan、decompose、plan-decompose、build、scout、resume、retro、web 与全局查询',
     )
     .exitOverride();
   let exitCode = 0;
@@ -97,9 +97,7 @@ export async function runCli(args: string[]): Promise<number> {
           ? 130
           : interrupted === 'SIGTERM'
             ? 143
-            : result.status === 'completed' &&
-                (!('passed' in result.result) || result.result.passed) &&
-                result.acceptance !== 'failed'
+            : result.status === 'completed' && result.acceptance !== 'failed'
               ? 0
               : 1;
     } finally {
@@ -157,11 +155,6 @@ export async function runCli(args: string[]): Promise<number> {
         if (interrupted) exitCode = interrupted === 'SIGINT' ? 130 : 143;
       }
     });
-  program
-    .command('quality')
-    .description('执行 sofa.json 中的全部质量检查')
-    .option('--cwd <path>', 'checkout 目录', '.')
-    .action((options: { cwd: string }) => launch('quality', options));
   for (const workflow of [
     'scout',
     'plan',

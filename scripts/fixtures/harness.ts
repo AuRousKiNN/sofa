@@ -184,6 +184,13 @@ export const review = (approved = true) => ({
   },
 });
 
+export function buildSteps(count = 1) {
+  return Array.from({ length: count }, () => [
+    { role: 'builder', output: builder('完成', '实现功能') },
+    { role: 'reviewer', output: review() },
+  ]).flat();
+}
+
 export function config(f: SetupResult, values: Record<string, unknown>) {
   const path = join(f.checkout, 'sofa.json');
   writeFileSync(
@@ -328,8 +335,12 @@ export async function retroReport(f: SetupResult, runId: string) {
   return object(shown.data.report);
 }
 
-export async function backgroundReady(predicate: () => boolean) {
-  for (let i = 0; i < 250; i++) {
+export async function backgroundReady(
+  predicate: () => boolean,
+  timeoutMs = 5000,
+) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
     if (predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }

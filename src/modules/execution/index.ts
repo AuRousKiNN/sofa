@@ -31,7 +31,12 @@ import {
   readHead,
   readChanges,
 } from '../commands/index.js';
-import { quality, roleWorkflow, delivery } from '../builtin/index.js';
+import {
+  isWorkflow,
+  quality,
+  roleWorkflow,
+  delivery,
+} from '../builtin/index.js';
 import type { QualityResult, Workflow, Acceptance } from '../builtin/index.js';
 
 import { callAgent, safePath } from '../agents/index.js';
@@ -60,8 +65,7 @@ export interface ExecutionSummary {
   workflow: Workflow;
   status: 'completed' | 'interrupted';
   acceptance: Acceptance;
-  result:
-    QualityResult | RoleWorkflowResult | AgentWorkflowResult | DeliveryResult;
+  result: RoleWorkflowResult | AgentWorkflowResult | DeliveryResult;
   error: string | null;
   cleanupErrors: string[];
   logs: string;
@@ -74,11 +78,6 @@ export interface ExecutionOptions {
   dataRoot: string;
   signal: AbortSignal;
   progress(message: string): void;
-}
-export function executeQuality(
-  options: ExecutionOptions,
-): Promise<ExecutionSummary> {
-  return executeWorkflow({ ...options, workflow: 'quality' });
 }
 export async function resumeWorkflow(
   options: Omit<ExecutionOptions, 'directory'> & { runId: string },
@@ -113,6 +112,7 @@ async function execute(
     request?: string;
   },
 ): Promise<ExecutionSummary> {
+  if (!isWorkflow(options.workflow)) throw new InputError('工作流不受支持');
   if (process.platform !== 'darwin' && process.platform !== 'linux')
     throw new InputError('当前支持 macOS 和 Linux');
   let checkout: string;
@@ -135,19 +135,17 @@ async function execute(
     status: 'interrupted',
     acceptance: 'unknown',
     result:
-      options.workflow === 'quality'
-        ? { passed: null, checks: [] }
-        : options.workflow === 'build'
-          ? {
-              acceptance: 'unknown',
-              reviewBase: null,
-              agents: [],
-              checks: [],
-              commits: [],
-            }
-          : options.workflow === 'plan-decompose'
-            ? { agents: [] }
-            : { agent: null },
+      options.workflow === 'build'
+        ? {
+            acceptance: 'unknown',
+            reviewBase: null,
+            agents: [],
+            checks: [],
+            commits: [],
+          }
+        : options.workflow === 'plan-decompose'
+          ? { agents: [] }
+          : { agent: null },
     error: null,
     cleanupErrors: [],
     logs: join(options.dataRoot, 'runs', runId),
@@ -197,8 +195,7 @@ async function execute(
         summary.result.acceptance = prior.acceptance;
     }
     const configuration = loadConfiguration(checkout);
-    if (options.workflow !== 'quality' && !options.request?.trim())
-      throw new InputError('请求不能为空');
+    if (!options.request?.trim()) throw new InputError('请求不能为空');
     options.signal.throwIfAborted();
     if (prior) history.resume({ runId, executionId, config: configuration });
     else
@@ -302,8 +299,7 @@ async function execute(
     }
     async function checks(round: number): Promise<QualityResult> {
       const result: QualityResult = { passed: null, checks: [] };
-      if (options.workflow === 'quality') summary.result = result;
-      else if ('commits' in summary.result)
+      if ('commits' in summary.result)
         summary.result.checks.push({ round, result });
       const completed = await runStage(
         'quality',
@@ -342,192 +338,189 @@ async function execute(
         round,
       );
       Object.assign(result, completed);
+      result.evidence = records.qualityEvidence(runId, round);
       options.progress(`检查结果：${result.passed ? '通过' : '未通过'}`);
       return result;
     }
-    if (options.workflow === 'quality') {
-      await checks(0);
-    } else {
-      let builderThreadId: string | null = null;
-      async function role<R extends RoleResult['role']>(
-        role: R,
-        input: string,
-        round: number,
-      ): Promise<Extract<RoleResult, { role: R }>> {
-        let entry: { round: number; record: AgentRecord } | undefined;
-        function observe(record: AgentRecord) {
-          stageResult = record;
-          if (stage && !stageFinished)
-            records.recordAttempt(stage.attemptId, record);
-          if ('agents' in summary.result) {
-            if (entry) entry.record = record;
-            else {
-              entry = { round, record };
-              summary.result.agents.push(entry);
-            }
-            summary.usage = summary.result.agents.map(({ round, record }) => ({
-              role: record.role,
-              round,
-              usage: record.usage,
-            }));
-          } else if ('agent' in summary.result) {
-            summary.result.agent = record;
-            summary.usage = record.usage;
+    let builderThreadId: string | null = null;
+    async function role<R extends RoleResult['role']>(
+      role: R,
+      input: string,
+      round: number,
+    ): Promise<Extract<RoleResult, { role: R }>> {
+      let entry: { round: number; record: AgentRecord } | undefined;
+      function observe(record: AgentRecord) {
+        stageResult = record;
+        if (stage && !stageFinished)
+          records.recordAttempt(stage.attemptId, record);
+        if ('agents' in summary.result) {
+          if (entry) entry.record = record;
+          else {
+            entry = { round, record };
+            summary.result.agents.push(entry);
           }
+          summary.usage = summary.result.agents.map(({ round, record }) => ({
+            role: record.role,
+            round,
+            usage: record.usage,
+          }));
+        } else if ('agent' in summary.result) {
+          summary.result.agent = record;
+          summary.usage = record.usage;
         }
-        const record = await runStage(
-          role,
-          async () => {
-            if (!stage) throw new Error('角色缺少阶段尝试');
-            const directory = join(
-              summary.logs,
-              `${role}-${round}-${stage.attemptId}`,
-            );
-            mkdirSync(directory, { mode: 0o700 });
-            const previous = saved
-              .find((item) => item.key === role && item.round === round)
-              ?.attempts.at(-1);
-            const request = previous
-              ? `${input}\n技术恢复：前次尝试中断，请从当前文件继续完成任务。${role === 'builder' && round > 0 ? `原始任务：${options.request ?? ''}。` : ''}如需诊断前次中断，查看日志目录：${summary.logs}`
-              : input;
-            const reuseBuilder = role === 'builder' && round > 0 && !previous;
-            if (reuseBuilder && !builderThreadId)
-              throw new Error('上一轮 builder 缺少会话 ID，无法继续修复');
-            const record = await callAgent({
-              checkout,
-              role,
-              request,
-              ...(reuseBuilder && builderThreadId
-                ? { resumeThreadId: builderThreadId }
-                : {}),
-              settings: configuration.roles[role] ?? configuration.defaults,
-              protectedPaths: configuration.protectedPaths,
-              directory,
-              execute: command,
-              record: observe,
-              activity: (event) => {
-                if (!stage) throw new Error('事件缺少阶段尝试');
-                records.recordEvent(stage.attemptId, event);
-              },
-            });
-            if (record.error || !record.result)
-              throw new Error(record.error ?? '角色没有完整结果');
-            return record;
-          },
-          (value) => savedAgent(value, role),
-          round,
-        );
-        observe(record);
-        // 新调用与保存结果均已按请求的 role 校验。
-        const result = record.result;
-        if (!result || result.role !== role)
-          throw new Error('角色阶段结果缺失或不匹配');
-        if (result.role === 'builder') builderThreadId = record.threadId;
-        if (result.role === 'reviewer')
-          options.progress(`审查结果：${result.approved ? '批准' : '拒绝'}`);
-        return result as Extract<RoleResult, { role: R }>;
       }
-      async function commit(key: string, message: string, round: number) {
-        function observe(result: CommitResult) {
-          stageResult = result;
-          if ('commits' in summary.result) {
-            const entry = summary.result.commits.find(
-              (entry) => entry.key === key && entry.round === round,
-            );
-            if (entry) entry.result = result;
-            else summary.result.commits.push({ key, round, result });
-          }
-        }
-        const result = await runStage(
-          key,
-          () =>
-            commitFiles(
-              checkout,
-              message,
-              command,
-              (paths) => {
-                for (const path of paths) {
-                  const absolute = safePath(checkout, path);
-                  const local = relative(checkout, absolute);
-                  if (
-                    isAbsolute(path) ||
-                    !local ||
-                    local.split('/').includes('.git') ||
-                    configuration.protectedPaths.some(
-                      (root) =>
-                        absolute === root || absolute.startsWith(`${root}/`),
-                    )
-                  )
-                    throw new Error(`提交路径无效或受保护：${path}`);
-                  try {
-                    if (!statSync(absolute).isFile())
-                      throw new Error(`提交路径不再是普通文件：${path}`);
-                  } catch (cause) {
-                    if (!(
-                      cause instanceof Error &&
-                      'code' in cause &&
-                      cause.code === 'ENOENT'
-                    ))
-                      throw cause;
-                  }
-                }
-              },
-              observe,
-            ),
-          savedCommit,
-          round,
-        );
-        observe(result);
-      }
-      if (options.workflow === 'build') {
-        // 验收已落盘的恢复固定使用已有轮次，当前配置不能重开业务修复。
-        await delivery(
-          options.workflow,
-          options.request ?? '',
-          resumeMode === 'finalize'
-            ? Math.max(0, ...saved.map((item) => item.round))
-            : configuration.maxRepairRounds,
-          {
-            enteredRound: Math.max(0, ...saved.map((item) => item.round)),
-            async reviewBase() {
-              const result = await runStage(
-                'review-base',
-                async () => ({ sha: await readHead(checkout, command) }),
-                savedReviewBase,
-              );
-              if ('reviewBase' in summary.result)
-                summary.result.reviewBase = result.sha;
-              return result.sha;
-            },
+      const record = await runStage(
+        role,
+        async () => {
+          if (!stage) throw new Error('角色缺少阶段尝试');
+          const directory = join(
+            summary.logs,
+            `${role}-${round}-${stage.attemptId}`,
+          );
+          mkdirSync(directory, { mode: 0o700 });
+          const previous = saved
+            .find((item) => item.key === role && item.round === round)
+            ?.attempts.at(-1);
+          const request = previous
+            ? `${input}\n技术恢复：前次尝试中断，请从当前文件继续完成任务。${role === 'builder' && round > 0 ? `原始任务：${options.request ?? ''}。` : ''}如需诊断前次中断，查看日志目录：${summary.logs}`
+            : input;
+          const reuseBuilder = role === 'builder' && round > 0 && !previous;
+          if (reuseBuilder && !builderThreadId)
+            throw new Error('上一轮 builder 缺少会话 ID，无法继续修复');
+          const record = await callAgent({
+            checkout,
             role,
-            checks,
-            commit,
-            async acceptance(value, round) {
-              await runStage(
-                'acceptance',
-                () => Promise.resolve({ acceptance: value }),
-                (result) => {
-                  const saved = savedAcceptance(result);
-                  if (saved.acceptance !== value)
-                    throw new Error('保存的验收结果与上游阶段不一致');
-                  return saved;
-                },
-                round,
-                value,
-              );
-              if ('acceptance' in summary.result)
-                summary.result.acceptance = value;
-              options.progress(
-                `实现验收：${value === 'passed' ? '通过' : '未通过，修复额度耗尽'}`,
-              );
+            request,
+            ...(reuseBuilder && builderThreadId
+              ? { resumeThreadId: builderThreadId }
+              : {}),
+            settings: configuration.roles[role] ?? configuration.defaults,
+            protectedPaths: configuration.protectedPaths,
+            directory,
+            execute: command,
+            record: observe,
+            activity: (event) => {
+              if (!stage) throw new Error('事件缺少阶段尝试');
+              records.recordEvent(stage.attemptId, event);
             },
-          },
-        );
-      } else {
-        await roleWorkflow(options.workflow, options.request ?? '', {
-          role: (name, input) => role(name, input, 0),
-        });
+          });
+          if (record.error || !record.result)
+            throw new Error(record.error ?? '角色没有完整结果');
+          return record;
+        },
+        (value) => savedAgent(value, role),
+        round,
+      );
+      observe(record);
+      // 新调用与保存结果均已按请求的 role 校验。
+      const result = record.result;
+      if (!result || result.role !== role)
+        throw new Error('角色阶段结果缺失或不匹配');
+      if (result.role === 'builder') builderThreadId = record.threadId;
+      if (result.role === 'reviewer')
+        options.progress(`审查结果：${result.approved ? '批准' : '拒绝'}`);
+      return result as Extract<RoleResult, { role: R }>;
+    }
+    async function commit(key: string, message: string, round: number) {
+      function observe(result: CommitResult) {
+        stageResult = result;
+        if ('commits' in summary.result) {
+          const entry = summary.result.commits.find(
+            (entry) => entry.key === key && entry.round === round,
+          );
+          if (entry) entry.result = result;
+          else summary.result.commits.push({ key, round, result });
+        }
       }
+      const result = await runStage(
+        key,
+        () =>
+          commitFiles(
+            checkout,
+            message,
+            command,
+            (paths) => {
+              for (const path of paths) {
+                const absolute = safePath(checkout, path);
+                const local = relative(checkout, absolute);
+                if (
+                  isAbsolute(path) ||
+                  !local ||
+                  local.split('/').includes('.git') ||
+                  configuration.protectedPaths.some(
+                    (root) =>
+                      absolute === root || absolute.startsWith(`${root}/`),
+                  )
+                )
+                  throw new Error(`提交路径无效或受保护：${path}`);
+                try {
+                  if (!statSync(absolute).isFile())
+                    throw new Error(`提交路径不再是普通文件：${path}`);
+                } catch (cause) {
+                  if (!(
+                    cause instanceof Error &&
+                    'code' in cause &&
+                    cause.code === 'ENOENT'
+                  ))
+                    throw cause;
+                }
+              }
+            },
+            observe,
+          ),
+        savedCommit,
+        round,
+      );
+      observe(result);
+    }
+    if (options.workflow === 'build') {
+      // 验收已落盘的恢复固定使用已有轮次，当前配置不能重开业务修复。
+      await delivery(
+        options.workflow,
+        options.request ?? '',
+        resumeMode === 'finalize'
+          ? Math.max(0, ...saved.map((item) => item.round))
+          : configuration.maxRepairRounds,
+        {
+          enteredRound: Math.max(0, ...saved.map((item) => item.round)),
+          async reviewBase() {
+            const result = await runStage(
+              'review-base',
+              async () => ({ sha: await readHead(checkout, command) }),
+              savedReviewBase,
+            );
+            if ('reviewBase' in summary.result)
+              summary.result.reviewBase = result.sha;
+            return result.sha;
+          },
+          role,
+          checks,
+          commit,
+          async acceptance(value, round) {
+            await runStage(
+              'acceptance',
+              () => Promise.resolve({ acceptance: value }),
+              (result) => {
+                const saved = savedAcceptance(result);
+                if (saved.acceptance !== value)
+                  throw new Error('保存的验收结果与上游阶段不一致');
+                return saved;
+              },
+              round,
+              value,
+            );
+            if ('acceptance' in summary.result)
+              summary.result.acceptance = value;
+            options.progress(
+              `实现验收：${value === 'passed' ? '通过' : '未通过，修复额度耗尽'}`,
+            );
+          },
+        },
+      );
+    } else {
+      await roleWorkflow(options.workflow, options.request ?? '', {
+        role: (name, input) => role(name, input, 0),
+      });
     }
     summary.status = 'completed';
   } catch (cause) {

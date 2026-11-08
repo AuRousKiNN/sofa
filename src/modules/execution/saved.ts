@@ -2,6 +2,7 @@ import { constants } from 'node:os';
 import { validateResult } from '../agents/index.js';
 import type { AgentRecord, RoleResult } from '../agents/index.js';
 import type { CommandResult, CommitResult } from '../commands/index.js';
+import { isWorkflow } from '../builtin/index.js';
 import type { QualityResult, Workflow } from '../builtin/index.js';
 import { InputError } from '../settings/index.js';
 
@@ -29,15 +30,10 @@ export function savedRequest(
   workflow: Workflow;
   request?: string;
 } {
-  if (
-    workflow !== 'quality' &&
-    workflow !== 'scout' &&
-    workflow !== 'plan' &&
-    workflow !== 'decompose' &&
-    workflow !== 'plan-decompose' &&
-    workflow !== 'build'
-  )
-    throw new InputError('历史工作流不受支持');
+  if (!isWorkflow(workflow))
+    throw new InputError(
+      `历史工作流不支持恢复：${workflow}。历史记录与日志仍可查询`,
+    );
   if (!object(value) || value.version !== 2)
     throw new InputError(
       '旧版运行合同不支持继续；历史记录与日志保留可查，请从当前工作区创建新 run',

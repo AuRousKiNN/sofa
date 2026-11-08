@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
   existsSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -24,12 +23,18 @@ import {
   openHistory,
   openHistoryReader,
 } from '../dist/modules/history/index.js';
+import * as sofa from '../dist/index.js';
 import {
-  executeQuality,
-  resumeWorkflow,
-} from '../dist/modules/execution/index.js';
-import { CheckoutBusyError } from '../dist/modules/locking/index.js';
-import { backgroundReady, setup } from './fixtures/harness.ts';
+  backgroundCli,
+  backgroundReady,
+  builder,
+  buildSteps,
+  config,
+  object,
+  review,
+  setup,
+  stages,
+} from './fixtures/harness.ts';
 
 function workspace(t: { after(fn: () => void): void }) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'sofa-project-')));
@@ -285,111 +290,128 @@ await test('History 保存项目与工作区，显式标识相同跨克隆归属
   }
 });
 
-function configure(
-  checkout: string,
-  project: string | null,
-  passWhen?: string,
-) {
-  writeFileSync(
-    join(checkout, 'sofa.json'),
-    JSON.stringify({
-      version: 1,
-      project,
-      quality: [
-        {
-          name: '检查',
-          command: process.execPath,
-          args: ['-e', 'process.exit(0)'],
-          passWhen,
-        },
-      ],
-    }),
-  );
-}
-
-await test('Execution 恢复保留原项目归属，新运行使用当前配置的归属', async (t) => {
-  const checkout = workspace(t);
+await test('独立 quality API 已移除，旧运行可查询但不可恢复', async (t) => {
   const dataRoot = workspace(t);
-  configure(checkout, '原项目', 'JSON.parse("invalid")');
-  const options = {
-    directory: checkout,
-    dataRoot,
-    signal: new AbortController().signal,
-    progress() {},
-  };
-  const original = await executeQuality(options);
-  assert.equal(original.status, 'interrupted');
-  configure(checkout, '新项目');
-  const resumed = await resumeWorkflow({ ...options, runId: original.runId });
-  assert.equal(resumed.status, 'completed', resumed.error ?? '');
-  assert.equal(resumed.runId, original.runId);
-  const fresh = await executeQuality(options);
-  assert.equal(fresh.status, 'completed', fresh.error ?? '');
-  const reader = openHistoryReader(join(dataRoot, 'sofa.db'));
+  const signal = new AbortController().signal;
+  const options = { dataRoot, signal, progress() {} };
+  assert.equal('executeQuality' in sofa, false);
+  await assert.rejects(
+    Promise.resolve(
+      Reflect.apply(sofa.executeWorkflow, undefined, [
+        { ...options, directory: dataRoot, workflow: 'quality' },
+      ]) as unknown,
+    ),
+    /工作流不受支持/,
+  );
+  const database = join(dataRoot, 'sofa.db');
+  assert.equal(existsSync(database), false);
+  legacyHistory(database);
+  await assert.rejects(
+    sofa.resumeWorkflow({ ...options, runId: 'legacy' }),
+    /历史工作流不支持恢复：quality/,
+  );
+  const reader = openHistoryReader(database);
   try {
-    const run = reader.detail(original.runId);
+    const run = reader.detail('legacy');
+    assert.equal(run?.workflow, 'quality');
+    assert.equal(run?.executions.length, 1);
+  } finally {
+    reader.close();
+  }
+});
+
+await test('Execution 恢复保留原项目归属，新运行使用当前配置的归属', (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('完成', '实现功能') },
+    { role: 'reviewer', output: review() },
+    ...buildSteps(),
+  ]);
+  const checkout = realpathSync(f.checkout);
+  config(f, {
+    project: '原项目',
+    quality: [
+      {
+        name: '检查',
+        command: process.execPath,
+        args: ['-e', ''],
+        passWhen: 'JSON.parse("invalid")',
+      },
+    ],
+  });
+  const original = f.run('build', '实施任务');
+  assert.equal(original.data.status, 'interrupted');
+  config(f, {
+    project: '新项目',
+    quality: [{ name: '检查', command: process.execPath, args: ['-e', ''] }],
+  });
+  f.git('add', 'sofa.json');
+  f.git('commit', '-qm', '更新项目配置');
+  const runId = String(original.data.runId);
+  const resumed = f.run('resume', runId);
+  assert.equal(resumed.code, 0, resumed.stderr);
+  assert.equal(resumed.data.runId, runId);
+  const fresh = f.run('build', '实施任务');
+  assert.equal(fresh.code, 0, fresh.stderr);
+  const reader = openHistoryReader(join(f.home, '.sofa', 'sofa.db'));
+  try {
+    const run = reader.detail(runId);
     assert.equal(run?.project, '原项目');
     assert.equal(run?.checkout, checkout);
     assert.equal(run?.executions.length, 2);
-    assert.equal(reader.detail(fresh.runId)?.project, '新项目');
+    assert.equal(reader.detail(String(fresh.data.runId))?.project, '新项目');
     assert.equal(reader.list(checkout).length, 2);
   } finally {
     reader.close();
   }
 });
 
-await test('Execution 未声明项目时记录真实路径，移动目录后原归属仍可查询', async (t) => {
-  const root = workspace(t);
-  const checkout = join(root, 'original');
-  const alias = join(root, 'alias');
-  const dataRoot = workspace(t);
-  mkdirSync(checkout);
-  configure(checkout, null);
-  const raw = JSON.parse(
-    readFileSync(join(checkout, 'sofa.json'), 'utf8'),
-  ) as Record<string, unknown>;
-  delete raw.project;
-  writeFileSync(join(checkout, 'sofa.json'), JSON.stringify(raw));
+await test('Execution 未声明项目时记录真实路径，移动目录后原归属仍可查询', (t) => {
+  const f = setup(t, [
+    { role: 'scout', output: { summary: '调查', findings: [] } },
+  ]);
+  const checkout = realpathSync(f.checkout);
+  const alias = join(f.root, 'alias');
   symlinkSync(checkout, alias);
-  const original = await executeQuality({
-    directory: alias,
-    dataRoot,
-    signal: new AbortController().signal,
-    progress() {},
-  });
-  assert.equal(original.status, 'completed', original.error ?? '');
+  const original = f.run('scout', '调查', '--cwd', alias);
+  assert.equal(original.code, 0, original.stderr);
+  const runId = String(original.data.runId);
   rmSync(alias);
   renameSync(checkout, checkout + '-moved');
-  const reader = openHistoryReader(join(dataRoot, 'sofa.db'));
+  const reader = openHistoryReader(join(f.home, '.sofa', 'sofa.db'));
   try {
-    assert.equal(reader.detail(original.runId)?.checkout, checkout);
-    assert.equal(reader.detail(original.runId)?.project, null);
-    assert.equal(reader.list(checkout)[0]?.id, original.runId);
+    assert.equal(reader.detail(runId)?.checkout, checkout);
+    assert.equal(reader.detail(runId)?.project, null);
+    assert.equal(reader.list(checkout)[0]?.id, runId);
   } finally {
     reader.close();
   }
 });
 
 await test('Execution 与 Locking 按工作区独占，同项目独立克隆并行且各自读取配置', async (t) => {
-  const f = setup(t, []);
+  const f = setup(
+    t,
+    [
+      { role: 'builder', output: builder('原项目实现', '实现功能') },
+      { role: 'builder', output: builder('独立克隆实现', '实现功能') },
+      { role: 'reviewer', output: review() },
+      ...buildSteps(),
+    ],
+    0,
+  );
   const checkout = realpathSync(f.checkout);
   const clone = join(f.root, 'clone');
   execFileSync('git', ['clone', '--quiet', checkout, clone], { env: f.env });
-  const dataRoot = workspace(t);
   const ready = join(f.root, 'ready');
   const release = join(f.root, 'release');
-  writeFileSync(
-    join(checkout, 'sofa.json'),
-    JSON.stringify({
-      version: 1,
-      project: '商城 项目',
-      quality: [
-        {
-          name: '等待放行',
-          command: process.execPath,
-          args: [
-            '-e',
-            `
+  config(f, {
+    project: '商城 项目',
+    quality: [
+      {
+        name: '等待放行',
+        command: process.execPath,
+        args: [
+          '-e',
+          `
       const fs = require('node:fs');
       const [ready, release] = process.argv.slice(1);
       const timer = setInterval(() => {
@@ -397,58 +419,82 @@ await test('Execution 与 Locking 按工作区独占，同项目独立克隆并�
       }, 10);
       fs.writeFileSync(ready, 'ready');
     `,
-            ready,
-            release,
-          ],
+          ready,
+          release,
+        ],
+      },
+    ],
+  });
+  const cloneConfig = join(clone, 'sofa.json');
+  writeFileSync(
+    cloneConfig,
+    JSON.stringify({
+      ...object(JSON.parse(readFileSync(cloneConfig, 'utf8'))),
+      project: '商城 项目',
+      quality: [
+        {
+          name: '检查',
+          command: process.execPath,
+          args: ['-e', ''],
+          passWhen: 'false',
         },
       ],
     }),
   );
-  configure(clone, '商城 项目', 'false');
-  const controller = new AbortController();
-  const options = {
-    directory: checkout,
-    dataRoot,
-    signal: controller.signal,
-    progress() {},
-  };
-  const running = executeQuality(options);
-  t.after(async () => {
-    controller.abort();
-    await running;
-  });
-  await backgroundReady(() => existsSync(ready));
-  const other = await executeQuality({ ...options, directory: clone });
-  assert.equal(other.status, 'completed', other.error ?? '');
-  assert.ok('passed' in other.result);
-  assert.equal(other.result.passed, false);
-  configure(checkout, '修改后的项目');
+  f.git('-C', clone, 'add', 'sofa.json');
+  f.git(
+    '-C',
+    clone,
+    '-c',
+    'user.name=SOFA Test',
+    '-c',
+    'user.email=test@example.invalid',
+    'commit',
+    '-qm',
+    '配置独立检查',
+  );
+  const running = backgroundCli(f, t, ['build', '实施任务']);
+  await backgroundReady(() => existsSync(ready), 15000);
+  const other = f.run('build', '实施任务', '--cwd', clone);
+  assert.equal(other.code, 1, other.stderr);
+  assert.equal(other.data.status, 'completed');
+  const otherRunId = String(other.data.runId);
+  const otherDetail = f.run('show', otherRunId).data;
+  assert.equal(object(stages(otherDetail, 'quality')[0]?.result).passed, false);
   const alias = join(f.root, 'alias');
   symlinkSync(checkout, alias);
-  await assert.rejects(
-    executeQuality({ ...options, directory: alias }),
-    CheckoutBusyError,
-  );
-  const reader = openHistoryReader(join(dataRoot, 'sofa.db'));
+  const competing = f.run('scout', '调查', '--cwd', alias);
+  assert.equal(competing.code, 1);
+  assert.match(competing.stderr, /checkout 正被使用/);
+  const database = join(f.home, '.sofa', 'sofa.db');
+  const reader = openHistoryReader(database);
   try {
     assert.equal(reader.list().length, 2);
     assert.equal(reader.list(checkout)[0]?.status, 'running');
-    assert.equal(reader.detail(other.runId)?.project, '商城 项目');
-    assert.equal(reader.detail(other.runId)?.checkout, realpathSync(clone));
+    assert.equal(reader.detail(otherRunId)?.project, '商城 项目');
+    assert.equal(reader.detail(otherRunId)?.checkout, realpathSync(clone));
   } finally {
     reader.close();
   }
   writeFileSync(release, 'release');
-  const completed = await running;
-  assert.equal(completed.status, 'completed', completed.error ?? '');
-  assert.ok('passed' in completed.result);
-  assert.equal(completed.result.passed, true);
-  const next = await executeQuality(options);
-  assert.equal(next.status, 'completed', next.error ?? '');
-  const after = openHistoryReader(join(dataRoot, 'sofa.db'));
+  const completed = await running.result();
+  assert.equal(completed.status, 'completed');
+  assert.equal(completed.acceptance, 'passed');
+  config(f, {
+    project: '修改后的项目',
+    quality: [{ name: '检查', command: process.execPath, args: ['-e', ''] }],
+  });
+  f.git('add', 'sofa.json');
+  f.git('commit', '-qm', '更新项目配置');
+  const next = f.run('build', '实施任务');
+  assert.equal(next.code, 0, next.stderr);
+  const after = openHistoryReader(database);
   try {
-    assert.equal(after.detail(completed.runId)?.project, '商城 项目');
-    assert.equal(after.detail(next.runId)?.project, '修改后的项目');
+    assert.equal(after.detail(String(completed.runId))?.project, '商城 项目');
+    assert.equal(
+      after.detail(String(next.data.runId))?.project,
+      '修改后的项目',
+    );
   } finally {
     after.close();
   }

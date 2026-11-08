@@ -82,7 +82,9 @@ await test('配置只接受完整且各出现一次的分支与路径占位符',
 });
 
 await test('项目命令独立可运行，CLI 从来源调用并在新树中继续工作流', (t) => {
-  const f = setup(t, []);
+  const f = setup(t, [
+    { role: 'scout', output: { summary: '调查', findings: [] } },
+  ]);
   creation(f);
   const source = realpathSync(f.checkout);
   const independent = join(f.root, '独立 工作树');
@@ -117,7 +119,7 @@ await test('项目命令独立可运行，CLI 从来源调用并在新树中继�
     },
   );
   assert.equal(existsSync(join(f.home, '.sofa')), false);
-  const run = f.run('quality', '--cwd', target);
+  const run = f.run('scout', '调查新工作树', '--cwd', target);
   assert.equal(run.code, 0, run.stderr);
   const detail = f.run('show', String(run.data.runId));
   assert.equal(detail.data.checkout, target);

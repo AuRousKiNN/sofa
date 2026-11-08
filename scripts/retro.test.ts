@@ -340,6 +340,7 @@ await test('retro CLI 保留配置快照，零建议也是报告，并复用并�
       output: '已调查完整正文，未发现需要改进之处。',
       waitForFile: 'release-retro',
     },
+    { role: 'scout', output: { summary: '调查', findings: [] } },
   ]);
   const configPath = join(f.checkout, 'sofa.json');
   const config = object(JSON.parse(readFileSync(configPath, 'utf8')));
@@ -391,7 +392,7 @@ await test('retro CLI 保留配置快照，零建议也是报告，并复用并�
   const root = join(f.home, '.sofa', 'runs', runId, 'retro');
   assert.equal(existsSync(join(root, 'protected-before.json')), false);
   // 请求进程已退出；复盘暂停时仍能取得工作区锁并完成另一运行。
-  assert.equal(f.run('quality').code, 0);
+  assert.equal(f.run('scout', '调查').code, 0);
   writeFileSync(join(f.checkout, 'README.md'), '下一次运行的新改动');
   writeFileSync(join(f.checkout, 'release-retro'), '继续');
   await waitForRetroArtifact(f, runId, 'reported');
@@ -415,7 +416,7 @@ await test('retro CLI 在工作流开始前拒绝无效配置且不生成运行'
   const config = object(JSON.parse(readFileSync(configPath, 'utf8')));
   config.roles = { retro: { promptFile: 'missing-retro.md' } };
   writeFileSync(configPath, JSON.stringify(config));
-  const result = f.run('quality');
+  const result = f.run('scout', '调查');
   assert.equal(result.code, 2, result.stderr);
   assert.match(result.stderr, /配置/);
   assert.deepEqual(f.run('runs').raw, []);
@@ -424,15 +425,17 @@ await test('retro CLI 在工作流开始前拒绝无效配置且不生成运行'
 
 await test('retro CLI 兼容旧运行、未知运行及不合资格的运行', (t) => {
   const f = setup(t, [
+    { role: 'scout', output: { summary: '调查', findings: [] } },
     { role: 'builder', output: builder('完成', '实现功能') },
     { role: 'reviewer', output: review() },
   ]);
   assert.equal(f.run('retro', 'unknown').code, 2);
   assert.match(f.run('show', 'unknown', '--retro').stderr, /运行不存在/);
-  const quality = f.run('quality');
-  assert.equal(f.run('retro', String(quality.data.runId)).code, 2);
+  const scout = f.run('scout', '调查');
+  assert.equal(scout.code, 0, scout.stderr);
+  assert.equal(f.run('retro', String(scout.data.runId)).code, 2);
   assert.equal(
-    f.run('show', String(quality.data.runId), '--retro').data.status,
+    f.run('show', String(scout.data.runId), '--retro').data.status,
     'none',
   );
   const built = f.run('build', '实施任务');
@@ -461,8 +464,10 @@ await test('retro CLI 兼容旧运行、未知运行及不合资格的运行', (
 });
 
 await test('retro CLI 忽略临时工件、优先正式报告，并具体诊断损坏与越界工件', (t) => {
-  const f = setup(t, []);
-  const run = f.run('quality');
+  const f = setup(t, [
+    { role: 'scout', output: { summary: '调查', findings: [] } },
+  ]);
+  const run = f.run('scout', '调查');
   assert.equal(run.code, 0, run.stderr);
   const runId = String(run.data.runId);
   const directory = join(f.home, '.sofa', 'runs', runId, 'retro');

@@ -4,13 +4,16 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   array,
   builder,
+  buildSteps,
   config,
   issue,
   object,
@@ -160,7 +163,7 @@ await test('build 使用 builder 消息提交实现与相关文档，固定基�
     ].sort(),
   );
 });
-await test('交付仅将本轮检查日志路径交给 reviewer，恢复沿用原检查证据', async (t) => {
+await test('交付仅引用本轮质量证据文件，空输出成功且恢复复用原证据', async (t) => {
   const f = setup(t, [
     { role: 'builder', output: builder('实现', '实现提交') },
     { role: 'reviewer', fail: true },
@@ -181,7 +184,7 @@ await test('交付仅将本轮检查日志路径交给 reviewer，恢复沿用�
       {
         name: '任意脚本检查',
         command: process.execPath,
-        args: ['-e', 'console.log("script-output")'],
+        args: ['-e', 'process.exit(0)'],
       },
     ],
   });
@@ -193,26 +196,61 @@ await test('交付仅将本轮检查日志路径交给 reviewer，恢复沿用�
   const input = String(object(stages(before, 'reviewer')[0]?.result).input);
   assert.equal(quality.passed, true);
   assert.equal(checks.length, 2);
-  const paths = checks.flatMap((check) => [check.stdout, check.stderr]);
-  assert.equal(
-    input.slice(input.indexOf('本轮 quality 日志：')),
-    [
-      '本轮 quality 日志：',
-      ...paths.map((path) => `- ${String(path)}`),
-    ].join('\n'),
+  const evidencePath = input.split('本轮 quality 记录：')[1]?.trim();
+  assert.ok(evidencePath);
+  assert.equal(evidencePath, resolve(evidencePath));
+  assert.ok(
+    evidencePath.startsWith(`${realpathSync(String(first.data.logs))}/`),
   );
+  assert.equal(
+    input.slice(input.indexOf('本轮 quality 记录：')),
+    `本轮 quality 记录：${evidencePath}`,
+  );
+  assert.doesNotMatch(
+    input,
+    /custom-output|exitObserved|任意脚本检查|自定义协议检查/,
+  );
+  const contents = readFileSync(evidencePath, 'utf8');
+  const evidenceStat = statSync(evidencePath);
+  const evidence = object(JSON.parse(contents) as unknown);
+  const qualityStage = stages(before, 'quality')[0];
+  const attempt = object(array(qualityStage?.attempts).at(-1));
+  assert.equal(evidence.runId, first.data.runId);
+  assert.equal(evidence.stageId, qualityStage?.id);
+  assert.equal(evidence.round, 0);
+  assert.equal(evidence.attemptId, attempt.id);
+  assert.equal(evidence.passed, true);
+  const evidenceChecks = array(evidence.checks).map(object);
+  assert.equal(evidenceChecks.length, checks.length);
+  for (const [index, check] of evidenceChecks.entries()) {
+    const { id, ...record } = check;
+    assert.deepEqual(record, checks[index]);
+    const command = array(attempt.commands)
+      .map(object)
+      .find((command) => command.id === id);
+    assert.ok(command);
+    assert.equal(command.stdout, check.stdout);
+    assert.equal(command.stderr, check.stderr);
+    assert.deepEqual(command.result, check.result);
+    assert.equal(object(check.result).exitObserved, true);
+    assert.equal(object(check.result).outputComplete, true);
+    assert.equal(check.passed, true);
+    assert.equal(input.includes(String(check.stdout)), false);
+    assert.equal(input.includes(String(check.stderr)), false);
+  }
+  assert.equal(object(evidenceChecks[1]?.result).exitCode, 0);
   for (const [index, check] of checks.entries()) {
     for (const stream of ['stdout', 'stderr']) {
       const path = String(check[stream]);
       assert.equal(path, resolve(path));
       assert.ok(path.startsWith(`${String(first.data.logs)}/`));
-      assert.ok(input.includes(path));
+      assert.equal(input.includes(path), false);
       assert.equal(
         readFileSync(path, 'utf8'),
         stream === 'stdout'
           ? index === 0
             ? 'custom-output\n'
-            : 'script-output\n'
+            : ''
           : index === 0
             ? 'custom-warning\n'
             : '',
@@ -235,10 +273,17 @@ await test('交付仅将本轮检查日志路径交给 reviewer，恢复沿用�
   assert.equal(array(stages(after, 'quality')[0]?.attempts).length, 1);
   const reviewer = object(stages(after, 'reviewer')[0]?.result);
   assert.ok(String(reviewer.input).startsWith(input));
+  assert.equal(readFileSync(evidencePath, 'utf8'), contents);
+  assert.equal(statSync(evidencePath).mtimeMs, evidenceStat.mtimeMs);
+  assert.equal(statSync(evidencePath).ino, evidenceStat.ino);
   assert.doesNotMatch(String(reviewer.input), /恢复时的新配置不应执行/);
   assert.match(
     String(reviewer.instructions),
-    /Standards sub-agent prompt[\s\S]*quality log paths[\s\S]*Spec sub-agent prompt[\s\S]*quality log paths/,
+    /exitObserved.*false or missing.*unknown/,
+  );
+  assert.match(
+    String(reviewer.instructions),
+    /Standards sub-agent prompt[\s\S]*quality evidence[\s\S]*Spec sub-agent prompt[\s\S]*quality evidence/,
   );
 
 });
@@ -331,16 +376,20 @@ await test('检查失败不提交或审查；下一轮提交包括失败轮次�
   for (const stage of stages(detail, 'reviewer')) {
     const input = String(object(stage.result).input);
     assert.match(input, new RegExp(f.base));
+    const evidencePath = input.split('本轮 quality 记录：')[1]?.trim();
+    assert.ok(evidencePath);
+    const evidence = object(
+      JSON.parse(readFileSync(evidencePath, 'utf8')) as unknown,
+    );
+    assert.equal(evidence.round, stage.round);
+    const qualityStage = stages(detail, 'quality').find(
+      (quality) => quality.round === stage.round,
+    );
+    assert.equal(evidence.stageId, qualityStage?.id);
     for (const quality of stages(detail, 'quality')) {
       for (const check of array(object(quality.result).checks).map(object)) {
-        assert.equal(
-          input.includes(String(check.stdout)),
-          quality.round === stage.round,
-        );
-        assert.equal(
-          input.includes(String(check.stderr)),
-          quality.round === stage.round,
-        );
+        assert.equal(input.includes(String(check.stdout)), false);
+        assert.equal(input.includes(String(check.stderr)), false);
       }
     }
   }
@@ -557,7 +606,7 @@ await test('发布得到 issue 后保护核查失败，保留结果并恢复已�
   assert.match(String(record.error), /保护/);
   assert.ok(array(f.run('logs', String(result.data.runId)).raw).length);
 });
-await test('scout 与 quality 独立入口仍可执行及查询', (t) => {
+await test('scout 可独立运行，quality 命令已移除', (t) => {
   const f = setup(t, [
     {
       role: 'scout',
@@ -570,8 +619,9 @@ await test('scout 与 quality 独立入口仍可执行及查询', (t) => {
   const scout = f.run('scout', '调查当前实现');
   assert.equal(scout.code, 0, scout.stderr);
   const quality = f.run('quality');
-  assert.equal(quality.code, 0, quality.stderr);
-  assert.equal(quality.data.acceptance, 'unknown');
+  assert.equal(quality.code, 2);
+  assert.match(quality.stderr, /unknown command 'quality'/);
+  assert.equal(array(f.run('runs').raw).length, 1);
   assert.equal(f.git('rev-parse', 'HEAD'), f.base);
 });
 await test('进入修复轮次后中断，降低上限仍完成该轮且沿用审查基准', (t) => {
@@ -659,7 +709,11 @@ await test('builder 会话恢复失败记录技术中断，不静默新建会话
 });
 
 await test('quality passWhen 覆盖退出码、读取输出且 false 后继续整组检查', (t) => {
-  const f = setup(t, []);
+  const f = setup(
+    t,
+    [{ role: 'builder', output: builder('完成', '实现功能') }, ...buildSteps()],
+    0,
+  );
   config(f, {
     quality: [
       {
@@ -685,11 +739,18 @@ await test('quality passWhen 覆盖退出码、读取输出且 false 后继续�
       },
     ],
   });
-  const run = f.run('quality');
+  const run = f.run('build', '实施任务');
   assert.equal(run.code, 1, run.stderr);
   assert.equal(run.data.status, 'completed');
-  assert.equal(object(run.data.result).passed, false);
-  assert.equal(array(object(run.data.result).checks).length, 3);
+  assert.equal(run.data.acceptance, 'failed');
+  const result = object(
+    object(array(object(run.data.result).checks)[0]).result,
+  );
+  assert.equal(result.passed, false);
+  assert.deepEqual(
+    array(result.checks).map((check) => object(check).passed),
+    [true, false, true],
+  );
   config(f, {
     quality: [
       {
@@ -700,15 +761,20 @@ await test('quality passWhen 覆盖退出码、读取输出且 false 后继续�
       },
     ],
   });
-  assert.equal(f.run('quality').code, 0);
+  f.git('add', 'sofa.json');
+  f.git('commit', '-qm', '调整检查');
+  assert.equal(f.run('build', '实施任务').code, 0);
 });
 
-await test('quality CLI 区分配置错误、求值中断及命令启动失败', (t) => {
-  const f = setup(t, []);
+await test('交付工作流区分配置错误、求值中断及命令启动失败', (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('完成', '实现功能') },
+    { role: 'builder', output: builder('完成', '实现功能') },
+  ]);
   config(f, {
     quality: [{ name: '语法', command: process.execPath, passWhen: 'result.' }],
   });
-  const invalid = f.run('quality');
+  const invalid = f.run('build', '实施任务');
   assert.equal(invalid.code, 2);
   assert.match(invalid.stderr, /passWhen/);
   config(f, {
@@ -721,9 +787,13 @@ await test('quality CLI 区分配置错误、求值中断及命令启动失败',
       },
     ],
   });
-  const interrupted = f.run('quality');
+  f.git('add', 'sofa.json');
+  f.git('commit', '-qm', '配置求值失败的检查');
+  const interrupted = f.run('build', '实施任务');
+  assert.equal(interrupted.code, 1, interrupted.stderr);
   assert.equal(interrupted.data.status, 'interrupted');
-  assert.equal(object(interrupted.data.result).passed, null);
+  const checks = array(object(interrupted.data.result).checks);
+  assert.equal(object(object(checks[0]).result).passed, null);
   config(f, {
     quality: [
       {
@@ -733,5 +803,10 @@ await test('quality CLI 区分配置错误、求值中断及命令启动失败',
       },
     ],
   });
-  assert.equal(f.run('quality').data.status, 'interrupted');
+  f.git('add', 'sofa.json');
+  f.git('commit', '-qm', '配置无法启动的检查');
+  const failed = f.run('build', '实施任务');
+  assert.equal(failed.code, 1, failed.stderr);
+  assert.equal(failed.data.status, 'interrupted');
+  assert.equal(array(object(failed.data.result).checks).length, 1);
 });

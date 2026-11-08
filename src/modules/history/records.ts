@@ -12,6 +12,7 @@ import {
 } from './schema.js';
 import { createQueries } from './queries.js';
 import { runCompletionStore } from './completion.js';
+import { writeQualityEvidence } from './quality.js';
 const now = () => new Date().toISOString();
 export function errorDetails(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
@@ -65,6 +66,55 @@ export function openHistory(path: string) {
     ...createQueries(storage, dirname(path)),
     close: storage.close,
     resumeMode: (runId: string) => storage.read(() => resumeMode(runId)),
+    qualityEvidence(runId: string, round: number): string {
+      const record = storage.read(() => {
+        const stage = db
+          .select()
+          .from(stages)
+          .where(
+            and(
+              eq(stages.runId, runId),
+              eq(stages.key, 'quality'),
+              eq(stages.round, round),
+            ),
+          )
+          .get();
+        if (!stage || stage.status !== 'completed')
+          throw new Error('质量证据需要已完成的检查阶段');
+        const attempt = db
+          .select()
+          .from(attempts)
+          .where(eq(attempts.stageId, stage.id))
+          .orderBy(desc(attempts.attempt))
+          .get();
+        if (
+          !attempt ||
+          attempt.status !== 'completed' ||
+          attempt.result !== stage.result ||
+          attempt.result === null
+        )
+          throw new Error('质量证据缺少匹配的已完成尝试');
+        const result: unknown = JSON.parse(attempt.result);
+        return {
+          runId,
+          stageId: stage.id,
+          round,
+          attemptId: attempt.id,
+          attempt: attempt.attempt,
+          result,
+          commands: db
+            .select({
+              id: commands.id,
+              stdout: commands.stdout,
+              stderr: commands.stderr,
+            })
+            .from(commands)
+            .where(eq(commands.attemptId, attempt.id))
+            .all(),
+        };
+      });
+      return writeQualityEvidence(dirname(path), record);
+    },
     recordEvent(
       attemptId: string,
       event: {
@@ -268,7 +318,6 @@ export function openHistory(path: string) {
       cleanupErrors: string[];
     }) {
       storage.transaction(() => {
-        // 独立 quality 不产生实现验收事实，检查是否通过保存在业务 result。
         db.update(runs)
           .set({
             status: input.status,

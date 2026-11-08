@@ -3,6 +3,7 @@ import type { RoleResult } from '../agents/index.js';
 import type { CheckCommand } from '../settings/index.js';
 import type { CommandResult, CommandInput } from '../commands/index.js';
 export interface QualityResult {
+  evidence?: string;
   passed: boolean | null;
   checks: {
     name: string;
@@ -115,18 +116,25 @@ function checkRepairInput(result: QualityResult): string {
 }
 
 function checkReviewInput(result: QualityResult): string {
-  return [
-    '本轮 quality 日志：',
-    ...result.checks.flatMap((check) =>
-      [check.stdout, check.stderr]
-        .filter((path) => path !== undefined)
-        .map((path) => `- ${path}`),
-    ),
-  ].join('\n');
+  if (!result.evidence) throw new Error('质量检查缺少证据文件引用');
+  return `本轮 quality 记录：${result.evidence}`;
 }
 
 export type DeliveryWorkflow = 'build';
-export type Workflow = 'quality' | RoleWorkflow | DeliveryWorkflow;
+export type Workflow = RoleWorkflow | DeliveryWorkflow;
+
+export function isWorkflow(value: string): value is Workflow {
+  switch (value) {
+    case 'scout':
+    case 'plan':
+    case 'decompose':
+    case 'plan-decompose':
+    case 'build':
+      return true;
+    default:
+      return false;
+  }
+}
 export type Acceptance = 'unknown' | 'passed' | 'failed';
 export interface DeliveryCapabilities {
   enteredRound: number;

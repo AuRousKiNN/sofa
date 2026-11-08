@@ -11,11 +11,10 @@
 | 拆分任务       | `sofa decompose "指令"`      | 规格 issue 引用和拆分要求          |
 | 实施工作       | `sofa build "指令"`          | 实施要求及相关 issue 引用          |
 | 调查问题       | `sofa scout "指令"`          | 问题及调查上下文                   |
-| 整组质量检查   | `sofa quality`               | 当前配置中的全部检查               |
 
-这些入口接受 `--cwd <path>`，默认当前目录，不向父目录搜索配置。除 quality 外，指令不能为空。规格与任务使用 GitHub issue 引用，不添加本地 `--spec`、`--ticket` 或 `--target` 参数。
+这些入口接受 `--cwd <path>`，默认当前目录，不向父目录搜索配置。工作流指令不能为空。规格与任务使用 GitHub issue 引用，不添加本地 `--spec`、`--ticket` 或 `--target` 参数。
 
-按 [调度边界](../SKILL.md#调度边界)原样传递用户指令。例如用户输入 `plan-decompose docs/local/director-design 只关注后端，不含剧本`，执行 `sofa plan-decompose "docs/local/director-design 只关注后端，不含剧本"`，保留原始路径和措辞。
+按[调度边界](../SKILL.md#调度边界)整理并传递指令。例如用户输入“用 plan-decompose 根据 docs/local/director-design 帮我规划拆分一下，只关注后端，剧本部分不用管”，执行 `sofa plan-decompose "根据 docs/local/director-design 规划并拆分后端任务，不含剧本部分"`。
 
 需求正文、GitHub 仓库及 tracker 上下文由工作流中的角色从用户引用、AGENTS.md 与 Git remote 读取。调度 agent 仅在缺少启动所需信息时向用户澄清。
 
@@ -28,7 +27,7 @@
 3. 用户要求取消时，向当前进程发送取消信号，等待 SOFA 完成收尾，再报告实际结果。
 4. 命令结束后结合摘要报告运行 ID、checkout、issue 引用、检查、提交、审查、验收及错误；中断时说明恢复命令。
 
-进度写入 stderr，最终摘要与查询结果使用 JSON。退出 0 表示满足相应工作流成功条件；1 表示未通过、技术中断或 checkout 竞争；2 表示输入或配置拒绝；取消可能返回 130 或 143。独立 quality 的 acceptance 为 unknown，应根据检查结果报告是否通过。
+进度写入 stderr，最终摘要与查询结果使用 JSON。退出 0 表示满足相应工作流成功条件；1 表示未通过、技术中断或 checkout 竞争；2 表示输入或配置拒绝；取消可能返回 130 或 143。在交付工作流中，查看 quality 阶段确认整组检查结果，查看 acceptance 确认实现验收。
 
 ## 观测与恢复
 

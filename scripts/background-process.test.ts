@@ -9,6 +9,7 @@ import {
   backgroundCli,
   backgroundReady,
   builder,
+  buildSteps,
   cli,
   config,
   object,
@@ -24,7 +25,7 @@ await test(
   '同 checkout 互斥且 SIGTERM 取消释放锁，原 run 可以恢复',
   { timeout: 15000 },
   async (t) => {
-    const f = setup(t, []);
+    const f = setup(t, buildSteps());
     config(f, {
       quality: [
         {
@@ -34,7 +35,7 @@ await test(
         },
       ],
     });
-    const child = spawn(process.execPath, [cli, 'quality'], {
+    const child = spawn(process.execPath, [cli, 'build', '实施任务'], {
       cwd: f.checkout,
       env: f.env,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -58,7 +59,7 @@ await test(
         if (progress.includes('检查 长检查')) resolve();
       });
     });
-    const competing = f.run('quality');
+    const competing = f.run('scout', '调查');
     assert.equal(competing.code, 1);
     assert.match(competing.stderr, /checkout 正被使用/);
     child.kill('SIGTERM');
