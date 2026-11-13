@@ -142,7 +142,9 @@ await test('build 使用 builder 消息提交实现与相关文档，固定基�
   assert.equal(f.git('show', 'HEAD:README.md'), '使用新功能');
   assert.equal(f.git('status', '--porcelain'), '');
   const trace = readFileSync(f.trace, 'utf8');
-  assert.match(trace, new RegExp(`git diff ${f.base}\\.\\.\\.HEAD`));
+  const head = f.git('rev-parse', 'HEAD');
+  assert.ok(trace.includes(`git diff ${f.base}...${head}`));
+  assert.ok(trace.includes(`git show --format= --name-status ${head}`));
   assert.match(trace, /Implement the work described/);
   assert.match(trace, /同时更新相关项目文档/);
   assert.match(trace, /smell baseline/);
@@ -283,7 +285,7 @@ await test('交付仅引用本轮质量证据文件，空输出成功且恢复�
   );
   assert.match(
     String(reviewer.instructions),
-    /Standards sub-agent prompt[\s\S]*quality evidence[\s\S]*Spec sub-agent prompt[\s\S]*quality evidence/,
+    /Standards brief[\s\S]*quality evidence[\s\S]*Spec brief[\s\S]*quality evidence/,
   );
 
 });
@@ -338,7 +340,7 @@ await test('检查失败不提交或审查；下一轮提交包括失败轮次�
       },
     ],
   });
-  const result = f.run('build', `实施 ${issue.url}`);
+  const result = f.run('build', '--issue', issue.url, '限制在当前范围');
   assert.equal(result.code, 1, result.stderr);
   assert.equal(result.data.status, 'completed');
   assert.equal(result.data.acceptance, 'failed');
@@ -373,6 +375,14 @@ await test('检查失败不提交或审查；下一轮提交包括失败轮次�
     [1, 2],
   );
   assert.equal(stages(detail, 'quality').length, 3);
+  for (const stage of [
+    ...stages(detail, 'builder'),
+    ...stages(detail, 'reviewer'),
+  ]) {
+    const input = String(object(stage.result).input);
+    assert.ok(input.includes(`显式需求引用：${issue.url}`), input);
+    assert.ok(input.includes('限制在当前范围'), input);
+  }
   for (const stage of stages(detail, 'reviewer')) {
     const input = String(object(stage.result).input);
     assert.match(input, new RegExp(f.base));
@@ -426,6 +436,47 @@ await test('提交失败恢复复用 builder 消息和检查，通过后才调�
   );
   assert.equal(object(resumed.data.result).reviewBase, f.base);
 });
+await test('仅用本地 Issue 启动 build，恢复仍交接原需求引用', (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('已有实现', '检查已有实现') },
+    { role: 'reviewer', fail: true },
+    { role: 'reviewer', output: review() },
+  ]);
+  const path = ' 需求.md ';
+  writeFileSync(join(f.checkout, path), '需求正文');
+  f.git('add', '--', path);
+  f.git('commit', '-qm', '准备需求文件');
+  const first = f.run('build', '--issue', path);
+  assert.equal(first.data.status, 'interrupted', first.stderr);
+  const id = String(first.data.runId);
+  const resumed = f.run('resume', id);
+  assert.equal(resumed.code, 0, resumed.stderr);
+  const detail = f.run('show', id).data;
+  for (const role of ['builder', 'reviewer']) {
+    const input = String(object(stages(detail, role)[0]?.result).input);
+    assert.ok(input.includes(join(realpathSync(f.checkout), path)), input);
+  }
+});
+
+await test('待审版本与恢复时 HEAD 不一致，拒绝启动 reviewer', (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('已有实现', '检查已有实现') },
+    { role: 'reviewer', fail: true },
+    { role: 'reviewer', output: review() },
+  ]);
+  const first = f.run('build', '检查已有实现');
+  assert.equal(first.data.status, 'interrupted', first.stderr);
+  const id = String(first.data.runId);
+  f.git('commit', '--allow-empty', '-qm', '外部提交');
+  const current = f.git('rev-parse', 'HEAD');
+  const resumed = f.run('resume', id);
+  assert.equal(resumed.data.status, 'interrupted', resumed.stderr);
+  assert.ok(String(resumed.data.error).includes(f.base));
+  assert.ok(String(resumed.data.error).includes(current));
+  const detail = f.run('show', id).data;
+  assert.equal(stages(detail, 'reviewer')[0]?.status, 'interrupted');
+});
+
 await test('实现提交后 reviewer 中断，恢复保留最初基准并使用当前角色配置', async (t) => {
   const f = setup(t, [
     {

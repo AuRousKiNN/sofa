@@ -43,7 +43,7 @@ export async function runCli(args: string[]): Promise<number> {
   }
   async function launch(
     workflow: Parameters<typeof executeWorkflow>[0]['workflow'] | 'resume',
-    options: { cwd: string },
+    options: { cwd: string; issue?: string },
     request?: string,
   ) {
     const controller = new AbortController();
@@ -69,6 +69,7 @@ export async function runCli(args: string[]): Promise<number> {
               directory: options.cwd,
               workflow,
               ...(request === undefined ? {} : { request }),
+              ...(options.issue === undefined ? {} : { issue: options.issue }),
               ...common,
             });
       // execution 返回 completed 时，build 的全部资源与成功收尾记录已处理完毕。
@@ -180,11 +181,16 @@ export async function runCli(args: string[]): Promise<number> {
   }
   program
     .command('build')
-    .argument('<request>', '实施指令及相关 GitHub issue 引用')
+    .argument('[request]', '实施指令或附加约束')
     .description('按规格实现、检查、审查和有限修复，完成实现本地提交')
     .option('--cwd <path>', 'checkout 目录', '.')
-    .action((request: string, options: { cwd: string }) =>
-      launch('build', options, request),
+    .option(
+      '--issue <reference>',
+      '需求引用，Issue URL 或相对 checkout 的文件路径',
+    )
+    .action(
+      (request: string | undefined, options: { cwd: string; issue?: string }) =>
+        launch('build', options, request),
     );
   program
     .command('resume')

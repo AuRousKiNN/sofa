@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import type { CommandInput, CommandResult } from './types.js';
 export type CommitResult =
-  | { status: 'unchanged'; files: string[] }
+  | { status: 'unchanged'; files: string[]; head?: string }
   | { status: 'committed'; files: string[]; commit: string | null };
 type GitCommand = (
   input: CommandInput,
@@ -84,10 +84,15 @@ export async function commitFiles(
       await git(['commit', '-m', message]);
       result = { status: 'committed', files, commit: null };
       observe(result);
-      const head = await git(['rev-parse', 'HEAD']);
-      result = { status: 'committed', files, commit: head.text };
+      result = {
+        status: 'committed',
+        files,
+        commit: await readHead(checkout, execute),
+      };
     }
   }
+  if (result.status === 'unchanged')
+    result.head = await readHead(checkout, execute);
   observe(result);
   return result;
 }
@@ -109,7 +114,7 @@ export async function readHead(
     result.exitCode !== 0 ||
     result.cleanupErrors.length
   )
-    throw new Error('无法取得实施前的 Git HEAD');
+    throw new Error('无法取得 Git HEAD');
   const head = readFileSync(stdout, 'utf8').trim();
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head))
     throw new Error('Git HEAD 不是 commit SHA');

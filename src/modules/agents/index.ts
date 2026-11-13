@@ -7,7 +7,7 @@ import {
 } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { promptFile, promptsDirectory } from '../assets/index.js';
+import { promptFile } from '../assets/index.js';
 import type {
   CommandInput,
   CommandInteraction,
@@ -73,25 +73,14 @@ const duties: Record<Role, string> = {
 };
 function referenceInstructions(role: Role, subagents: boolean): string {
   const prompt = readFileSync(promptFile(`${role}.md`), 'utf8');
-  if (role === 'reviewer' && !subagents)
-    return prompt
-      .replace(
-        "Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings.",
-        'Review both axes independently in the current thread and aggregate their findings.',
-      )
-      .replace(
-        '### 4. Spawn both sub-agents in parallel',
-        '### 4. Review both axes in the current thread',
-      )
-      .replace(
-        'Issue both sub-agent calls together, in the foreground, and aggregate the reports they return.',
-        'Complete the Standards review and then the Spec review in the current thread using the separate briefs below. Keep their findings independent and aggregate both reports. Subagents are disabled.',
-      )
-      .replaceAll('sub-agent prompt', 'review brief')
-      .replace(
-        '(the sub-agent has no other access to it)',
-        '(use the full baseline in the Standards review)',
-      );
+  if (role === 'reviewer')
+    return [
+      prompt,
+      subagents
+        ? 'Start the Standards and Spec sub-agents together, then aggregate their reports.'
+        : 'Complete the Standards review and then the Spec review in the current thread using the separate briefs.',
+      `Bundled smell baseline: ${promptFile('smell-baseline.md')}`,
+    ].join('\n\n');
   if (role === 'retro')
     return [
       '执行以下 retro 和 writing-for-agents skills；两份正文已加载，直接执行。指定会话见输入。',
@@ -101,15 +90,12 @@ function referenceInstructions(role: Role, subagents: boolean): string {
   if (role !== 'builder') return prompt;
   return [
     prompt,
-    `以下内嵌技能及引用资料随 SOFA 发布；没有 Skill 工具时直接按这些资料执行。在输入 issue 已确认的测试边界使用 TDD，不重复请求确认。相对参考链接以此目录解析：${promptsDirectory()}`,
-    ...['tdd.md', 'tests.md', 'mocking.md', 'codebase-design.md'].map(
-      (name) => `参考资料 ${name}:\n${readFileSync(promptFile(name), 'utf8')}`,
-    ),
+    `使用 TDD 时读取 ${promptFile('tdd.md')}。设计测试时按需查阅 ${promptFile('tests.md')}，选择测试替身时查阅 ${promptFile('mocking.md')}，设计接口或测试边界时查阅 ${promptFile('codebase-design.md')}。`,
   ].join('\n\n');
 }
 function subagentInstructions(role: Role, enabled: boolean): string {
   if (!enabled)
-    return '子 agent 能力已关闭，在当前线程完成任务；内嵌参考资料及项目提示词中的委派步骤均在当前线程执行，不创建或调用子 agent。';
+    return '子 agent 能力已关闭，在当前线程完成任务；角色参考资料及项目提示词中的委派步骤均在当前线程执行，不创建或调用子 agent。';
   if (role === 'scout')
     return '可以使用 Codex 原生子 agent，同时调查不同线索或目录。给每个子 agent 一项自包含的只读调查任务，要求返回发现和依据；不显式指定子 agent 的模型或推理强度，沿用 Codex 的配置。等待所有已创建的子 agent 汇报后，再综合结果并返回最终 JSON。子任务失败或无法提供证据时，明确说明调查缺口。如果几次搜索就能解决问题，直接在当前线程完成，无需委派。';
   return '可以按任务需要使用 Codex 原生子 agent；当前角色负责综合委派结果并返回最终报告。具体角色、模型、权限、并发和生命周期由 Codex 配置及运行时管理。';
@@ -145,7 +131,7 @@ export async function callAgent(options: {
           `你是 SOFA 的 ${options.role}。${duties[options.role]}`,
           referenceInstructions(options.role, subagents),
           subagentInstructions(options.role, subagents),
-          '规格与任务以 GitHub issue 为唯一权威来源。目标仓库和 tracker 约定从输入指令、checkout 的 AGENTS.md 及 Git remote 获取；使用已有 GitHub 登录，默认标签 ready-for-agent。GitHub 发布后的核对补齐、issue 关闭与远端交付由外部调度 agent 负责。',
+          '生成规格、拆分任务和维护 issue 时以 GitHub issue 为唯一权威来源。目标仓库和 tracker 约定从输入指令、checkout 的 AGENTS.md 及 Git remote 获取；使用已有 GitHub 登录，默认标签 ready-for-agent。GitHub 发布后的核对补齐、issue 关闭与远端交付由外部调度 agent 负责。',
           '不要执行 Git 暂存、提交、推送等操作；提交由宿主完成。保持用户已有改动。',
           `固定保护路径不可修改、删除或在目录中新增。存在冲突请明确报告。\n${options.protectedPaths.length ? options.protectedPaths.map((path) => `- ${path}`).join('\n') : '未配置固定保护路径。'}`,
           `最终回复必须符合此 JSON 结构：${contracts[options.role]}。文件路径相对 checkout。`,

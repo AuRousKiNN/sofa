@@ -1,7 +1,11 @@
 import { compilePassWhen } from '../settings/index.js';
 import type { RoleResult } from '../agents/index.js';
 import type { CheckCommand } from '../settings/index.js';
-import type { CommandResult, CommandInput } from '../commands/index.js';
+import type {
+  CommandResult,
+  CommandInput,
+  CommitResult,
+} from '../commands/index.js';
 export interface QualityResult {
   evidence?: string;
   passed: boolean | null;
@@ -143,21 +147,26 @@ export interface DeliveryCapabilities {
     role: R,
     input: string,
     round: number,
+    reviewHead?: string,
   ): Promise<Extract<RoleResult, { role: R }>>;
   checks(round: number): Promise<QualityResult>;
-  commit(key: string, message: string, round: number): Promise<void>;
+  commit(key: string, message: string, round: number): Promise<CommitResult>;
   acceptance(value: 'passed' | 'failed', round: number): Promise<void>;
 }
-/** 两个交付入口共用业务循环；每次回调完成表示该阶段事实已保存。 */
+/** 交付业务循环；每次回调完成表示该阶段事实已保存。 */
 export async function delivery(
-  workflow: DeliveryWorkflow,
-  request: string,
+  request: { text: string; issue: string | undefined },
   maxRepairRounds: number,
   capabilities: DeliveryCapabilities,
 ): Promise<void> {
-  const planning: Extract<RoleResult, { role: 'planner' }> | null = null;
   const reviewBase = await capabilities.reviewBase();
-  const specification = planning?.issue ?? null;
+  const issue = request.issue;
+  const task = issue
+    ? [
+        `显式需求引用：${issue}`,
+        ...(request.text.trim() ? [`附加实施约束：\n${request.text}`] : []),
+      ].join('\n')
+    : request.text;
   let feedback: {
     checks: QualityResult;
     review: Extract<RoleResult, { role: 'reviewer' }> | null;
@@ -171,20 +180,43 @@ export async function delivery(
       ? feedback.review
         ? `请根据以下 Standards 和 Spec 两个维度的审查报告修复问题。\n\n## Standards\n\n${feedback.review.standards.report}\n\n## Spec\n\n${feedback.review.spec.report}`
         : checkRepairInput(feedback.checks)
-      : `读取需求与当前工作区，完成初次实现。\n任务：\n${specification ? `实施规格 issue ${specification.url}` : request}`;
-    const implementation = await capabilities.role('builder', input, round);
+      : '读取需求与当前工作区，完成初次实现。';
+    const implementation = await capabilities.role(
+      'builder',
+      feedback && !issue ? input : `${input}\n\n任务：\n${task}`,
+      round,
+    );
     const checks = await capabilities.checks(round);
     let review: Extract<RoleResult, { role: 'reviewer' }> | null = null;
     if (checks.passed) {
-      await capabilities.commit(
+      const commit = await capabilities.commit(
         'implementation-commit',
         implementation.commitMessage,
         round,
       );
+      // 旧运行的已完成提交阶段可能没有保存待审 SHA。
+      const reviewHead =
+        (commit.status === 'committed' ? commit.commit : commit.head) ??
+        undefined;
+      const target = reviewHead ?? 'HEAD';
       review = await capabilities.role(
         'reviewer',
-        `按 code-review 方法分别审查 Standards 和 Spec。\n固定审查基准：${reviewBase}\n差异命令：git diff ${reviewBase}...HEAD\n提交列表命令：git log ${reviewBase}..HEAD --oneline\n需求来源：\n${specification ? `规格 issue：${specification.url}` : request}\n\n${checkReviewInput(checks)}`,
+        [
+          '按 code-review 方法分别审查 Standards 和 Spec。',
+          `固定审查基准：${reviewBase}`,
+          `本轮待审版本：${target}`,
+          `差异命令：git diff ${reviewBase}...${target}`,
+          `提交列表命令：git log ${reviewBase}..${target} --oneline`,
+          ...(commit.status === 'committed' && commit.commit
+            ? [
+                `本轮新提交的文件清单：git show --format= --name-status ${commit.commit}`,
+              ]
+            : []),
+          `需求来源：\n${task}\n`,
+          checkReviewInput(checks),
+        ].join('\n'),
         round,
+        reviewHead,
       );
     }
     if (checks.passed && review?.approved) {

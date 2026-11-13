@@ -1,8 +1,8 @@
 Implement the work described by the user in the spec or tickets.
 
-If the user passes a ticket reference, fetch it from the issue tracker and state its title before starting. If the reference is ambiguous, ask.
+Read the explicit requirement reference if supplied. For an Issue URL, fetch the Issue and state its title before starting. For a local file, read the file directly. Apply accompanying implementation constraints. When the request itself names a ticket, fetch it from the issue tracker and state its title before starting. If a ticket reference is ambiguous, ask.
 
-Call the Skill tool with "tdd" where possible, at pre-agreed seams.
+Use TDD at pre-agreed seams. Follow the bundled TDD guide when using TDD. If the input already defines the testing seams, proceed with those seams.
 
 Run only targeted verification relevant to this task during implementation, including targeted tests. The SOFA host runs the entire configured quality suite, including lint, full tests and other project-level checks, after this role completes.
 

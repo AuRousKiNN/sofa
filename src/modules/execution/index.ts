@@ -101,6 +101,7 @@ export function executeWorkflow(
   options: ExecutionOptions & {
     workflow: Workflow;
     request?: string;
+    issue?: string;
   },
 ): Promise<ExecutionSummary> {
   return execute(options);
@@ -110,6 +111,7 @@ async function execute(
     workflow: Workflow;
     resumeRunId?: string;
     request?: string;
+    issue?: string;
   },
 ): Promise<ExecutionSummary> {
   if (!isWorkflow(options.workflow)) throw new InputError('工作流不受支持');
@@ -121,6 +123,18 @@ async function execute(
   } catch (cause) {
     throw new InputError(`checkout 不可用：${options.directory}`, { cause });
   }
+  const reference = options.issue;
+  if (
+    reference !== undefined &&
+    (!reference.trim() || options.workflow !== 'build')
+  )
+    throw new InputError('只有 build 接受非空的 --issue 需求引用');
+  const issue =
+    reference &&
+    (/^https?:\/\//i.test(reference)
+      ? reference
+      : resolve(checkout, reference));
+  if (!issue && !options.request?.trim()) throw new InputError('请求不能为空');
   if (options.resumeRunId && checkout !== options.directory)
     throw new InputError('原 checkout 路径已改变，请创建新 run');
   const release = acquireCheckout(checkout, options.dataRoot);
@@ -195,7 +209,6 @@ async function execute(
         summary.result.acceptance = prior.acceptance;
     }
     const configuration = loadConfiguration(checkout);
-    if (!options.request?.trim()) throw new InputError('请求不能为空');
     options.signal.throwIfAborted();
     if (prior) history.resume({ runId, executionId, config: configuration });
     else
@@ -208,6 +221,7 @@ async function execute(
         request: {
           version: 2,
           text: options.request ?? null,
+          ...(issue ? { issue } : {}),
         },
         specification: null,
         config: configuration,
@@ -342,11 +356,17 @@ async function execute(
       options.progress(`检查结果：${result.passed ? '通过' : '未通过'}`);
       return result;
     }
+    async function verifyReviewHead(expected: string): Promise<void> {
+      const head = await readHead(checkout, command);
+      if (head !== expected)
+        throw new Error(`待审提交 ${expected} 与当前 HEAD ${head} 不一致`);
+    }
     let builderThreadId: string | null = null;
     async function role<R extends RoleResult['role']>(
       role: R,
       input: string,
       round: number,
+      reviewHead?: string,
     ): Promise<Extract<RoleResult, { role: R }>> {
       let entry: { round: number; record: AgentRecord } | undefined;
       function observe(record: AgentRecord) {
@@ -373,6 +393,7 @@ async function execute(
         role,
         async () => {
           if (!stage) throw new Error('角色缺少阶段尝试');
+          if (reviewHead) await verifyReviewHead(reviewHead);
           const directory = join(
             summary.logs,
             `${role}-${round}-${stage.attemptId}`,
@@ -434,8 +455,22 @@ async function execute(
       }
       const result = await runStage(
         key,
-        () =>
-          commitFiles(
+        async () => {
+          const previous = saved.find(
+            (item) => item.key === key && item.round === round,
+          );
+          // 中断前已记录候选版本时，保留该版本和本轮提交身份。
+          if (previous?.status === 'interrupted' && previous.result != null) {
+            const recorded = savedCommit(previous.result);
+            const head =
+              recorded.status === 'committed' ? recorded.commit : recorded.head;
+            if (head) {
+              observe(recorded);
+              await verifyReviewHead(head);
+              return recorded;
+            }
+          }
+          return commitFiles(
             checkout,
             message,
             command,
@@ -467,17 +502,19 @@ async function execute(
               }
             },
             observe,
-          ),
+          );
+        },
         savedCommit,
         round,
       );
       observe(result);
+      return result;
     }
     if (options.workflow === 'build') {
       // 验收已落盘的恢复固定使用已有轮次，当前配置不能重开业务修复。
       await delivery(
         options.workflow,
-        options.request ?? '',
+        { text: options.request ?? '', issue },
         resumeMode === 'finalize'
           ? Math.max(0, ...saved.map((item) => item.round))
           : configuration.maxRepairRounds,

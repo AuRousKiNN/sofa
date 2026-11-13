@@ -29,6 +29,7 @@ export function savedRequest(
 ): {
   workflow: Workflow;
   request?: string;
+  issue?: string;
 } {
   if (!isWorkflow(workflow))
     throw new InputError(
@@ -40,7 +41,15 @@ export function savedRequest(
     );
   if (!object(value) || !nullableText(value.text))
     throw new InputError('历史请求格式无效');
+  if (
+    value.issue !== undefined &&
+    (workflow !== 'build' ||
+      typeof value.issue !== 'string' ||
+      !value.issue.trim())
+  )
+    throw new InputError('历史需求引用格式无效');
   return {
+    ...(value.issue === undefined ? {} : { issue: value.issue }),
     workflow,
     ...(value.text === null ? {} : { request: value.text }),
   };
@@ -174,9 +183,22 @@ export function savedQuality(value: unknown): QualityResult {
 export function savedCommit(value: unknown): CommitResult {
   if (object(value) && strings(value.files)) {
     if (value.status === 'unchanged')
-      return { status: 'unchanged', files: value.files };
+      return {
+        status: 'unchanged',
+        files: value.files,
+        ...(value.head === undefined
+          ? {}
+          : { head: savedReviewBase({ sha: value.head }).sha }),
+      };
     if (value.status === 'committed' && nullableText(value.commit))
-      return { status: 'committed', files: value.files, commit: value.commit };
+      return {
+        status: 'committed',
+        files: value.files,
+        commit:
+          value.commit === null
+            ? null
+            : savedReviewBase({ sha: value.commit }).sha,
+      };
   }
   throw new InputError('已完成提交阶段的记录无效');
 }

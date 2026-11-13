@@ -4,15 +4,15 @@
 
 核对所选命令的 `--help`，按请求确定 checkout 和输入。
 
-| 意图           | 命令                         | 输入                               |
-| -------------- | ---------------------------- | ---------------------------------- |
-| 形成规格       | `sofa plan "指令"`           | 需求、GitHub 仓库和 tracker 上下文 |
-| 规划并拆分任务 | `sofa plan-decompose "指令"` | 需求与 GitHub 仓库上下文           |
-| 拆分任务       | `sofa decompose "指令"`      | 规格 issue 引用和拆分要求          |
-| 实施工作       | `sofa build "指令"`          | 实施要求及相关 issue 引用          |
-| 调查问题       | `sofa scout "指令"`          | 问题及调查上下文                   |
+| 意图           | 命令                               | 输入                               |
+| -------------- | ---------------------------------- | ---------------------------------- |
+| 形成规格       | `sofa plan "指令"`                 | 需求、GitHub 仓库和 tracker 上下文 |
+| 规划并拆分任务 | `sofa plan-decompose "指令"`       | 需求与 GitHub 仓库上下文           |
+| 拆分任务       | `sofa decompose "指令"`            | 规格 issue 引用和拆分要求          |
+| 实施工作       | `sofa build [指令] --issue <引用>` | 实施指令、显式需求引用，或两者兼有 |
+| 调查问题       | `sofa scout "指令"`                | 问题及调查上下文                   |
 
-这些入口接受 `--cwd <path>`，默认当前目录，不向父目录搜索配置。工作流指令不能为空。规格与任务使用 GitHub issue 引用，不添加本地 `--spec`、`--ticket` 或 `--target` 参数。
+这些入口接受 `--cwd <path>`，默认当前目录，不向父目录搜索配置。工作流需要非空指令。build 也可只传 `--issue <引用>`，接受 Issue URL 或本地文件路径。相对路径按 checkout 解析，恢复沿用原需求引用。未跟踪且未被 Git 忽略的文件仍会触发交付工作区清洁检查。生成规格、拆分任务与维护 issue 使用 GitHub issue。
 
 按[调度边界](../SKILL.md#调度边界)整理并传递指令。例如用户输入“用 plan-decompose 根据 docs/local/director-design 帮我规划拆分一下，只关注后端，剧本部分不用管”，执行 `sofa plan-decompose "根据 docs/local/director-design 规划并拆分后端任务，不含剧本部分"`。
 
