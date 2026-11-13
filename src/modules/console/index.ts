@@ -43,7 +43,7 @@ export async function runCli(args: string[]): Promise<number> {
   }
   async function launch(
     workflow: Parameters<typeof executeWorkflow>[0]['workflow'] | 'resume',
-    options: { cwd: string; issue?: string },
+    options: { cwd: string; issue?: string; reviewBase?: string },
     request?: string,
   ) {
     const controller = new AbortController();
@@ -70,6 +70,9 @@ export async function runCli(args: string[]): Promise<number> {
               workflow,
               ...(request === undefined ? {} : { request }),
               ...(options.issue === undefined ? {} : { issue: options.issue }),
+              ...(options.reviewBase === undefined
+                ? {}
+                : { reviewBase: options.reviewBase }),
               ...common,
             });
       // execution 返回 completed 时，build 的全部资源与成功收尾记录已处理完毕。
@@ -188,9 +191,12 @@ export async function runCli(args: string[]): Promise<number> {
       '--issue <reference>',
       '需求引用，Issue URL 或相对 checkout 的文件路径',
     )
+    .option('--review-base <commit>', '审查基准提交 SHA，默认取启动时的 HEAD')
     .action(
-      (request: string | undefined, options: { cwd: string; issue?: string }) =>
-        launch('build', options, request),
+      (
+        request: string | undefined,
+        options: { cwd: string; issue?: string; reviewBase?: string },
+      ) => launch('build', options, request),
     );
   program
     .command('resume')

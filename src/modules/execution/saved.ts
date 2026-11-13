@@ -30,6 +30,7 @@ export function savedRequest(
   workflow: Workflow;
   request?: string;
   issue?: string;
+  reviewBase?: string;
 } {
   if (!isWorkflow(workflow))
     throw new InputError(
@@ -48,7 +49,14 @@ export function savedRequest(
       !value.issue.trim())
   )
     throw new InputError('历史需求引用格式无效');
+  if (value.reviewBase !== undefined && workflow !== 'build')
+    throw new InputError('只有 build 支持保存启动时的审查基准');
+  const reviewBase =
+    value.reviewBase === undefined
+      ? undefined
+      : savedReviewBase({ sha: value.reviewBase }).sha;
   return {
+    ...(reviewBase === undefined ? {} : { reviewBase }),
     ...(value.issue === undefined ? {} : { issue: value.issue }),
     workflow,
     ...(value.text === null ? {} : { request: value.text }),

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import {
   existsSync,
@@ -10,6 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { executeWorkflow } from '../dist/index.js';
 import {
   array,
   builder,
@@ -165,6 +167,161 @@ await test('build 使用 builder 消息提交实现与相关文档，固定基�
     ].sort(),
   );
 });
+await test('build 从显式提交审查启动前已有的提交和每轮新改动', (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('实现', '实现提交') },
+    { role: 'reviewer', output: review(false) },
+    {
+      role: 'builder',
+      writes: { 'feature.txt': '修复' },
+      output: builder('回修', '回修提交'),
+    },
+    { role: 'reviewer', output: review() },
+  ]);
+  writeFileSync(join(f.checkout, 'existing.txt'), '启动前已有改动');
+  f.git('add', 'existing.txt');
+  f.git('commit', '-qm', '已有提交');
+  const initialHead = f.git('rev-parse', 'HEAD');
+
+  const result = f.run(
+    'build',
+    '实施任务',
+    '--review-base',
+    f.base.slice(0, 12),
+  );
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(object(result.data.result).reviewBase, f.base);
+  const trace = readFileSync(f.trace, 'utf8');
+  const finalHead = f.git('rev-parse', 'HEAD');
+  assert.ok(trace.includes(`git diff ${f.base}...${initialHead}`));
+  assert.ok(trace.includes(`git diff ${f.base}...${finalHead}`));
+  assert.equal(
+    f.git('diff', '--name-only', `${f.base}...${finalHead}`),
+    'existing.txt\nfeature.txt',
+  );
+});
+await test('build 在创建运行前拒绝无效的审查基准', (t) => {
+  const f = setup(t, []);
+  const branch = f.git('branch', '--show-current');
+  f.git('switch', '-qc', 'other');
+  f.git('commit', '--allow-empty', '-qm', '其他分支的提交');
+  const other = f.git('rev-parse', 'HEAD');
+  f.git('switch', '-q', branch);
+  f.git('tag', 'deadbeef', f.base);
+  const blob = f.git('rev-parse', 'HEAD:README.md');
+
+  // 先在内存找同一四位前缀的两个 blob，只将这两个对象写入仓库。
+  const objectFormat = f.git('rev-parse', '--show-object-format');
+  const prefixes = new Map<string, string>();
+  const candidate = join(f.root, 'blob');
+  let ambiguous = '';
+  for (let index = 0; !ambiguous; index++) {
+    const content = String(index);
+    const prefix = createHash(objectFormat)
+      .update(`blob ${content.length}\0${content}`)
+      .digest('hex')
+      .slice(0, 4);
+    const previous = prefixes.get(prefix);
+    if (previous === undefined) prefixes.set(prefix, content);
+    else {
+      for (const value of [previous, content]) {
+        writeFileSync(candidate, value);
+        assert.ok(f.git('hash-object', '-w', candidate).startsWith(prefix));
+      }
+      ambiguous = prefix;
+    }
+  }
+
+  for (const [value, reason] of [
+    ['other', /需要完整提交 SHA/],
+    ['deadbeef', /找不到该 SHA/],
+    ['0'.repeat(40), /找不到该 SHA/],
+    [ambiguous, /短 SHA 有歧义/],
+    [blob, /不是提交/],
+    [other, /必须是启动 HEAD 的祖先/],
+  ] as const) {
+    const rejected = f.run('build', '实施任务', '--review-base', value);
+    assert.equal(rejected.code, 2, rejected.stderr);
+    assert.match(rejected.stderr, reason);
+    assert.equal(existsSync(join(f.home, '.sofa', 'sofa.db')), false);
+    assert.equal(readFileSync(f.trace, 'utf8'), '');
+  }
+
+  const unsupported = f.run('plan', '规划任务', '--review-base', f.base);
+  assert.equal(unsupported.code, 2, unsupported.stderr);
+  assert.match(unsupported.stderr, /unknown option '--review-base'/);
+});
+
+await test('审查基准阶段中断后，build 恢复仍使用启动时的 SHA', async (t) => {
+  for (const explicit of [false, true]) {
+    await t.test(explicit ? '显式提交' : '默认 HEAD', async (t) => {
+      const f = setup(t, buildSteps());
+      f.git('commit', '--allow-empty', '-qm', '启动前提交');
+      const expected = explicit ? f.base : f.git('rev-parse', 'HEAD');
+      const controller = new AbortController();
+      const started = await executeWorkflow({
+        directory: f.checkout,
+        dataRoot: join(f.home, '.sofa'),
+        workflow: 'build',
+        request: '实施任务',
+        ...(explicit ? { reviewBase: expected } : {}),
+        signal: controller.signal,
+        progress(message) {
+          if (message.startsWith('阶段 review-base')) controller.abort();
+        },
+      });
+
+      assert.equal(started.status, 'interrupted');
+      const detail = f.run('show', started.runId);
+      assert.equal(
+        stages(detail.data, 'review-base')[0]?.status,
+        'interrupted',
+      );
+      assert.equal(readFileSync(f.trace, 'utf8'), '');
+      f.git('commit', '--allow-empty', '-qm', '中断后提交');
+      const resumed = f.run('resume', started.runId);
+      assert.equal(resumed.code, 0, resumed.stderr);
+      assert.equal(object(resumed.data.result).reviewBase, expected);
+      const head = f.git('rev-parse', 'HEAD');
+      assert.ok(
+        readFileSync(f.trace, 'utf8').includes(
+          `git diff ${expected}...${head}`,
+        ),
+      );
+    });
+  }
+});
+await test('恢复后的待审提交脱离固定基准时停止审查', async (t) => {
+  const f = setup(t, [
+    { role: 'builder', output: builder('实现', '实现提交') },
+  ]);
+  f.git('commit', '--allow-empty', '-qm', '审查基准');
+  const base = f.git('rev-parse', 'HEAD');
+  const controller = new AbortController();
+  const started = await executeWorkflow({
+    directory: f.checkout,
+    dataRoot: join(f.home, '.sofa'),
+    workflow: 'build',
+    request: '实施任务',
+    signal: controller.signal,
+    progress(message) {
+      if (message.startsWith('阶段 review-base')) controller.abort();
+    },
+  });
+  assert.equal(started.status, 'interrupted');
+
+  f.git('reset', '--hard', f.base);
+  f.git('commit', '--allow-empty', '-qm', '改写后的历史');
+  const head = f.git('rev-parse', 'HEAD');
+  const resumed = f.run('resume', started.runId);
+  assert.equal(resumed.data.status, 'interrupted');
+  assert.equal(object(resumed.data.result).reviewBase, base);
+  assert.match(String(resumed.data.error), /待审提交.*脱离审查基准/);
+  assert.ok(String(resumed.data.error).includes(head));
+  assert.ok(String(resumed.data.error).includes(base));
+  assert.doesNotMatch(readFileSync(f.trace, 'utf8'), /"role":"reviewer"/);
+});
+
 await test('交付仅引用本轮质量证据文件，空输出成功且恢复复用原证据', async (t) => {
   const f = setup(t, [
     { role: 'builder', output: builder('实现', '实现提交') },

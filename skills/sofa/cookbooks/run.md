@@ -14,6 +14,8 @@
 
 这些入口接受 `--cwd <path>`，默认当前目录，不向父目录搜索配置。工作流需要非空指令。build 也可只传 `--issue <引用>`，接受 Issue URL 或本地文件路径。相对路径按 checkout 解析，恢复沿用原需求引用。未跟踪且未被 Git 忽略的文件仍会触发交付工作区清洁检查。生成规格、拆分任务与维护 issue 使用 GitHub issue。
 
+用户指定审查起点时，启动 build 加上 `--review-base <commit>`。该提交须是启动时 HEAD 的祖先或 HEAD 本身，接受完整 SHA 或唯一的短 SHA。省略时使用启动时的 HEAD。各轮审查和恢复复用启动时确定的基准。
+
 按[调度边界](../SKILL.md#调度边界)整理并传递指令。例如用户输入“用 plan-decompose 根据 docs/local/director-design 帮我规划拆分一下，只关注后端，剧本部分不用管”，执行 `sofa plan-decompose "根据 docs/local/director-design 规划并拆分后端任务，不含剧本部分"`。
 
 需求正文、GitHub 仓库及 tracker 上下文由工作流中的角色从用户引用、AGENTS.md 与 Git remote 读取。调度 agent 仅在缺少启动所需信息时向用户澄清。

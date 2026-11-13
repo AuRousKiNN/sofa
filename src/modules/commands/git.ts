@@ -97,7 +97,7 @@ export async function commitFiles(
   return result;
 }
 
-/** 固定实施前的提交；通过当前执行范围记录并等待 Git 命令。 */
+/** 通过当前执行范围读取 HEAD 提交。 */
 export async function readHead(
   checkout: string,
   execute: (
@@ -119,4 +119,66 @@ export async function readHead(
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head))
     throw new Error('Git HEAD 不是 commit SHA');
   return head;
+}
+
+export async function resolveReviewBase(
+  checkout: string,
+  reference: string,
+  head: string,
+  execute: GitCommand,
+): Promise<{ sha: string } | { error: string }> {
+  if (!/^[0-9a-f]{4,64}$/i.test(reference))
+    return { error: '需要完整提交 SHA 或至少 4 位十六进制的短 SHA' };
+
+  async function git(args: string[]) {
+    const { result, stdout } = await execute({
+      command: 'git',
+      args,
+      cwd: checkout,
+    });
+    if (
+      result.status !== 'exited' ||
+      result.exitCode !== 0 ||
+      result.cleanupErrors.length
+    )
+      throw new Error(
+        `无法验证审查基准：git ${args[0]}；${result.error ?? result.exitCode}`,
+      );
+    return readFileSync(stdout, 'utf8').trim();
+  }
+
+  // 只匹配对象 ID，避免把纯十六进制的分支名或标签名当成提交。
+  const sha = await git([
+    'rev-parse',
+    `--disambiguate=${reference.toLowerCase()}`,
+  ]);
+  if (!sha) return { error: '找不到该 SHA 对应的 Git 对象' };
+  if (sha.includes('\n')) return { error: '短 SHA 有歧义' };
+  if ((await git(['cat-file', '-t', sha])) !== 'commit')
+    return { error: '该 SHA 对应的 Git 对象不是提交' };
+  if (!(await isCommitAncestor(checkout, sha, head, execute)))
+    return { error: '提交必须是启动 HEAD 的祖先或 HEAD 本身' };
+  return { sha };
+}
+
+export async function isCommitAncestor(
+  checkout: string,
+  ancestor: string,
+  commit: string,
+  execute: GitCommand,
+): Promise<boolean> {
+  const { result } = await execute({
+    command: 'git',
+    args: ['merge-base', '--is-ancestor', ancestor, commit],
+    cwd: checkout,
+  });
+  if (
+    result.status !== 'exited' ||
+    (result.exitCode !== 0 && result.exitCode !== 1) ||
+    result.cleanupErrors.length
+  )
+    throw new Error(
+      `无法核对提交祖先关系 ${ancestor} → ${commit}：${result.error ?? result.exitCode}`,
+    );
+  return result.exitCode === 0;
 }

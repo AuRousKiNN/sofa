@@ -30,6 +30,8 @@ import {
   commitFiles,
   readHead,
   readChanges,
+  resolveReviewBase,
+  isCommitAncestor,
 } from '../commands/index.js';
 import {
   isWorkflow,
@@ -91,7 +93,9 @@ export async function resumeWorkflow(
   }
   if (!run) throw new InputError(`运行不存在：${options.runId}`);
   return execute({
-    ...options,
+    dataRoot: options.dataRoot,
+    signal: options.signal,
+    progress: options.progress,
     ...savedRequest(run.workflow, run.request),
     directory: run.checkout,
     resumeRunId: run.id,
@@ -102,6 +106,7 @@ export function executeWorkflow(
     workflow: Workflow;
     request?: string;
     issue?: string;
+    reviewBase?: string;
   },
 ): Promise<ExecutionSummary> {
   return execute(options);
@@ -112,6 +117,7 @@ async function execute(
     resumeRunId?: string;
     request?: string;
     issue?: string;
+    reviewBase?: string;
   },
 ): Promise<ExecutionSummary> {
   if (!isWorkflow(options.workflow)) throw new InputError('工作流不受支持');
@@ -123,6 +129,8 @@ async function execute(
   } catch (cause) {
     throw new InputError(`checkout 不可用：${options.directory}`, { cause });
   }
+  if (options.reviewBase !== undefined && options.workflow !== 'build')
+    throw new InputError('只有 build 接受 --review-base 审查基准');
   const reference = options.issue;
   if (
     reference !== undefined &&
@@ -168,6 +176,7 @@ async function execute(
   };
   let startupFailure: { cause: unknown } | undefined;
   const observed: QualityResult['checks'] = [];
+  let reviewBase = options.reviewBase;
   let started = false;
   let stage: ReturnType<History['beginStage']> | undefined;
   let stageFinished = false;
@@ -181,7 +190,7 @@ async function execute(
       const temporary = mkdtempSync(join(tmpdir(), 'sofa-preflight-'));
       try {
         let ordinal = 0;
-        const paths = await readChanges(checkout, async (input) => {
+        const preflight = async (input: CommandInput) => {
           const prefix = join(temporary, String(++ordinal));
           const stdout = `${prefix}.stdout`;
           const result = await scope.execute(input, {
@@ -189,8 +198,25 @@ async function execute(
             stderr: `${prefix}.stderr`,
           });
           return { result, stdout };
-        });
+        };
+        const paths = await readChanges(checkout, preflight);
         if (paths.length) throw new InputError('工作区不不干净');
+        if (options.workflow === 'build') {
+          const head = await readHead(checkout, preflight);
+          if (reviewBase === undefined) reviewBase = head;
+          else {
+            const result = await resolveReviewBase(
+              checkout,
+              reviewBase,
+              head,
+              preflight,
+            );
+            options.signal.throwIfAborted();
+            if ('error' in result)
+              throw new InputError(`审查基准无效：${result.error}`);
+            reviewBase = result.sha;
+          }
+        }
       } finally {
         rmSync(temporary, { recursive: true, force: true });
       }
@@ -222,6 +248,7 @@ async function execute(
           version: 2,
           text: options.request ?? null,
           ...(issue ? { issue } : {}),
+          ...(reviewBase === undefined ? {} : { reviewBase }),
         },
         specification: null,
         config: configuration,
@@ -393,7 +420,21 @@ async function execute(
         role,
         async () => {
           if (!stage) throw new Error('角色缺少阶段尝试');
-          if (reviewHead) await verifyReviewHead(reviewHead);
+          if (reviewHead) {
+            await verifyReviewHead(reviewHead);
+            if (
+              reviewBase &&
+              !(await isCommitAncestor(
+                checkout,
+                reviewBase,
+                reviewHead,
+                command,
+              ))
+            )
+              throw new Error(
+                `待审提交 ${reviewHead} 脱离审查基准 ${reviewBase}`,
+              );
+          }
           const directory = join(
             summary.logs,
             `${role}-${round}-${stage.attemptId}`,
@@ -523,7 +564,9 @@ async function execute(
           async reviewBase() {
             const result = await runStage(
               'review-base',
-              async () => ({ sha: await readHead(checkout, command) }),
+              async () => ({
+                sha: reviewBase ?? (await readHead(checkout, command)),
+              }),
               savedReviewBase,
             );
             if ('reviewBase' in summary.result)
