@@ -8,9 +8,11 @@ The user has asked for a **retrospective**. You are suggesting improvements to t
 
 ## Steps
 
-1. Call the Skill tool with `writing-for-agents` for the writing style guide.
+1. Follow the supplied `writing-for-agents` guide when drafting suggestions.
 
-2. Read the primary sources for the session the user specifies. This may mean searching through session logs on this machine. If the user doesn't specify a session, default to the current one.
+2. Read the original Codex sessions listed in the input in sections. Use a session reader when available, or locate the original logs by session ID under `$CODEX_HOME/sessions` (default `~/.codex/sessions`). Read only the listed sessions and descendants whose full parent chain is verified through parent metadata or successful `spawnAgent` records. Communication, waits, activity notices, and forks alone do not establish parentage. Exclude this retro session and sessions belonging to other runs. If a candidate's ownership is in doubt, check the relevant SOFA run records before reading the session.
+
+   Use `sofa show <runId>` to check stage attempts, session associations, and missing session IDs when assessing coverage. Use `sofa logs <runId>` to find command IDs and read the relevant stream in bounded ranges with `--command`, `--stream`, `--offset`, and `--limit`. Keep evidence from reused sessions at the thread level where an attempt cannot be established. Associate descendants through their parent chain without assigning them to an attempt.
 
 3. Look for candidates for improvement in these categories.
 
@@ -22,7 +24,7 @@ The user has asked for a **retrospective**. You are suggesting improvements to t
 - **No-ops**: look for instructions in steering files that don't modify the agent's behavior. _Use when_ the steering files are large and unwieldy.
 - **Information access**: look for opportunities to increase the agent's access to information. Teeing dev server logs, readonly access to third-party services. _Use when_ a crucial piece of information was not available to the agent.
 
-4. Present these candidates to the user, in order of severity.
+4. Write the Markdown report in severity order. Cite actual `threadId`, `turnId`, and `itemId` values, or use file and line references if the log has no such IDs. Base findings on readable text and valid events. Empty reasoning summaries or content provide no textual evidence. A `contextCompaction` event can be cited by its ID alone. State what you read and any gaps, including missing fields, read failures, and interrupted pagination. When no session entries are readable, return a report describing the gaps.
 
 ## Reference
 

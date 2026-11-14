@@ -133,14 +133,9 @@ await test('retro CLI 仅传原运行 session 引用，长会话不进入初始�
   );
   assert.ok(input);
   const prompt = String(object(array(input.input)[0]).text);
-  assert.ok(prompt.length < 100_000);
-  assert.match(prompt, /shared/);
-  assert.match(prompt, /restored/);
-  assert.match(prompt, /other-run/);
-  assert.match(prompt, /自行读取/);
-  assert.doesNotMatch(
+  assert.equal(
     prompt,
-    /历史命令输出|long-item|实际读取的 Codex 会话正文/,
+    `复盘 SOFA 原运行。\n\nrunId: ${runId}\n业务结果: passed\n\n原始 Codex session ID:\n- shared\n- restored`,
   );
   assert.match(JSON.stringify(evidence.materials), /sofa show|sofa logs/);
   assert.equal(f.git('status', '--porcelain'), '');
@@ -215,8 +210,11 @@ await test('retro CLI 自主读取存在缺口时原样保留报告及实际材�
     .split('\n')
     .map((line) => object(JSON.parse(line)))
     .find((value) => value.role === 'retro' && value.input);
-  assert.match(JSON.stringify(input), /自行读取/);
-  assert.match(JSON.stringify(input), /materials/);
+  assert.ok(input);
+  assert.equal(
+    object(array(input.input)[0]).text,
+    `复盘 SOFA 原运行。\n\nrunId: ${runId}\n业务结果: passed\n\n原始 Codex session ID:\n- source`,
+  );
 });
 
 await test('retro CLI 缺线程 ID 的历史尝试保留缺口和恢复后的 session 引用', async (t) => {
@@ -319,6 +317,9 @@ await test('retro CLI 交接 session 引用并原样返回自主读取的 Markdo
       ),
     );
   assert.match(String(retro.instructions), /直接输出 Markdown/);
+  assert.match(String(retro.instructions), /\$CODEX_HOME\/sessions/);
+  assert.match(String(retro.instructions), /sofa show <runId>/);
+  assert.match(String(retro.instructions), /sofa logs <runId>/);
   assert.doesNotMatch(
     String(retro.instructions),
     /最终回复必须符合此 JSON 结构|"findings"|"summary"/,
