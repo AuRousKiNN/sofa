@@ -5,9 +5,10 @@ import {
   realpathSync,
   writeFileSync,
 } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { homedir } from 'node:os';
+import { delimiter, isAbsolute, join, relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { promptFile } from '../assets/index.js';
+import { guideFile, promptFile } from '../assets/index.js';
 import type {
   CommandInput,
   CommandInteraction,
@@ -23,6 +24,7 @@ import { contracts, object, parseResult, text } from './results.js';
 import type { RoleResult } from './results.js';
 import { inspectTurns } from './evidence.js';
 import type { SessionEvidence, SessionOrigin } from './evidence.js';
+import { syncGuides } from './guides.js';
 export { safePath } from './protection.js';
 export type { RoleResult, RetroResult } from './results.js';
 export { validateResult } from './results.js';
@@ -71,7 +73,21 @@ const duties: Record<Role, string> = {
   builder:
     '按规格实施或修复，同时更新相关项目文档；必要范围扩展必须说明原因，说明遗留问题。',
 };
-function referenceInstructions(role: Role, subagents: boolean): string {
+/** 角色可在当前设备通过 HOME 解析引用；自定义数据目录也可在 HOME 外。 */
+export function agentPath(path: string): string {
+  const absolute = resolve(path);
+  const local = relative(homedir(), absolute);
+  if (!local) return '~';
+  if (local === '..' || local.startsWith('../') || isAbsolute(local))
+    return absolute;
+  return `~/${local}`;
+}
+
+function referenceInstructions(
+  role: Role,
+  subagents: boolean,
+  guides: string,
+): string {
   const prompt = readFileSync(promptFile(`${role}.md`), 'utf8');
   if (role === 'reviewer')
     return [
@@ -79,18 +95,18 @@ function referenceInstructions(role: Role, subagents: boolean): string {
       subagents
         ? 'Start the Standards and Spec sub-agents together, then aggregate their reports.'
         : 'Complete the Standards review and then the Spec review in the current thread using the separate briefs.',
-      `Bundled smell baseline: ${promptFile('smell-baseline.md')}`,
+      `Bundled smell baseline: ${guides}/smell-baseline.md. Expand ~/ against the current user's home directory when reading SOFA references.`,
     ].join('\n\n');
   if (role === 'retro')
     return [
       '执行以下 retro 和 writing-for-agents skills；两份正文已加载，直接执行。指定会话见输入。',
       prompt,
-      readFileSync(promptFile('writing-for-agents.md'), 'utf8'),
+      readFileSync(guideFile('writing-for-agents.md'), 'utf8'),
     ].join('\n\n');
   if (role !== 'builder') return prompt;
   return [
     prompt,
-    `使用 TDD 时读取 ${promptFile('tdd.md')}。设计测试时按需查阅 ${promptFile('tests.md')}，选择测试替身时查阅 ${promptFile('mocking.md')}，设计接口或测试边界时查阅 ${promptFile('codebase-design.md')}。`,
+    `使用 TDD 时读取 ${guides}/tdd.md。设计测试时按需查阅 ${guides}/tests.md，选择测试替身时查阅 ${guides}/mocking.md，设计接口或测试边界时查阅 ${guides}/codebase-design.md。读取 SOFA 引用时，将 ~/ 解析为当前用户的主目录。`,
   ].join('\n\n');
 }
 function subagentInstructions(role: Role, enabled: boolean): string {
@@ -103,6 +119,7 @@ function subagentInstructions(role: Role, enabled: boolean): string {
 /** 角色调用可继续已有会话；格式纠正共用此会话，保护覆盖本次全部 turn。 */
 export async function callAgent(options: {
   checkout: string;
+  dataRoot: string;
   role: Role;
   request: string;
   resumeThreadId?: string;
@@ -117,11 +134,13 @@ export async function callAgent(options: {
   activity: (activity: Activity) => void;
 }): Promise<AgentRecord> {
   const subagents = options.settings.subagents ?? true;
+  const guides = join(options.dataRoot, 'guides');
+  const guideReference = agentPath(guides);
   const instructions = (
     options.role === 'retro'
       ? [
           '你是 SOFA 的 retro。',
-          referenceInstructions(options.role, subagents),
+          referenceInstructions(options.role, subagents, guideReference),
           '只读调查并提出建议，依据实际可读会话记录，说明取证缺口。',
           ...(subagents ? [] : [subagentInstructions(options.role, false)]),
           contracts.retro,
@@ -129,7 +148,7 @@ export async function callAgent(options: {
         ]
       : [
           `你是 SOFA 的 ${options.role}。${duties[options.role]}`,
-          referenceInstructions(options.role, subagents),
+          referenceInstructions(options.role, subagents, guideReference),
           subagentInstructions(options.role, subagents),
           '生成规格、拆分任务和维护 issue 时以 GitHub issue 为唯一权威来源。目标仓库和 tracker 约定从输入指令、checkout 的 AGENTS.md 及 Git remote 获取；使用已有 GitHub 登录，默认标签 ready-for-agent。GitHub 发布后的核对补齐、issue 关闭与远端交付由外部调度 agent 负责。',
           '不要执行 Git 暂存、提交、推送等操作；提交由宿主完成。保持用户已有改动。',
@@ -167,6 +186,8 @@ export async function callAgent(options: {
   let verify: (() => ProtectionReport) | undefined;
   try {
     save();
+    if (options.role === 'builder' || options.role === 'reviewer')
+      syncGuides(guides);
     if (!options.background)
       verify = protect(options.checkout, options.protectedPaths, snapshot);
     record.executable = executable();

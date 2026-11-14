@@ -43,7 +43,6 @@ await test('交付工作流在建库前拒绝暂存、未暂存、删除及未�
     assert.equal(f.git('status', '--porcelain'), status);
     assert.equal(f.git('rev-parse', 'HEAD'), f.base);
   }
-
 });
 await test('已有数据库时脏工作区不新增运行记录，全部变化提交仍遵守保护清单', (t) => {
   const f = setup(t, [{ role: 'builder', output: builder('实现', '实现') }]);
@@ -149,7 +148,31 @@ await test('build 使用 builder 消息提交实现与相关文档，固定基�
   assert.ok(trace.includes(`git show --format= --name-status ${head}`));
   assert.match(trace, /Implement the work described/);
   assert.match(trace, /同时更新相关项目文档/);
-  assert.match(trace, /smell baseline/);
+  assert.ok(trace.includes('~/.sofa/guides/tdd.md'));
+  assert.ok(trace.includes('~/.sofa/guides/tests.md'));
+  assert.ok(trace.includes('~/.sofa/guides/mocking.md'));
+  assert.ok(trace.includes('~/.sofa/guides/codebase-design.md'));
+  assert.ok(
+    trace.includes('Bundled smell baseline: ~/.sofa/guides/smell-baseline.md'),
+  );
+  const guides = join(f.home, '.sofa', 'guides');
+  for (const name of [
+    'tdd.md',
+    'tests.md',
+    'mocking.md',
+    'codebase-design.md',
+    'DEEPENING.md',
+    'DESIGN-IT-TWICE.md',
+    'smell-baseline.md',
+    'LICENSE',
+  ]) {
+    assert.deepEqual(
+      readFileSync(join(guides, name)),
+      readFileSync(
+        new URL(`../dist/modules/agents/guides/${name}`, import.meta.url),
+      ),
+    );
+  }
   assert.match(trace, /Standards/);
   assert.match(trace, /Spec/);
   const detail = f.run('show', String(result.data.runId));
@@ -322,7 +345,7 @@ await test('恢复后的待审提交脱离固定基准时停止审查', async (t
   assert.doesNotMatch(readFileSync(f.trace, 'utf8'), /"role":"reviewer"/);
 });
 
-await test('交付仅引用本轮质量证据文件，空输出成功且恢复复用原证据', async (t) => {
+await test('交付仅引用本轮质量证据文件，空输出成功且恢复复用原证据', (t) => {
   const f = setup(t, [
     { role: 'builder', output: builder('实现', '实现提交') },
     { role: 'reviewer', fail: true },
@@ -337,8 +360,7 @@ await test('交付仅引用本轮质量证据文件，空输出成功且恢复�
           '-e',
           'console.log("custom-output"); console.error("custom-warning"); process.exit(7)',
         ],
-        passWhen:
-          'result.exitCode === 7 && stdout.includes("custom-output")',
+        passWhen: 'result.exitCode === 7 && stdout.includes("custom-output")',
       },
       {
         name: '任意脚本检查',
@@ -355,15 +377,17 @@ await test('交付仅引用本轮质量证据文件，空输出成功且恢复�
   const input = String(object(stages(before, 'reviewer')[0]?.result).input);
   assert.equal(quality.passed, true);
   assert.equal(checks.length, 2);
-  const evidencePath = input.split('本轮 quality 记录：')[1]?.trim();
-  assert.ok(evidencePath);
-  assert.equal(evidencePath, resolve(evidencePath));
+  const evidenceReference = input.split('本轮 quality 记录：')[1]?.trim();
+  assert.ok(evidenceReference);
   assert.ok(
-    evidencePath.startsWith(`${realpathSync(String(first.data.logs))}/`),
+    evidenceReference.startsWith(
+      `~/.sofa/runs/${String(first.data.runId)}/quality-0-`,
+    ),
   );
+  const evidencePath = join(f.home, evidenceReference.slice(2));
   assert.equal(
     input.slice(input.indexOf('本轮 quality 记录：')),
-    `本轮 quality 记录：${evidencePath}`,
+    `本轮 quality 记录：${evidenceReference}`,
   );
   assert.doesNotMatch(
     input,
@@ -425,13 +449,27 @@ await test('交付仅引用本轮质量证据文件，空输出成功且恢复�
       },
     ],
   });
+  const guides = join(f.home, '.sofa', 'guides');
+  const baseline = readFileSync(join(guides, 'smell-baseline.md'), 'utf8');
+  writeFileSync(join(guides, 'smell-baseline.md'), '旧版指南');
+  writeFileSync(join(guides, 'local.md'), '本地资料');
   const resumed = f.run('resume', String(first.data.runId));
   assert.equal(resumed.code, 0, resumed.stderr);
+  assert.equal(
+    readFileSync(join(guides, 'smell-baseline.md'), 'utf8'),
+    baseline,
+  );
+  assert.equal(readFileSync(join(guides, 'local.md'), 'utf8'), '本地资料');
   const after = f.run('show', String(first.data.runId)).data;
   assert.deepEqual(stages(after, 'quality')[0]?.result, quality);
   assert.equal(array(stages(after, 'quality')[0]?.attempts).length, 1);
   const reviewer = object(stages(after, 'reviewer')[0]?.result);
   assert.ok(String(reviewer.input).startsWith(input));
+  assert.ok(
+    String(reviewer.input).includes(
+      `日志目录：~/.sofa/runs/${String(first.data.runId)}`,
+    ),
+  );
   assert.equal(readFileSync(evidencePath, 'utf8'), contents);
   assert.equal(statSync(evidencePath).mtimeMs, evidenceStat.mtimeMs);
   assert.equal(statSync(evidencePath).ino, evidenceStat.ino);
@@ -444,7 +482,6 @@ await test('交付仅引用本轮质量证据文件，空输出成功且恢复�
     String(reviewer.instructions),
     /Standards brief[\s\S]*quality evidence[\s\S]*Spec brief[\s\S]*quality evidence/,
   );
-
 });
 
 await test('检查失败不提交或审查；下一轮提交包括失败轮次遗留文件，审查拒绝共享额度', (t) => {
@@ -543,8 +580,10 @@ await test('检查失败不提交或审查；下一轮提交包括失败轮次�
   for (const stage of stages(detail, 'reviewer')) {
     const input = String(object(stage.result).input);
     assert.match(input, new RegExp(f.base));
-    const evidencePath = input.split('本轮 quality 记录：')[1]?.trim();
-    assert.ok(evidencePath);
+    const evidenceReference = input.split('本轮 quality 记录：')[1]?.trim();
+    assert.ok(evidenceReference);
+    assert.ok(evidenceReference.startsWith('~/.sofa/runs/'));
+    const evidencePath = join(f.home, evidenceReference.slice(2));
     const evidence = object(
       JSON.parse(readFileSync(evidencePath, 'utf8')) as unknown,
     );

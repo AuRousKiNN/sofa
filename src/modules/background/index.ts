@@ -111,6 +111,7 @@ export async function executeBackgroundRole(options: {
       const prepared = options.prepare(run);
       const record = await callAgent({
         checkout: run.checkout,
+        dataRoot: options.dataRoot,
         role: options.role,
         ...prepared,
         settings: options.settings(state.state.settings),

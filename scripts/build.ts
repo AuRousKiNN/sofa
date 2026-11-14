@@ -18,11 +18,10 @@ cpSync(
   join(root, 'dist/modules/history/schema.sql'),
 );
 
-cpSync(
-  join(root, 'src/modules/agents/prompts'),
-  join(root, 'dist/modules/agents/prompts'),
-  { recursive: true },
-);
+for (const directory of ['modules/agents/prompts', 'modules/agents/guides'])
+  cpSync(join(root, 'src', directory), join(root, 'dist', directory), {
+    recursive: true,
+  });
 
 // 入口在 dist 根；banner 在打包模块求值前写入资源根。
 const temporaryRoot = join(root, 'dist/.bundle');

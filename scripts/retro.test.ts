@@ -312,10 +312,10 @@ await test('retro CLI 交接 session 引用并原样返回自主读取的 Markdo
           object(value).role === 'retro' && 'instructions' in object(value),
       ),
   );
-  for (const file of ['retro.md', 'writing-for-agents.md'])
+  for (const file of ['prompts/retro.md', 'guides/writing-for-agents.md'])
     assert.ok(
       String(retro.instructions).includes(
-        readFileSync(resolve('src/modules/agents/prompts', file), 'utf8'),
+        readFileSync(resolve('src/modules/agents', file), 'utf8'),
       ),
     );
   assert.match(String(retro.instructions), /直接输出 Markdown/);

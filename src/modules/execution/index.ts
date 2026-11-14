@@ -16,7 +16,7 @@ import {
   statSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve, relative, isAbsolute } from 'node:path';
+import { basename, join, resolve, relative, isAbsolute } from 'node:path';
 import { loadConfiguration, InputError } from '../settings/index.js';
 import { acquireCheckout } from '../locking/index.js';
 import {
@@ -41,7 +41,7 @@ import {
 } from '../builtin/index.js';
 import type { QualityResult, Workflow, Acceptance } from '../builtin/index.js';
 
-import { callAgent, safePath } from '../agents/index.js';
+import { agentPath, callAgent, safePath } from '../agents/index.js';
 import type { AgentRecord, RoleResult } from '../agents/index.js';
 import type {
   CommandInput,
@@ -183,10 +183,7 @@ async function execute(
   let stageResult: unknown = null;
   let checking = false;
   try {
-    if (
-      !options.resumeRunId &&
-      (options.workflow === 'build')
-    ) {
+    if (!options.resumeRunId && options.workflow === 'build') {
       const temporary = mkdtempSync(join(tmpdir(), 'sofa-preflight-'));
       try {
         let ordinal = 0;
@@ -201,21 +198,19 @@ async function execute(
         };
         const paths = await readChanges(checkout, preflight);
         if (paths.length) throw new InputError('工作区不不干净');
-        if (options.workflow === 'build') {
-          const head = await readHead(checkout, preflight);
-          if (reviewBase === undefined) reviewBase = head;
-          else {
-            const result = await resolveReviewBase(
-              checkout,
-              reviewBase,
-              head,
-              preflight,
-            );
-            options.signal.throwIfAborted();
-            if ('error' in result)
-              throw new InputError(`审查基准无效：${result.error}`);
-            reviewBase = result.sha;
-          }
+        const head = await readHead(checkout, preflight);
+        if (reviewBase === undefined) reviewBase = head;
+        else {
+          const result = await resolveReviewBase(
+            checkout,
+            reviewBase,
+            head,
+            preflight,
+          );
+          options.signal.throwIfAborted();
+          if ('error' in result)
+            throw new InputError(`审查基准无效：${result.error}`);
+          reviewBase = result.sha;
         }
       } finally {
         rmSync(temporary, { recursive: true, force: true });
@@ -379,9 +374,13 @@ async function execute(
         round,
       );
       Object.assign(result, completed);
-      result.evidence = records.qualityEvidence(runId, round);
+      const evidence = records.qualityEvidence(runId, round);
+      result.evidence = evidence;
       options.progress(`检查结果：${result.passed ? '通过' : '未通过'}`);
-      return result;
+      return {
+        ...result,
+        evidence: agentPath(join(summary.logs, basename(evidence))),
+      };
     }
     async function verifyReviewHead(expected: string): Promise<void> {
       const head = await readHead(checkout, command);
@@ -444,13 +443,14 @@ async function execute(
             .find((item) => item.key === role && item.round === round)
             ?.attempts.at(-1);
           const request = previous
-            ? `${input}\n技术恢复：前次尝试中断，请从当前文件继续完成任务。${role === 'builder' && round > 0 ? `原始任务：${options.request ?? ''}。` : ''}如需诊断前次中断，查看日志目录：${summary.logs}`
+            ? `${input}\n技术恢复：前次尝试中断，请从当前文件继续完成任务。${role === 'builder' && round > 0 ? `原始任务：${options.request ?? ''}。` : ''}如需诊断前次中断，查看日志目录：${agentPath(summary.logs)}`
             : input;
           const reuseBuilder = role === 'builder' && round > 0 && !previous;
           if (reuseBuilder && !builderThreadId)
             throw new Error('上一轮 builder 缺少会话 ID，无法继续修复');
           const record = await callAgent({
             checkout,
+            dataRoot: options.dataRoot,
             role,
             request,
             ...(reuseBuilder && builderThreadId
@@ -554,7 +554,6 @@ async function execute(
     if (options.workflow === 'build') {
       // 验收已落盘的恢复固定使用已有轮次，当前配置不能重开业务修复。
       await delivery(
-        options.workflow,
         { text: options.request ?? '', issue },
         resumeMode === 'finalize'
           ? Math.max(0, ...saved.map((item) => item.round))

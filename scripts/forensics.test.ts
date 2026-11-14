@@ -252,6 +252,7 @@ async function investigate(
   try {
     const record = await callAgent({
       checkout: f.checkout,
+      dataRoot: f.directory,
       role: 'retro',
       request: '复盘原运行 runId：run-1，checkout：测试工作区。',
       evidenceThreads: options.evidenceThreads,

@@ -29,6 +29,10 @@ export function promptFile(name: string): string {
   return join(promptsDirectory(), name);
 }
 
+export function guideFile(name: string): string {
+  return join(distRoot(), 'modules/agents/guides', name);
+}
+
 export function backgroundMainFile(): string {
   return join(distRoot(), `background-main.${extension}`);
 }
