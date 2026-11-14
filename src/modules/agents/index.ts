@@ -109,12 +109,12 @@ function referenceInstructions(
     `使用 TDD 时读取 ${guides}/tdd.md。设计测试时按需查阅 ${guides}/tests.md，选择测试替身时查阅 ${guides}/mocking.md，设计接口或测试边界时查阅 ${guides}/codebase-design.md。读取 SOFA 引用时，将 ~/ 解析为当前用户的主目录。`,
   ].join('\n\n');
 }
-function subagentInstructions(role: Role, enabled: boolean): string {
+function subagentInstructions(role: Role, enabled: boolean): string | null {
   if (!enabled)
     return '子 agent 能力已关闭，在当前线程完成任务；角色参考资料及项目提示词中的委派步骤均在当前线程执行，不创建或调用子 agent。';
   if (role === 'scout')
     return '可以使用 Codex 原生子 agent，同时调查不同线索或目录。给每个子 agent 一项自包含的只读调查任务，要求返回发现和依据；不显式指定子 agent 的模型或推理强度，沿用 Codex 的配置。等待所有已创建的子 agent 汇报后，再综合结果并返回最终 JSON。子任务失败或无法提供证据时，明确说明调查缺口。如果几次搜索就能解决问题，直接在当前线程完成，无需委派。';
-  return '可以按任务需要使用 Codex 原生子 agent；当前角色负责综合委派结果并返回最终报告。具体角色、模型、权限、并发和生命周期由 Codex 配置及运行时管理。';
+  return null;
 }
 /** 角色调用可继续已有会话；格式纠正共用此会话，保护覆盖本次全部 turn。 */
 export async function callAgent(options: {
@@ -136,23 +136,27 @@ export async function callAgent(options: {
   const subagents = options.settings.subagents ?? true;
   const guides = join(options.dataRoot, 'guides');
   const guideReference = agentPath(guides);
+  const subagentInstruction = subagentInstructions(options.role, subagents);
+  const protectionInstruction = [
+    '固定保护路径不可修改、删除或在目录中新增。存在冲突请明确报告。',
+    ...options.protectedPaths.map((path) => `- ${path}`),
+  ].join('\n');
   const instructions = (
     options.role === 'retro'
       ? [
           '你是 SOFA 的 retro。',
           referenceInstructions(options.role, subagents, guideReference),
           '只读调查并提出建议，依据实际可读会话记录，说明取证缺口。',
-          ...(subagents ? [] : [subagentInstructions(options.role, false)]),
+          ...(subagentInstruction ? [subagentInstruction] : []),
           contracts.retro,
           options.settings.prompt ?? '',
         ]
       : [
           `你是 SOFA 的 ${options.role}。${duties[options.role]}`,
           referenceInstructions(options.role, subagents, guideReference),
-          subagentInstructions(options.role, subagents),
-          '生成规格、拆分任务和维护 issue 时以 GitHub issue 为唯一权威来源。目标仓库和 tracker 约定从输入指令、checkout 的 AGENTS.md 及 Git remote 获取；使用已有 GitHub 登录，默认标签 ready-for-agent。GitHub 发布后的核对补齐、issue 关闭与远端交付由外部调度 agent 负责。',
+          ...(subagentInstruction ? [subagentInstruction] : []),
           '不要执行 Git 暂存、提交、推送等操作；提交由宿主完成。保持用户已有改动。',
-          `固定保护路径不可修改、删除或在目录中新增。存在冲突请明确报告。\n${options.protectedPaths.length ? options.protectedPaths.map((path) => `- ${path}`).join('\n') : '未配置固定保护路径。'}`,
+          protectionInstruction,
           `最终回复必须符合此 JSON 结构：${contracts[options.role]}。文件路径相对 checkout。`,
           options.settings.prompt ?? '',
         ]
