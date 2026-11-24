@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+prev_head="${1:-}"
+branch_flag="${3:-}"
+
+# 仅在新建工作树首次检出时触发（prev_head 为全零 SHA 且为分支检出）
+if [[ "$prev_head" != "0000000000000000000000000000000000000000" || "$branch_flag" != "1" ]]; then
+  exit 0
+fi
+
+git_dir="$(cd "$(git rev-parse --git-dir)" && pwd -P)"
+common_dir="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)"
+
+# 主工作树不触发，仅针对关联工作树
+if [[ "$git_dir" == "$common_dir" ]]; then
+  exit 0
+fi
+
+if [[ -d "node_modules" ]]; then
+  exit 0
+fi
+
+if [[ ! -f "package.json" ]]; then
+  exit 0
+fi
+
+if ! command -v pnpm >/dev/null 2>&1; then
+  echo "[post-checkout] 未找到 pnpm，跳过依赖准备" >&2
+  exit 0
+fi
+
+echo "[post-checkout] 正在为新工作树离线安装依赖 (pnpm install --offline)..."
+pnpm install --offline
