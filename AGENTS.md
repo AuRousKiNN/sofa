@@ -1,5 +1,7 @@
 ## Agent skills
 
+阅读或修改 `.ts`、`.tsx` 文件前，加载并遵循 `typescript-best-practices` skill。
+
 ### Issue tracker
 
 生成规格、拆分任务或维护 issue 时，以 GitHub issue 作为唯一权威来源，沿用仓库现有标签与工作流。
