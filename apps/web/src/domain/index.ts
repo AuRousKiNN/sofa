@@ -47,6 +47,7 @@ export {
 } from './format';
 export type {
   AgentExecutionMeta,
+  ComputeElapsedMsParams,
   ContextThreshold,
   ContextWindowStats,
   TimestampFormatOptions,
@@ -57,6 +58,7 @@ export type {
 
 export {
   buildStageMatrix,
+  compareAttempts,
   deriveAttemptDomainStatus,
   getRoundGateStages,
   selectDefaultAttemptId,
@@ -91,14 +93,24 @@ export {
   isProbeCommand,
   nextBatchChunkLimit,
   nextLogBatchState,
+  nextLogTailState,
   resetLogBatchCounter,
   selectDefaultLogCommandId,
   shouldSuggestStderr,
 } from './logs';
 export type { LogChunkProgress } from './logs';
 
-export { extractWorkflowOptions, filterRunsPage } from './filters';
-export type { FilteredRunsResult, RunQuickFilter } from './filters';
+export {
+  buildPaginationMeta,
+  clampPage,
+  extractWorkflowOptions,
+  filterRunsPage,
+} from './filters';
+export type {
+  FilteredRunsResult,
+  PaginationMeta,
+  RunQuickFilter,
+} from './filters';
 
 export {
   extractTopLevelJsonEntries,

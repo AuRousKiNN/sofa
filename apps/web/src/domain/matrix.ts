@@ -1,4 +1,11 @@
-import type { AttemptDetail, RunDetail, StageDetail } from '../api/schemas';
+import type {
+  AttemptDetail,
+  AttemptId,
+  ExecutionId,
+  RunDetail,
+  StageDetail,
+  StageId,
+} from '../api/schemas';
 import { asRecord, parseTimestampMs } from './format';
 import {
   CANONICAL_STAGE_ORDER,
@@ -8,9 +15,9 @@ import {
 import type { DomainStatus, StageMeta } from './status';
 
 export interface MatrixAttemptEntry {
-  readonly attemptId: string;
+  readonly attemptId: AttemptId;
   readonly attemptNumber: number;
-  readonly executionId: string;
+  readonly executionId: ExecutionId;
   readonly startedAt: string;
   readonly endedAt: string | null;
   readonly status: DomainStatus;
@@ -18,12 +25,12 @@ export interface MatrixAttemptEntry {
 }
 
 export interface MatrixCell {
-  readonly stageId: string;
+  readonly stageId: StageId;
   readonly stageKey: string;
   readonly round: number;
   readonly status: DomainStatus;
   readonly attemptCount: number;
-  readonly latestAttemptId: string | null;
+  readonly latestAttemptId: AttemptId | null;
   readonly attempts: readonly MatrixAttemptEntry[];
 }
 
@@ -82,16 +89,22 @@ function deriveStageStatus(stage: StageDetail): DomainStatus {
   return latest ? deriveAttemptDomainStatus(stage.key, latest) : 'unknown';
 }
 
+/** 阶段尝试标准排序比较器：按 attempt 序号、开始时间、ID 升序排列。 */
+export function compareAttempts(
+  a: Pick<AttemptDetail, 'id' | 'attempt' | 'startedAt'>,
+  b: Pick<AttemptDetail, 'id' | 'attempt' | 'startedAt'>,
+): number {
+  if (a.attempt !== b.attempt) return a.attempt - b.attempt;
+  const ta = parseTimestampMs(a.startedAt) ?? Number.MAX_SAFE_INTEGER;
+  const tb = parseTimestampMs(b.startedAt) ?? Number.MAX_SAFE_INTEGER;
+  if (ta !== tb) return ta - tb;
+  return a.id.localeCompare(b.id);
+}
+
 function sortAttemptsAscending(
   attempts: readonly AttemptDetail[],
 ): AttemptDetail[] {
-  return [...attempts].sort((a, b) => {
-    if (a.attempt !== b.attempt) return a.attempt - b.attempt;
-    const ta = parseTimestampMs(a.startedAt) ?? Number.MAX_SAFE_INTEGER;
-    const tb = parseTimestampMs(b.startedAt) ?? Number.MAX_SAFE_INTEGER;
-    if (ta !== tb) return ta - tb;
-    return a.id.localeCompare(b.id);
-  });
+  return [...attempts].sort(compareAttempts);
 }
 
 function buildMatrixCell(stage: StageDetail): MatrixCell {
@@ -124,15 +137,7 @@ function mergeMatrixCells(
   incoming: MatrixCell,
 ): MatrixCell {
   const combinedAttempts = [...existing.attempts, ...incoming.attempts].sort(
-    (a, b) => {
-      if (a.attemptNumber !== b.attemptNumber) {
-        return a.attemptNumber - b.attemptNumber;
-      }
-      const ta = parseTimestampMs(a.startedAt) ?? Number.MAX_SAFE_INTEGER;
-      const tb = parseTimestampMs(b.startedAt) ?? Number.MAX_SAFE_INTEGER;
-      if (ta !== tb) return ta - tb;
-      return a.attemptId.localeCompare(b.attemptId);
-    },
+    (a, b) => compareAttempts(a.attempt, b.attempt),
   );
   const latest = combinedAttempts[combinedAttempts.length - 1];
   return {
@@ -229,7 +234,7 @@ function flattenAttemptsChronologically(detail: RunDetail): FlattenedAttempt[] {
  * 3) 时间最新的尝试
  * 4) 无尝试则返回 null
  */
-export function selectDefaultAttemptId(detail: RunDetail): string | null {
+export function selectDefaultAttemptId(detail: RunDetail): AttemptId | null {
   const chronological = flattenAttemptsChronologically(detail);
   if (chronological.length === 0) return null;
 
@@ -260,12 +265,12 @@ const GATE_STAGE_KEYS = [
 ] as const;
 
 export interface RoundGateStageSummary {
-  readonly stageId: string;
+  readonly stageId: StageId;
   readonly key: (typeof GATE_STAGE_KEYS)[number];
   readonly label: string;
   readonly round: number;
   readonly status: DomainStatus;
-  readonly targetAttemptId: string | null;
+  readonly targetAttemptId: AttemptId | null;
   readonly attemptCount: number;
 }
 

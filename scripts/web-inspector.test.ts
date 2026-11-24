@@ -110,7 +110,52 @@ interface ShapingModule {
     runDetail: unknown;
     reviewReportExpanded: { standards: boolean; spec: boolean };
     retroReportExpanded: boolean;
-  }) => Record<string, unknown>;
+  }) => (
+    | {
+        kind: 'reviewer';
+        approved: boolean;
+        spec: { blockingCount: number; reportExpanded: boolean };
+      }
+    | {
+        kind: 'quality';
+        passed: boolean | null;
+        checks: Array<{
+          passed: boolean;
+          exitCode: number | null;
+          commandId: string | null;
+        }>;
+      }
+    | {
+        kind: 'retro';
+        reportExpanded: boolean;
+      }
+    | {
+        kind: 'builder';
+        hasViolations: boolean;
+        protectionChecked: boolean;
+      }
+    | {
+        kind: 'implementation-commit';
+        shortCommitSha: string | null;
+      }
+    | {
+        kind: 'review-base';
+        shortSha: string;
+      }
+    | {
+        kind: 'acceptance';
+        acceptance: 'passed' | 'failed';
+      }
+    | {
+        kind: 'unknown-result';
+        entries: Array<{ key: string }>;
+      }
+    | {
+        kind: 'planner' | 'decomposer' | 'scout' | 'running-empty';
+      }
+  ) & {
+    gateStages: Array<{ key: string }>;
+  };
   shapeModelTab: (input: {
     detail: unknown;
     promptCollapsed: { input: boolean; instructions: boolean };
@@ -399,17 +444,14 @@ await test('Seam 1 (Output & Header & Error & Model shaping): 覆盖全部角色
     retroReportExpanded: true,
   });
   assert.equal(revOutput.kind, 'reviewer');
+  if (revOutput.kind !== 'reviewer') {
+    assert.fail('expected reviewer output');
+  }
   assert.equal(revOutput.approved, false);
-  const specAxis = revOutput.spec as {
-    blockingCount: number;
-    reportExpanded: boolean;
-  };
-  assert.equal(specAxis.blockingCount, 1);
-  assert.equal(specAxis.reportExpanded, true);
+  assert.equal(revOutput.spec.blockingCount, 1);
+  assert.equal(revOutput.spec.reportExpanded, true);
   assert.equal(
-    (revOutput.gateStages as Array<{ key: string }>)
-      .map((g) => g.key)
-      .join(','),
+    revOutput.gateStages.map((g) => g.key).join(','),
     'quality,reviewer',
   );
 
@@ -498,15 +540,13 @@ await test('Seam 1 (Output & Header & Error & Model shaping): 覆盖全部角色
     retroReportExpanded: true,
   });
   assert.equal(qOutput.kind, 'quality');
+  if (qOutput.kind !== 'quality') {
+    assert.fail('expected quality output');
+  }
   assert.equal(qOutput.passed, false);
-  const checks = qOutput.checks as Array<{
-    passed: boolean;
-    exitCode: number | null;
-    commandId: string | null;
-  }>;
-  assert.equal(checks[0]?.passed, false);
-  assert.equal(checks[0]?.exitCode, 1);
-  assert.equal(checks[0]?.commandId, 'cmd-lint');
+  assert.equal(qOutput.checks[0]?.passed, false);
+  assert.equal(qOutput.checks[0]?.exitCode, 1);
+  assert.equal(qOutput.checks[0]?.commandId, 'cmd-lint');
 
   // 3. Running empty 与 Unknown result 兜底
   const runningEmptyDetail = {
@@ -551,6 +591,9 @@ await test('Seam 1 (Output & Header & Error & Model shaping): 覆盖全部角色
     retroReportExpanded: true,
   });
   assert.equal(retroOutput.kind, 'retro');
+  if (retroOutput.kind !== 'retro') {
+    assert.fail('expected retro output');
+  }
   assert.equal(retroOutput.reportExpanded, true);
 
   const builderOutput = mod.shapeOutputTab({
@@ -588,6 +631,9 @@ await test('Seam 1 (Output & Header & Error & Model shaping): 覆盖全部角色
     retroReportExpanded: true,
   });
   assert.equal(builderOutput.kind, 'builder');
+  if (builderOutput.kind !== 'builder') {
+    assert.fail('expected builder output');
+  }
   assert.equal(builderOutput.hasViolations, true);
   assert.equal(builderOutput.protectionChecked, true);
 
@@ -697,6 +743,9 @@ await test('Seam 1 (Output & Header & Error & Model shaping): 覆盖全部角色
     retroReportExpanded: true,
   });
   assert.equal(commitOutput.kind, 'implementation-commit');
+  if (commitOutput.kind !== 'implementation-commit') {
+    assert.fail('expected implementation-commit output');
+  }
   assert.equal(commitOutput.shortCommitSha, '1234567');
 
   const baseOutput = mod.shapeOutputTab({
@@ -718,6 +767,9 @@ await test('Seam 1 (Output & Header & Error & Model shaping): 覆盖全部角色
     retroReportExpanded: true,
   });
   assert.equal(baseOutput.kind, 'review-base');
+  if (baseOutput.kind !== 'review-base') {
+    assert.fail('expected review-base output');
+  }
   assert.equal(baseOutput.shortSha, 'fedcba9');
 
   const acceptanceOutput = mod.shapeOutputTab({
@@ -739,6 +791,9 @@ await test('Seam 1 (Output & Header & Error & Model shaping): 覆盖全部角色
     retroReportExpanded: true,
   });
   assert.equal(acceptanceOutput.kind, 'acceptance');
+  if (acceptanceOutput.kind !== 'acceptance') {
+    assert.fail('expected acceptance output');
+  }
   assert.equal(acceptanceOutput.acceptance, 'passed');
 
   const unknownOutput = mod.shapeOutputTab({
@@ -760,7 +815,10 @@ await test('Seam 1 (Output & Header & Error & Model shaping): 覆盖全部角色
     retroReportExpanded: true,
   });
   assert.equal(unknownOutput.kind, 'unknown-result');
-  assert.equal((unknownOutput.entries as Array<{ key: string }>).length, 2);
+  if (unknownOutput.kind !== 'unknown-result') {
+    assert.fail('expected unknown-result output');
+  }
+  assert.equal(unknownOutput.entries.length, 2);
 });
 
 async function startTestServer(
@@ -1681,6 +1739,28 @@ await test('Seam 4 (useCommandLogs): 严格懒加载、探针跳过、64 KiB 分
     () =>
       latestLogsRef.current !== null &&
       latestLogsRef.current.viewModel.text === 'line-1\nline-2\n',
+  );
+
+  // 6b. Follow tail 越过 2 MiB 后不计入 batchLoadedBytes 也不触发 hitBatchLimit
+  const extraTailBytes = 'T'.repeat(2 * 1024 * 1024 + 1024);
+  const expectedTailTotal = 'line-1\nline-2\n'.length + extraTailBytes.length;
+  writeFileSync(tailOutPath, `line-1\nline-2\n${extraTailBytes}`);
+  for (let i = 0; i < 40; i += 1) {
+    const prevOffset = latestLogsRef.current?.viewModel.offset ?? 0;
+    if (prevOffset >= expectedTailTotal) break;
+    react.act(() => {
+      latestTriggerRefreshRef.current?.();
+    });
+    await waitForCondition(
+      () => (latestLogsRef.current?.viewModel.offset ?? 0) > prevOffset,
+    );
+  }
+  assert.equal(latestLogsRef.current?.viewModel.eof, true);
+  assert.equal(latestLogsRef.current?.viewModel.hitBatchLimit, false);
+  assert.equal(latestLogsRef.current?.viewModel.bytesRead, expectedTailTotal);
+  assert.equal(
+    latestLogsRef.current?.viewModel.batchLoadedBytes,
+    'line-1\n'.length,
   );
 
   // 7. 在途日志请求在切换流/尝试/卸载时立即通过 AbortController 中止并重置偏移

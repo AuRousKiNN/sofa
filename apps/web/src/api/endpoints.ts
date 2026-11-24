@@ -10,6 +10,8 @@ import {
 } from './schemas';
 import type {
   AttemptDetailResponse,
+  AttemptId,
+  CommandId,
   LogChunkResponse,
   LogCommandsResponse,
   LogStream,
@@ -17,6 +19,7 @@ import type {
   ProjectsResponse,
   RunDetail,
   RunEventsResponse,
+  RunId,
   RunsPageResponse,
 } from './schemas';
 
@@ -27,22 +30,27 @@ export interface FetchRunsParams {
   checkout?: string | null;
 }
 
+export interface FetchAttemptDetailParams {
+  runId: RunId;
+  attemptId: AttemptId;
+}
+
 export interface FetchRunEventsParams {
-  runId: string;
+  runId: RunId;
   after?: number;
   limit?: number;
-  attemptId?: string;
+  attemptId?: AttemptId;
 }
 
 export interface FetchLogChunkParams {
-  runId: string;
-  command: string;
+  runId: RunId;
+  command: CommandId;
   stream?: LogStream;
   offset?: number;
   limit?: number;
 }
 
-function runPath(runId: string): string {
+function runPath(runId: RunId): string {
   return `/api/runs/${encodeURIComponent(runId)}`;
 }
 
@@ -71,19 +79,18 @@ export function fetchRuns(
 }
 
 export function fetchRunDetail(
-  runId: string,
+  runId: RunId,
   signal: AbortSignal,
 ): Promise<RunDetail> {
   return requestJson(runPath(runId), runDetailSchema, signal);
 }
 
 export function fetchAttemptDetail(
-  runId: string,
-  attemptId: string,
+  params: FetchAttemptDetailParams,
   signal: AbortSignal,
 ): Promise<AttemptDetailResponse> {
   return requestJson(
-    `${runPath(runId)}/attempts/${encodeURIComponent(attemptId)}`,
+    `${runPath(params.runId)}/attempts/${encodeURIComponent(params.attemptId)}`,
     attemptDetailResponseSchema,
     signal,
   );
@@ -108,7 +115,7 @@ export function fetchRunEvents(
 }
 
 export function fetchLogCommands(
-  runId: string,
+  runId: RunId,
   signal: AbortSignal,
 ): Promise<LogCommandsResponse> {
   return requestJson(

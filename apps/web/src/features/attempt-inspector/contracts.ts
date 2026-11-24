@@ -1,9 +1,14 @@
 import type {
   ApiErrorKind,
   AttemptDetailResponse,
+  AttemptId,
+  CommandId,
+  ExecutionId,
   IssueReference,
   LogStream,
   RunDetail,
+  RunId,
+  StageId,
 } from '../../api';
 import type {
   AgentExecutionMeta,
@@ -33,9 +38,9 @@ export interface InspectorTabDescriptor {
 }
 
 export interface SiblingAttemptPill {
-  readonly attemptId: string;
+  readonly attemptId: AttemptId;
   readonly attemptNumber: number;
-  readonly executionId: string;
+  readonly executionId: ExecutionId;
   readonly executionAttempt: number | null;
   readonly status: DomainStatus;
   readonly statusTone: SemanticTone;
@@ -54,15 +59,15 @@ export interface InspectorRoleHeaderMeta {
 }
 
 export interface InspectorHeaderViewModel {
-  readonly stageId: string;
+  readonly stageId: StageId;
   readonly stageKey: string;
   readonly stageLabel: string;
   readonly stageKind: StageKind;
   readonly round: number;
-  readonly executionId: string;
+  readonly executionId: ExecutionId;
   readonly executionShortId: string;
   readonly executionAttempt: number;
-  readonly attemptId: string;
+  readonly attemptId: AttemptId;
   readonly attemptShortId: string;
   readonly attemptNumber: number;
   readonly status: DomainStatus;
@@ -86,14 +91,14 @@ export interface PinnedErrorBannerViewModel {
 }
 
 export interface RoundGateStageViewModel {
-  readonly stageId: string;
+  readonly stageId: StageId;
   readonly key: 'quality' | 'implementation-commit' | 'reviewer';
   readonly label: string;
   readonly round: number;
   readonly status: DomainStatus;
   readonly statusTone: SemanticTone;
   readonly statusLabel: string;
-  readonly targetAttemptId: string | null;
+  readonly targetAttemptId: AttemptId | null;
   readonly attemptCount: number;
   readonly isCurrentStage: boolean;
 }
@@ -142,7 +147,7 @@ export interface QualityCheckViewModel {
   readonly exitObserved: boolean;
   readonly outputComplete: boolean;
   readonly error: string | null;
-  readonly commandId: string | null;
+  readonly commandId: CommandId | null;
 }
 
 export interface GenericKeyValueEntry {
@@ -300,7 +305,7 @@ export interface ModelTabViewModel {
 }
 
 export interface LogCommandOptionViewModel {
-  readonly id: string;
+  readonly id: CommandId;
   readonly label: string;
   readonly name: string;
   readonly commandLine: string;
@@ -313,7 +318,7 @@ export interface LogCommandOptionViewModel {
 
 export interface CommandLogsTabViewModel {
   readonly commands: readonly LogCommandOptionViewModel[];
-  readonly selectedCommandId: string | null;
+  readonly selectedCommandId: CommandId | null;
   readonly stream: LogStream;
   readonly suggestStderr: boolean;
   readonly text: string;
@@ -342,19 +347,19 @@ export interface RawJsonTabViewModel {
 export type AttemptInspectorViewModel =
   | {
       readonly state: 'loading';
-      readonly attemptId: string | null;
+      readonly attemptId: AttemptId | null;
       readonly matrixCollapsed: boolean;
     }
   | {
       readonly state: 'not-found';
-      readonly attemptId: string | null;
+      readonly attemptId: AttemptId | null;
       readonly matrixCollapsed: boolean;
       readonly message: string;
       readonly canResetToDefault: boolean;
     }
   | {
       readonly state: 'error';
-      readonly attemptId: string | null;
+      readonly attemptId: AttemptId | null;
       readonly matrixCollapsed: boolean;
       readonly errorCode: string;
       readonly errorKind: ApiErrorKind | 'unknown';
@@ -362,7 +367,7 @@ export type AttemptInspectorViewModel =
     }
   | {
       readonly state: 'ready';
-      readonly attemptId: string;
+      readonly attemptId: AttemptId;
       readonly matrixCollapsed: boolean;
       readonly refreshing: boolean;
       readonly header: InspectorHeaderViewModel;
@@ -380,13 +385,13 @@ export interface AttemptInspectorCallbacks {
   readonly onToggleMatrixCollapsed: () => void;
   readonly onResetToDefaultAttempt: () => void;
   readonly onRetry: () => void;
-  readonly onSelectAttempt: (attemptId: string) => void;
+  readonly onSelectAttempt: (attemptId: AttemptId) => void;
   readonly onSelectTab: (tab: InspectorTabId) => void;
   readonly output: {
     readonly onToggleReviewReport: (axis: 'standards' | 'spec') => void;
     readonly onToggleRetroReport: () => void;
-    readonly onJumpToCommandLog: (commandId: string) => void;
-    readonly onSelectGateAttempt: (attemptId: string) => void;
+    readonly onJumpToCommandLog: (commandId: CommandId) => void;
+    readonly onSelectGateAttempt: (attemptId: AttemptId) => void;
   };
   readonly events: {
     readonly onChangeFilter: (filter: EventFilterKind) => void;
@@ -403,7 +408,7 @@ export interface AttemptInspectorCallbacks {
     ) => void;
   };
   readonly logs: {
-    readonly onSelectCommand: (commandId: string) => void;
+    readonly onSelectCommand: (commandId: CommandId) => void;
     readonly onSelectStream: (stream: LogStream) => void;
     readonly onLoadNextChunk: () => void;
     readonly onLoadToEnd: () => void;
@@ -426,11 +431,11 @@ export interface AttemptInspectorProps {
 }
 
 export interface UseAttemptInspectorOptions {
-  readonly runId: string;
-  readonly attemptId: string | null;
+  readonly runId: RunId;
+  readonly attemptId: AttemptId | null;
   readonly runDetail: RunDetail | null;
   readonly matrixCollapsed: boolean;
-  readonly onSelectAttempt: (attemptId: string) => void;
+  readonly onSelectAttempt: (attemptId: AttemptId) => void;
   readonly onToggleMatrixCollapsed: () => void;
   readonly onResetToDefaultAttempt: () => void;
 }

@@ -2,10 +2,16 @@ import { useCallback, useMemo, useRef } from 'react';
 import {
   fetchAttemptDetail,
   fetchRunEvents,
+  formatApiErrorMessage,
   isAbortError,
   isApiError,
 } from '../../api';
-import type { AttemptDetailResponse, EventRow } from '../../api';
+import type {
+  AttemptDetailResponse,
+  AttemptId,
+  EventRow,
+  RunId,
+} from '../../api';
 import { usePolling } from '../../state';
 import type { AttemptDataLookupState } from './contracts';
 
@@ -15,7 +21,7 @@ const RUNNING_POLL_INTERVAL_MS = 1500;
 const UNAVAILABLE_RETRY_INTERVAL_MS = 6000;
 
 interface AttemptDataSnapshot {
-  readonly attemptId: string;
+  readonly attemptId: AttemptId;
   readonly detail: AttemptDetailResponse;
   readonly events: readonly EventRow[];
   readonly eventsDrained: boolean;
@@ -29,8 +35,8 @@ interface EventsDrainCache {
 }
 
 export interface UseAttemptDataOptions {
-  readonly runId: string;
-  readonly attemptId: string | null;
+  readonly runId: RunId;
+  readonly attemptId: AttemptId | null;
 }
 
 export interface UseAttemptDataResult {
@@ -45,13 +51,6 @@ function createEmptyCache(attemptKey: string): EventsDrainCache {
     eventsById: new Map<number, EventRow>(),
     drained: false,
   };
-}
-
-function formatErrorMessage(error: unknown): string {
-  if (error instanceof Error && error.message.trim().length > 0) {
-    return error.message;
-  }
-  return '加载阶段尝试详情失败';
 }
 
 /**
@@ -83,7 +82,7 @@ export function useAttemptData({
       }
 
       try {
-        const detail = await fetchAttemptDetail(runId, attemptId, signal);
+        const detail = await fetchAttemptDetail({ runId, attemptId }, signal);
         signal.throwIfAborted();
 
         const cache =
@@ -218,7 +217,7 @@ export function useAttemptData({
         status: 'error',
         code: isApiError(error) ? error.code : 'unknown_error',
         kind: isApiError(error) ? error.kind : 'unknown',
-        message: formatErrorMessage(error),
+        message: formatApiErrorMessage(error, '加载阶段尝试详情失败'),
       };
     }
 

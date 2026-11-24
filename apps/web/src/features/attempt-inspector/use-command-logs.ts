@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { fetchLogChunk, isAbortError } from '../../api';
-import type { CommandDetail, LogStream } from '../../api';
+import { fetchLogChunk, formatApiErrorMessage, isAbortError } from '../../api';
+import type {
+  AttemptId,
+  CommandDetail,
+  CommandId,
+  LogStream,
+  RunId,
+} from '../../api';
 import {
   LOG_BATCH_MAX_BYTES,
   LOG_CHUNK_BYTES,
@@ -8,6 +14,7 @@ import {
   createInitialLogProgress,
   nextBatchChunkLimit,
   nextLogBatchState,
+  nextLogTailState,
   resetLogBatchCounter,
   selectDefaultLogCommandId,
   shouldSuggestStderr,
@@ -21,25 +28,18 @@ import type {
 import { shapeLogCommandOptions } from './shaping';
 
 export interface UseCommandLogsOptions {
-  readonly runId: string;
-  readonly attemptId: string | null;
+  readonly runId: RunId;
+  readonly attemptId: AttemptId | null;
   readonly commands: readonly CommandDetail[];
   readonly isRunning: boolean;
   readonly enabled: boolean;
-  readonly requestedCommandId: string | null;
+  readonly requestedCommandId: CommandId | null;
   readonly onConsumeRequestedCommand: () => void;
 }
 
 export interface UseCommandLogsResult {
   readonly viewModel: CommandLogsTabViewModel;
   readonly callbacks: AttemptInspectorCallbacks['logs'];
-}
-
-function formatLogError(error: unknown): string {
-  if (error instanceof Error && error.message.trim().length > 0) {
-    return error.message;
-  }
-  return '读取命令日志失败';
 }
 
 /**
@@ -58,7 +58,7 @@ export function useCommandLogs({
   requestedCommandId,
   onConsumeRequestedCommand,
 }: UseCommandLogsOptions): UseCommandLogsResult {
-  const [selectedCommandId, setSelectedCommandId] = useState<string | null>(
+  const [selectedCommandId, setSelectedCommandId] = useState<CommandId | null>(
     () => selectDefaultLogCommandId(commands),
   );
   const [stream, setStream] = useState<LogStream>('stdout');
@@ -74,7 +74,7 @@ export function useCommandLogs({
   const [initialLoadedKey, setInitialLoadedKey] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
 
-  const prevAttemptIdRef = useRef<string | null>(attemptId);
+  const prevAttemptIdRef = useRef<AttemptId | null>(attemptId);
   const requestSeqRef = useRef<number>(0);
   const manualControllerRef = useRef<AbortController | null>(null);
   const manualBusyRef = useRef<boolean>(false);
@@ -146,6 +146,64 @@ export function useCommandLogs({
     manualBusyRef.current = false;
   }, []);
 
+  const fetchAndApplyChunk = useCallback(
+    async ({
+      command,
+      offset,
+      limit,
+      baseProgress,
+      mode,
+      replaceText,
+      keySnapshot,
+      seq,
+      signal,
+    }: {
+      readonly command: CommandId;
+      readonly offset: number;
+      readonly limit: number;
+      readonly baseProgress: LogChunkProgress;
+      readonly mode: 'batch' | 'tail';
+      readonly replaceText: boolean;
+      readonly keySnapshot: string;
+      readonly seq: number;
+      readonly signal: AbortSignal;
+    }): Promise<LogChunkProgress | null> => {
+      const chunk = await fetchLogChunk(
+        {
+          runId,
+          command,
+          stream,
+          offset,
+          limit,
+        },
+        signal,
+      );
+      if (
+        signal.aborted ||
+        seq !== requestSeqRef.current ||
+        activeLogKeyRef.current !== keySnapshot
+      ) {
+        return null;
+      }
+      if (mode === 'tail' && chunk.bytesRead === 0 && baseProgress.eof) {
+        return baseProgress;
+      }
+      const nextProg =
+        mode === 'tail'
+          ? nextLogTailState(baseProgress, chunk, limit)
+          : nextLogBatchState(baseProgress, chunk, limit);
+      progressRef.current = nextProg;
+      if (replaceText) {
+        setText(chunk.text);
+      } else if (chunk.text.length > 0) {
+        setText((prev) => prev + chunk.text);
+      }
+      setProgress(nextProg);
+      return nextProg;
+    },
+    [runId, stream],
+  );
+
   // 切换尝试、命令、流、退出日志 Tab 或卸载时中止在途请求并重置状态
   useEffect(() => {
     abortManualRequests();
@@ -175,31 +233,18 @@ export function useCommandLogs({
 
     void (async () => {
       try {
-        const chunk = await fetchLogChunk(
-          {
-            runId,
-            command: effectiveCommandId,
-            stream,
-            offset: 0,
-            limit: LOG_CHUNK_BYTES,
-          },
-          controller.signal,
-        );
-        if (
-          controller.signal.aborted ||
-          seq !== requestSeqRef.current ||
-          activeLogKeyRef.current !== keySnapshot
-        ) {
-          return;
-        }
-        const nextProg = nextLogBatchState(
-          createInitialLogProgress(),
-          chunk,
-          LOG_CHUNK_BYTES,
-        );
-        progressRef.current = nextProg;
-        setText(chunk.text);
-        setProgress(nextProg);
+        const applied = await fetchAndApplyChunk({
+          command: effectiveCommandId,
+          offset: 0,
+          limit: LOG_CHUNK_BYTES,
+          baseProgress: createInitialLogProgress(),
+          mode: 'batch',
+          replaceText: true,
+          keySnapshot,
+          seq,
+          signal: controller.signal,
+        });
+        if (applied === null) return;
         setError(null);
         setInitialLoadedKey(keySnapshot);
       } catch (cause) {
@@ -210,7 +255,7 @@ export function useCommandLogs({
         ) {
           return;
         }
-        setError(formatLogError(cause));
+        setError(formatApiErrorMessage(cause, '读取命令日志失败'));
       } finally {
         if (manualControllerRef.current === controller) {
           manualControllerRef.current = null;
@@ -236,6 +281,7 @@ export function useCommandLogs({
     attemptId,
     effectiveCommandId,
     enabled,
+    fetchAndApplyChunk,
     reloadNonce,
     runId,
     stream,
@@ -272,60 +318,36 @@ export function useCommandLogs({
 
       try {
         if (mode === 'single') {
-          const chunk = await fetchLogChunk(
-            {
-              runId,
-              command: effectiveCommandId,
-              stream,
-              offset: workingProgress.offset,
-              limit: LOG_CHUNK_BYTES,
-            },
-            controller.signal,
-          );
-          if (
-            controller.signal.aborted ||
-            seq !== requestSeqRef.current ||
-            activeLogKeyRef.current !== keySnapshot
-          ) {
-            return;
-          }
-          workingProgress = nextLogBatchState(
-            workingProgress,
-            chunk,
-            LOG_CHUNK_BYTES,
-          );
-          progressRef.current = workingProgress;
-          setText((prev) => prev + chunk.text);
-          setProgress(workingProgress);
+          await fetchAndApplyChunk({
+            command: effectiveCommandId,
+            offset: workingProgress.offset,
+            limit: LOG_CHUNK_BYTES,
+            baseProgress: workingProgress,
+            mode: 'batch',
+            replaceText: false,
+            keySnapshot,
+            seq,
+            signal: controller.signal,
+          });
           return;
         }
 
         while (canContinueBatchLoad(workingProgress)) {
           const limit = nextBatchChunkLimit(workingProgress.batchBytesLoaded);
           if (limit <= 0) break;
-          const chunk = await fetchLogChunk(
-            {
-              runId,
-              command: effectiveCommandId,
-              stream,
-              offset: workingProgress.offset,
-              limit,
-            },
-            controller.signal,
-          );
-          if (
-            controller.signal.aborted ||
-            seq !== requestSeqRef.current ||
-            activeLogKeyRef.current !== keySnapshot
-          ) {
-            return;
-          }
-          workingProgress = nextLogBatchState(workingProgress, chunk, limit);
-          progressRef.current = workingProgress;
-          if (chunk.text.length > 0) {
-            setText((prev) => prev + chunk.text);
-          }
-          setProgress(workingProgress);
+          const nextProg = await fetchAndApplyChunk({
+            command: effectiveCommandId,
+            offset: workingProgress.offset,
+            limit,
+            baseProgress: workingProgress,
+            mode: 'batch',
+            replaceText: false,
+            keySnapshot,
+            seq,
+            signal: controller.signal,
+          });
+          if (nextProg === null) return;
+          workingProgress = nextProg;
         }
       } catch (cause) {
         if (
@@ -335,7 +357,7 @@ export function useCommandLogs({
         ) {
           return;
         }
-        setError(formatLogError(cause));
+        setError(formatApiErrorMessage(cause, '读取命令日志失败'));
       } finally {
         if (manualControllerRef.current === controller) {
           manualControllerRef.current = null;
@@ -346,7 +368,7 @@ export function useCommandLogs({
         }
       }
     },
-    [attemptId, effectiveCommandId, enabled, runId, stream],
+    [attemptId, effectiveCommandId, enabled, fetchAndApplyChunk],
   );
 
   const tailEnabled =
@@ -369,36 +391,20 @@ export function useCommandLogs({
         return progressRef.current.offset;
       }
       const seq = requestSeqRef.current;
-      const chunk = await fetchLogChunk(
-        {
-          runId,
-          command: effectiveCommandId,
-          stream,
-          offset: progressRef.current.offset,
-          limit: LOG_CHUNK_BYTES,
-        },
+      await fetchAndApplyChunk({
+        command: effectiveCommandId,
+        offset: progressRef.current.offset,
+        limit: LOG_CHUNK_BYTES,
+        baseProgress: progressRef.current,
+        mode: 'tail',
+        replaceText: false,
+        keySnapshot,
+        seq,
         signal,
-      );
-      if (
-        signal.aborted ||
-        seq !== requestSeqRef.current ||
-        activeLogKeyRef.current !== keySnapshot
-      ) {
-        return progressRef.current.offset;
-      }
-      if (chunk.bytesRead > 0) {
-        const nextProg = nextLogBatchState(
-          progressRef.current,
-          chunk,
-          LOG_CHUNK_BYTES,
-        );
-        progressRef.current = nextProg;
-        setText((prev) => prev + chunk.text);
-        setProgress(nextProg);
-      }
+      });
       return progressRef.current.offset;
     },
-    [effectiveCommandId, runId, stream, tailEnabled],
+    [effectiveCommandId, fetchAndApplyChunk, tailEnabled],
   );
 
   usePolling({
@@ -408,7 +414,7 @@ export function useCommandLogs({
   });
 
   const onSelectCommand = useCallback(
-    (commandId: string) => {
+    (commandId: CommandId) => {
       if (commandId === selectedCommandId) return;
       setSelectedCommandId(commandId);
     },

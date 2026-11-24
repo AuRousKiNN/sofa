@@ -139,7 +139,7 @@ function withHappyDom(
     Object.defineProperty(globalThis, key, {
       configurable: true,
       writable: true,
-      value: (dom as unknown as Record<string, unknown>)[key],
+      value: Reflect.get(dom, key),
     });
   }
   const previousAct = Object.getOwnPropertyDescriptor(
@@ -535,6 +535,13 @@ interface RunIndexModule {
           }
         | { kind: 'empty-db' }
         | { kind: 'empty-scope'; clearScopeHref: string }
+        | {
+            kind: 'empty-page';
+            page: number;
+            totalPages: number;
+            total: number;
+            resetPageHref: string;
+          }
         | { kind: 'empty-filter' };
       refreshing: boolean;
       rows: Array<{
@@ -587,6 +594,7 @@ interface RunIndexModule {
       onSearchQueryChange: (q: string) => void;
       onResetFilters: () => void;
       onClearScope: () => void;
+      onResetToFirstPage: () => void;
       onResetInvalidQuery: () => void;
       onRefresh: () => void;
     };
@@ -818,6 +826,31 @@ await test('L4 run-index：服务端分页与客户端筛选不重拉、作用�
     await new Promise((r) => setTimeout(r, 80));
   });
   assert.equal(getIndex().viewModel.diagnostic.kind, 'ready');
+
+  // 7. 无范围越界 ?page=99 -> empty-page（区别于 empty-scope），并可一键回到第 1 页
+  react.act(() => {
+    dom.window.history.pushState(null, '', '/?page=99');
+    dom.window.dispatchEvent(new dom.PopStateEvent('popstate'));
+  });
+  await react.act(async () => {
+    await new Promise((r) => setTimeout(r, 80));
+  });
+  const outOfRangeDiag = getIndex().viewModel.diagnostic;
+  assert.equal(outOfRangeDiag.kind, 'empty-page');
+  if (outOfRangeDiag.kind === 'empty-page') {
+    assert.equal(outOfRangeDiag.page, 99);
+    assert.equal(outOfRangeDiag.totalPages, 1);
+    assert.equal(outOfRangeDiag.total, 12);
+    assert.equal(outOfRangeDiag.resetPageHref, '/');
+  }
+  react.act(() => {
+    getIndex().callbacks.onResetToFirstPage();
+  });
+  await react.act(async () => {
+    await new Promise((r) => setTimeout(r, 80));
+  });
+  assert.equal(getIndex().viewModel.diagnostic.kind, 'ready');
+  assert.equal(getIndex().viewModel.pagination.page, 1);
 });
 
 interface RunDetailModule {

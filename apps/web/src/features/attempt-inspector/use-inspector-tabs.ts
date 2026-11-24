@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { AttemptId, CommandId } from '../../api';
 import type { InspectorTabDescriptor, InspectorTabId } from './contracts';
 
 export interface UseInspectorTabsOptions {
-  readonly attemptId: string | null;
+  readonly attemptId: AttemptId | null;
   readonly tabs: readonly InspectorTabDescriptor[] | null;
 }
 
 export interface UseInspectorTabsResult {
   readonly activeTab: InspectorTabId;
   readonly selectTab: (tab: InspectorTabId) => void;
-  readonly jumpToCommandLog: (commandId: string) => void;
-  readonly pendingCommandJumpId: string | null;
+  readonly jumpToCommandLog: (commandId: CommandId) => void;
+  readonly pendingCommandJumpId: CommandId | null;
   readonly clearPendingCommandJump: () => void;
 }
 
@@ -26,9 +27,8 @@ export function useInspectorTabs({
   tabs,
 }: UseInspectorTabsOptions): UseInspectorTabsResult {
   const [preferredTab, setPreferredTab] = useState<InspectorTabId>('output');
-  const [pendingCommandJumpId, setPendingCommandJumpId] = useState<
-    string | null
-  >(null);
+  const [pendingCommandJumpId, setPendingCommandJumpId] =
+    useState<CommandId | null>(null);
 
   useEffect(() => {
     setPendingCommandJumpId(null);
@@ -62,7 +62,7 @@ export function useInspectorTabs({
     [tabs],
   );
 
-  const jumpToCommandLog = useCallback((commandId: string) => {
+  const jumpToCommandLog = useCallback((commandId: CommandId) => {
     setPreferredTab('logs');
     setPendingCommandJumpId(commandId);
   }, []);

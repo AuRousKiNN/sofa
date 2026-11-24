@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
-import { isApiError } from '../../api';
+import { formatApiErrorMessage } from '../../api';
 import type { Project, ProjectIdentity } from '../../api';
 import {
   formatClockTime,
@@ -7,6 +7,7 @@ import {
   truncatePathMiddle,
 } from '../../domain';
 import { useRouter } from '../../router';
+import type { RouterHandle } from '../../router';
 import { usePollingControl, useProjects } from '../../state';
 import type { PollingStatus } from '../../state';
 import type {
@@ -34,16 +35,35 @@ function formatPollingIntervalLabel(
   return formatDurationMs(activeIntervalMs);
 }
 
-function formatProjectsError(error: unknown): string | null {
-  if (error === null || error === undefined) return null;
-  if (isApiError(error)) return error.message;
-  if (error instanceof Error) return error.message;
-  return '加载项目列表失败';
-}
-
 function matchesProjectSearch(project: Project, needle: string): boolean {
   if (!needle) return true;
   return project.id.toLowerCase().includes(needle);
+}
+
+function filterProjectOptions(
+  projects: readonly Project[],
+  needle: string,
+  selectedProject: ProjectIdentity | null,
+  hrefFor: RouterHandle['hrefFor'],
+): ProjectComboboxOption[] {
+  return projects
+    .filter((item) => matchesProjectSearch(item, needle))
+    .map((item) =>
+      toComboboxOption(
+        item,
+        selectedProject,
+        hrefFor(
+          { kind: 'runs' },
+          {
+            server: {
+              project: { kind: item.kind, id: item.id },
+              checkout: null,
+              page: 1,
+            },
+          },
+        ),
+      ),
+    );
 }
 
 function toComboboxOption(
@@ -122,60 +142,30 @@ export function useShellNavigation(): UseShellNavigationResult {
 
   const projectGroups = useMemo<readonly ProjectComboboxGroup[]>(() => {
     const needle = projectSearch.toLowerCase();
+    const specs: ReadonlyArray<{
+      readonly kind: 'explicit' | 'checkout';
+      readonly label: '显式项目' | '按路径单列';
+      readonly items: readonly Project[];
+    }> = [
+      { kind: 'explicit', label: '显式项目', items: explicitProjects },
+      { kind: 'checkout', label: '按路径单列', items: checkoutProjects },
+    ];
+
     const groups: ProjectComboboxGroup[] = [];
-
-    const filteredExplicit = explicitProjects
-      .filter((item) => matchesProjectSearch(item, needle))
-      .map((item) =>
-        toComboboxOption(
-          item,
-          selectedProject,
-          hrefFor(
-            { kind: 'runs' },
-            {
-              server: {
-                project: { kind: item.kind, id: item.id },
-                checkout: null,
-                page: 1,
-              },
-            },
-          ),
-        ),
+    for (const spec of specs) {
+      const options = filterProjectOptions(
+        spec.items,
+        needle,
+        selectedProject,
+        hrefFor,
       );
-
-    if (filteredExplicit.length > 0) {
-      groups.push({
-        kind: 'explicit',
-        label: '显式项目',
-        options: filteredExplicit,
-      });
-    }
-
-    const filteredCheckout = checkoutProjects
-      .filter((item) => matchesProjectSearch(item, needle))
-      .map((item) =>
-        toComboboxOption(
-          item,
-          selectedProject,
-          hrefFor(
-            { kind: 'runs' },
-            {
-              server: {
-                project: { kind: item.kind, id: item.id },
-                checkout: null,
-                page: 1,
-              },
-            },
-          ),
-        ),
-      );
-
-    if (filteredCheckout.length > 0) {
-      groups.push({
-        kind: 'checkout',
-        label: '按路径单列',
-        options: filteredCheckout,
-      });
+      if (options.length > 0) {
+        groups.push({
+          kind: spec.kind,
+          label: spec.label,
+          options,
+        });
+      }
     }
 
     return groups;
@@ -296,7 +286,10 @@ export function useShellNavigation(): UseShellNavigationResult {
   }, [pollingControl]);
 
   const projectsError = useMemo(
-    () => formatProjectsError(projectsRawError),
+    () =>
+      projectsRawError !== null && projectsRawError !== undefined
+        ? formatApiErrorMessage(projectsRawError, '加载项目列表失败')
+        : null,
     [projectsRawError],
   );
 

@@ -44,12 +44,18 @@ export function parseTimestampMs(
   return Number.isFinite(ms) ? ms : null;
 }
 
+export interface ComputeElapsedMsParams {
+  readonly startedAt: string | null | undefined;
+  readonly endedAt?: string | null | undefined;
+  readonly nowMs?: number | undefined;
+}
+
 /** 计算区间耗时（毫秒）；起止均缺失或无法确认时返回 null。 */
-export function computeElapsedMs(
-  startedAt: string | null | undefined,
-  endedAt: string | null | undefined,
-  nowMs?: number,
-): number | null {
+export function computeElapsedMs({
+  startedAt,
+  endedAt,
+  nowMs,
+}: ComputeElapsedMsParams): number | null {
   const start = parseTimestampMs(startedAt);
   if (start === null) return null;
   const end = parseTimestampMs(endedAt);

@@ -1,6 +1,7 @@
 import type {
   AcceptanceStatus,
   ProjectKind,
+  RunId,
   RunStatus,
   StageProgress,
 } from '../../api';
@@ -25,10 +26,17 @@ export type RunIndexDiagnosticState =
     }
   | { readonly kind: 'empty-db' }
   | { readonly kind: 'empty-scope'; readonly clearScopeHref: string }
+  | {
+      readonly kind: 'empty-page';
+      readonly page: number;
+      readonly totalPages: number;
+      readonly total: number;
+      readonly resetPageHref: string;
+    }
   | { readonly kind: 'empty-filter' };
 
 export interface RunIndexRowViewModel {
-  readonly id: string;
+  readonly id: RunId;
   readonly shortId: string;
   readonly href: string;
   readonly workflow: string;
@@ -102,6 +110,7 @@ export interface RunIndexCallbacks {
   readonly onSearchQueryChange: (q: string) => void;
   readonly onResetFilters: () => void;
   readonly onClearScope: () => void;
+  readonly onResetToFirstPage: () => void;
   readonly onResetInvalidQuery: () => void;
   readonly onRefresh: () => void;
 }

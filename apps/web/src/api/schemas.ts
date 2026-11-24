@@ -1,5 +1,67 @@
 import { z } from 'zod';
 
+/** 语义化标识契约：在 L1 边界完成非空与空字符校验并打上品牌标签，避免不同 ID 混用。 */
+const nonEmptyIdSchema = z
+  .string()
+  .refine((value) => value.trim().length > 0 && !value.includes('\0'), {
+    message: '标识不能为空且不能包含空字符',
+  });
+
+export const runIdSchema = nonEmptyIdSchema.brand<'RunId'>();
+export type RunId = z.infer<typeof runIdSchema>;
+
+export const attemptIdSchema = nonEmptyIdSchema.brand<'AttemptId'>();
+export type AttemptId = z.infer<typeof attemptIdSchema>;
+
+export const stageIdSchema = nonEmptyIdSchema.brand<'StageId'>();
+export type StageId = z.infer<typeof stageIdSchema>;
+
+export const executionIdSchema = nonEmptyIdSchema.brand<'ExecutionId'>();
+export type ExecutionId = z.infer<typeof executionIdSchema>;
+
+export const commandIdSchema = nonEmptyIdSchema.brand<'CommandId'>();
+export type CommandId = z.infer<typeof commandIdSchema>;
+
+export function isRunId(value: unknown): value is RunId {
+  return runIdSchema.safeParse(value).success;
+}
+
+export function parseRunId(value: unknown): RunId {
+  return runIdSchema.parse(value);
+}
+
+export function isAttemptId(value: unknown): value is AttemptId {
+  return attemptIdSchema.safeParse(value).success;
+}
+
+export function parseAttemptId(value: unknown): AttemptId {
+  return attemptIdSchema.parse(value);
+}
+
+export function isStageId(value: unknown): value is StageId {
+  return stageIdSchema.safeParse(value).success;
+}
+
+export function parseStageId(value: unknown): StageId {
+  return stageIdSchema.parse(value);
+}
+
+export function isExecutionId(value: unknown): value is ExecutionId {
+  return executionIdSchema.safeParse(value).success;
+}
+
+export function parseExecutionId(value: unknown): ExecutionId {
+  return executionIdSchema.parse(value);
+}
+
+export function isCommandId(value: unknown): value is CommandId {
+  return commandIdSchema.safeParse(value).success;
+}
+
+export function parseCommandId(value: unknown): CommandId {
+  return commandIdSchema.parse(value);
+}
+
 /** 错误响应载荷。 */
 export const apiErrorPayloadSchema = z.object({
   error: z.object({
@@ -113,10 +175,10 @@ export const runUsageSchema = z.union([
 export type RunUsage = z.infer<typeof runUsageSchema>;
 
 export const usageByAttemptRowSchema = z.object({
-  stageId: z.string(),
+  stageId: stageIdSchema,
   round: z.number(),
-  attemptId: z.string(),
-  executionId: z.string(),
+  attemptId: attemptIdSchema,
+  executionId: executionIdSchema,
   attempt: z.number(),
   role: z.string(),
   usage: z.unknown(),
@@ -337,13 +399,13 @@ export type EventPhase = z.infer<typeof eventPhaseSchema>;
 
 export const eventRowSchema = z.object({
   id: z.number(),
-  runId: z.string(),
-  stageId: z.string(),
+  runId: runIdSchema,
+  stageId: stageIdSchema,
   stage: z.string(),
   round: z.number(),
-  attemptId: z.string(),
+  attemptId: attemptIdSchema,
   attempt: z.number(),
-  executionId: z.string(),
+  executionId: executionIdSchema,
   kind: eventKindSchema,
   phase: eventPhaseSchema,
   threadId: z.string().nullable(),
@@ -362,8 +424,8 @@ export type EventRow = z.infer<typeof eventRowSchema>;
 
 /** 命令、阶段尝试、阶段与执行契约。 */
 export const commandDetailSchema = z.object({
-  id: z.string(),
-  attemptId: z.string().optional(),
+  id: commandIdSchema,
+  attemptId: attemptIdSchema.optional(),
   ordinal: z.number().optional(),
   name: z.string(),
   command: z.string(),
@@ -378,9 +440,9 @@ export const commandDetailSchema = z.object({
 export type CommandDetail = z.infer<typeof commandDetailSchema>;
 
 export const attemptDetailSchema = z.object({
-  id: z.string(),
-  stageId: z.string().optional(),
-  executionId: z.string(),
+  id: attemptIdSchema,
+  stageId: stageIdSchema.optional(),
+  executionId: executionIdSchema,
   attempt: z.number(),
   startedAt: z.string(),
   endedAt: z.string().nullable(),
@@ -392,8 +454,8 @@ export const attemptDetailSchema = z.object({
 export type AttemptDetail = z.infer<typeof attemptDetailSchema>;
 
 export const stageDetailSchema = z.object({
-  id: z.string(),
-  runId: z.string().optional(),
+  id: stageIdSchema,
+  runId: runIdSchema.optional(),
   key: z.string(),
   round: z.number(),
   status: stageStatusSchema,
@@ -403,8 +465,8 @@ export const stageDetailSchema = z.object({
 export type StageDetail = z.infer<typeof stageDetailSchema>;
 
 export const executionDetailSchema = z.object({
-  id: z.string(),
-  runId: z.string().optional(),
+  id: executionIdSchema,
+  runId: runIdSchema.optional(),
   attempt: z.number(),
   startedAt: z.string(),
   endedAt: z.string().nullable(),
@@ -422,7 +484,7 @@ const projectFieldSchema = z
   .transform((value) => value ?? null);
 
 const baseRunSchema = z.object({
-  id: z.string(),
+  id: runIdSchema,
   checkout: z.string(),
   project: projectFieldSchema,
   workflow: z.string(),
@@ -480,7 +542,7 @@ export const attemptStageSummarySchema = stageDetailSchema.omit({
 export type AttemptStageSummary = z.infer<typeof attemptStageSummarySchema>;
 
 export const attemptDetailResponseSchema = z.object({
-  runId: z.string(),
+  runId: runIdSchema,
   stage: attemptStageSummarySchema,
   attempt: attemptDetailSchema,
   execution: executionDetailSchema,
@@ -498,7 +560,7 @@ export type RunEventsResponse = z.infer<typeof runEventsResponseSchema>;
 
 /** `GET /api/runs/:id/logs` 命令列表与分块响应。 */
 export const logCommandEntrySchema = z.object({
-  id: z.string(),
+  id: commandIdSchema,
   name: z.string(),
   stdout: z.string(),
   stderr: z.string(),
@@ -511,7 +573,7 @@ export const logCommandsResponseSchema = z.object({
 export type LogCommandsResponse = z.infer<typeof logCommandsResponseSchema>;
 
 export const logChunkResponseSchema = z.object({
-  command: z.string(),
+  command: commandIdSchema,
   stream: logStreamSchema,
   offset: z.number(),
   bytesRead: z.number(),

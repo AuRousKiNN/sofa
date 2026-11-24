@@ -1,4 +1,4 @@
-import type { CommandDetail, LogStream } from '../api/schemas';
+import type { CommandDetail, CommandId, LogStream } from '../api/schemas';
 import { asRecord, nonEmptyString } from './format';
 
 /** 单次日志分块默认字节数（64 KiB）。 */
@@ -54,7 +54,7 @@ export function selectDefaultLogCommandId(
     CommandDetail,
     'id' | 'args' | 'endedAt' | 'result'
   >[],
-): string | null {
+): CommandId | null {
   if (commands.length === 0) return null;
   const nonProbes = commands.filter((cmd) => !isProbeCommand(cmd));
   if (nonProbes.length > 0) {
@@ -122,6 +122,24 @@ export function nextLogBatchState(
     eof,
     batchBytesLoaded: nextBatchBytes,
     batchLimitReached,
+  };
+}
+
+/** 根据 Follow tail 增量分块推进偏移、累计字节与 EOF，不计入 2 MiB 手动批量上限守卫。 */
+export function nextLogTailState(
+  state: LogChunkProgress,
+  chunk: { readonly bytesRead: number; readonly nextOffset: number },
+  requestedLimit = LOG_CHUNK_BYTES,
+): LogChunkProgress {
+  const bytesRead = Math.max(0, chunk.bytesRead);
+  const eof = bytesRead === 0 || bytesRead < requestedLimit;
+
+  return {
+    offset: chunk.nextOffset,
+    loadedBytes: state.loadedBytes + bytesRead,
+    eof,
+    batchBytesLoaded: state.batchBytesLoaded,
+    batchLimitReached: state.batchLimitReached,
   };
 }
 

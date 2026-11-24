@@ -147,6 +147,13 @@ interface ApiErrorShape extends Error {
 interface ApiModule {
   isApiError: (value: unknown) => value is ApiErrorShape;
   isAbortError: (value: unknown) => boolean;
+  formatApiErrorMessage: (error: unknown, fallback?: string) => string;
+  isRunId: (value: unknown) => boolean;
+  parseRunId: (value: unknown) => string;
+  isAttemptId: (value: unknown) => boolean;
+  parseAttemptId: (value: unknown) => string;
+  isCommandId: (value: unknown) => boolean;
+  parseCommandId: (value: unknown) => string;
   fetchProjects: (signal: AbortSignal) => Promise<{
     projects: Array<{
       kind: 'explicit' | 'checkout';
@@ -183,8 +190,7 @@ interface ApiModule {
     stages: Array<{ id: string; attempts: Array<{ id: string }> }>;
   }>;
   fetchAttemptDetail: (
-    runId: string,
-    attemptId: string,
+    params: { runId: string; attemptId: string },
     signal: AbortSignal,
   ) => Promise<{
     runId: string;
@@ -369,9 +375,19 @@ await test('L1 API 客户端解析 6 组只读接口并兼容 v2 历史与错误
   assert.equal(detail.id, 'run-1');
   assert.equal(detail.stages[0]?.attempts[0]?.id, attemptId);
 
-  const attempt = await api.fetchAttemptDetail('run-1', attemptId, ac.signal);
+  const attempt = await api.fetchAttemptDetail(
+    {
+      runId: api.parseRunId('run-1'),
+      attemptId: api.parseAttemptId(attemptId),
+    },
+    ac.signal,
+  );
   assert.equal(attempt.runId, 'run-1');
   assert.equal(attempt.attempt.id, attemptId);
+  assert.equal(api.isRunId(''), false);
+  assert.equal(api.isRunId('run-1'), true);
+  assert.equal(api.formatApiErrorMessage(new Error('boom')), 'boom');
+  assert.equal(api.formatApiErrorMessage(null, 'fallback'), 'fallback');
 
   const events = await api.fetchRunEvents(
     { runId: 'run-1', attemptId },
@@ -491,7 +507,7 @@ function withHappyDom(t: TestContext, url = 'http://127.0.0.1:4173/') {
     Object.defineProperty(globalThis, key, {
       configurable: true,
       writable: true,
-      value: (dom as unknown as Record<string, unknown>)[key],
+      value: Reflect.get(dom, key),
     });
   }
   const previousAct = Object.getOwnPropertyDescriptor(
