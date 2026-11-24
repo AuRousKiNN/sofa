@@ -24,7 +24,7 @@ export function InspectorTabs({ tabs, onSelectTab }: InspectorTabsProps) {
     <div
       role="tablist"
       aria-label="阶段尝试检验器视图切换"
-      className="sticky top-0 z-10 flex items-center gap-1 overflow-x-auto border-b border-border-subtle bg-surface-subtle px-4"
+      className="flex items-center gap-1 overflow-x-auto border-b border-border-subtle bg-surface-subtle px-4"
     >
       {tabs.map((tab) => (
         <button

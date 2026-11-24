@@ -1,14 +1,8 @@
 import type { MouseEvent } from 'react';
-import {
-  AlertTriangle,
-  Database,
-  FileSearch,
-  FilterX,
-  Inbox,
-  XCircle,
-} from 'lucide-react';
+import { Database, FileSearch, FilterX, Inbox, XCircle } from 'lucide-react';
 import type { SemanticTone } from '../domain';
 import { cn } from './cn';
+import { getToneIconClasses, getTonePanelClasses } from './tone-styles';
 
 export type DiagnosticKind =
   | 'history-unavailable'
@@ -141,44 +135,6 @@ function renderDiagnosticIcon(kind: DiagnosticKind, className: string) {
   }
 }
 
-function getPanelToneClasses(tone: SemanticTone): string {
-  switch (tone) {
-    case 'danger':
-      return 'border-danger-border border-l-[3px] border-l-danger-solid bg-danger-bg/50';
-    case 'warning':
-      return 'border-warning-border bg-warning-bg/60';
-    case 'info':
-      return 'border-info-border bg-info-bg/50';
-    case 'success':
-      return 'border-success-border bg-success-bg/50';
-    case 'neutral':
-      return 'border-border-subtle bg-surface';
-    default: {
-      const _exhaustive: never = tone;
-      return _exhaustive;
-    }
-  }
-}
-
-function getIconToneClasses(tone: SemanticTone): string {
-  switch (tone) {
-    case 'danger':
-      return 'bg-danger-bg text-danger-text border-danger-border';
-    case 'warning':
-      return 'bg-warning-bg text-warning-text border-warning-border';
-    case 'info':
-      return 'bg-info-bg text-info-text border-info-border';
-    case 'success':
-      return 'bg-success-bg text-success-text border-success-border';
-    case 'neutral':
-      return 'bg-surface-inset text-ink-secondary border-border-default';
-    default: {
-      const _exhaustive: never = tone;
-      return _exhaustive;
-    }
-  }
-}
-
 function getActionClasses(
   variant: 'primary' | 'secondary' = 'secondary',
 ): string {
@@ -215,7 +171,7 @@ export function EmptyDiagnosticPanel({
       className={cn(
         'rounded-md border text-left',
         compact ? 'p-4' : 'p-6',
-        getPanelToneClasses(defaults.tone),
+        getTonePanelClasses(defaults.tone),
         className,
       )}
     >
@@ -224,14 +180,10 @@ export function EmptyDiagnosticPanel({
           className={cn(
             'flex shrink-0 items-center justify-center rounded-sm border',
             compact ? 'h-8 w-8' : 'h-9 w-9',
-            getIconToneClasses(defaults.tone),
+            getToneIconClasses(defaults.tone),
           )}
         >
-          {defaults.tone === 'warning' && kind === 'not-found' ? (
-            <AlertTriangle aria-hidden="true" className="h-4 w-4" />
-          ) : (
-            renderDiagnosticIcon(kind, 'h-4 w-4')
-          )}
+          {renderDiagnosticIcon(kind, 'h-4 w-4')}
         </div>
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">

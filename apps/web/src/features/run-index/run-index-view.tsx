@@ -1,27 +1,21 @@
 import type { MouseEvent } from 'react';
-import { EmptyDiagnosticPanel } from '../../ui';
+import { EmptyDiagnosticPanel, isPlainLeftClick } from '../../ui';
 import type { DiagnosticAction } from '../../ui';
 import type { RunIndexProps } from './contracts';
 import { RunIndexPagination } from './run-index-pagination';
 import { RunIndexTable } from './run-index-table';
 import { RunIndexToolbar } from './run-index-toolbar';
 
-function isPlainLeftClick(event: MouseEvent<HTMLAnchorElement>): boolean {
-  return (
-    event.button === 0 &&
-    !event.metaKey &&
-    !event.ctrlKey &&
-    !event.shiftKey &&
-    !event.altKey
-  );
-}
-
 /**
  * `/` 运行列表页纯展示主视图：
  * - 全宽展示客户端快捷筛选栏、高密度运行表格与服务端分页条
  * - 完整覆盖分级空态与诊断态
  */
-export function RunIndexView({ viewModel, callbacks }: RunIndexProps) {
+export function RunIndexView({
+  viewModel,
+  callbacks,
+  onNavigate,
+}: RunIndexProps) {
   const { diagnostic } = viewModel;
 
   function makeLinkHandler(
@@ -208,7 +202,7 @@ export function RunIndexView({ viewModel, callbacks }: RunIndexProps) {
       case 'ready':
         return (
           <>
-            <RunIndexTable rows={viewModel.rows} />
+            <RunIndexTable rows={viewModel.rows} onNavigate={onNavigate} />
             <RunIndexPagination
               pagination={viewModel.pagination}
               onPageChange={callbacks.onPageChange}

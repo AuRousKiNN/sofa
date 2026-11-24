@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import {
   AlertCircle,
   Bot,
@@ -6,15 +7,12 @@ import {
   Search,
   Wrench,
 } from 'lucide-react';
-import {
-  EXPLICIT_UNKNOWN,
-  type EventFilterKind,
-  type SemanticTone,
-} from '../../domain';
+import { EXPLICIT_UNKNOWN, type EventFilterKind } from '../../domain';
 import {
   cn,
   CopyButton,
   EmptyDiagnosticPanel,
+  getToneBadgeClasses,
   JsonViewer,
   StatusPill,
 } from '../../ui';
@@ -39,41 +37,22 @@ const FILTER_OPTIONS: ReadonlyArray<{
   { kind: 'failed', label: '仅失败' },
 ];
 
-function getBadgeToneClasses(tone: SemanticTone, failed: boolean): string {
-  if (failed) {
-    return 'border-danger-border bg-danger-bg text-danger-text';
-  }
-  switch (tone) {
-    case 'info':
-      return 'border-info-border bg-info-bg text-info-text';
-    case 'success':
-      return 'border-success-border bg-success-bg text-success-text';
-    case 'danger':
-      return 'border-danger-border bg-danger-bg text-danger-text';
-    case 'warning':
-      return 'border-warning-border bg-warning-bg text-warning-text';
-    case 'neutral':
-      return 'border-border-default bg-surface-inset text-ink-secondary';
-    default: {
-      const _exhaustive: never = tone;
-      return _exhaustive;
-    }
-  }
-}
-
 function EventAccordionRow({
   item,
   highlighted,
   onToggle,
+  rowRef,
 }: {
   readonly item: EventItemViewModel;
   readonly highlighted: boolean;
   readonly onToggle: (rowKey: string) => void;
+  readonly rowRef: (el: HTMLLIElement | null) => void;
 }) {
   const isRunning = item.phase === 'started' && !item.failed;
 
   return (
     <li
+      ref={rowRef}
       data-event-row={item.rowKey}
       data-event-failed={item.failed ? 'true' : 'false'}
       data-event-kind={item.kind}
@@ -125,7 +104,7 @@ function EventAccordionRow({
         <span
           className={cn(
             'shrink-0 rounded-xs border px-1.5 py-0 font-mono text-micro font-medium',
-            getBadgeToneClasses(item.statusTone, item.failed),
+            getToneBadgeClasses(item.failed ? 'danger' : item.statusTone),
           )}
         >
           {item.badgeText}
@@ -272,6 +251,14 @@ function EventAccordionRow({
  * - 类型/仅失败筛选胶囊、关键词检索、跳至首个失败与原地手风琴展开
  */
 export function EventsTabView({ viewModel, callbacks }: EventsTabViewProps) {
+  const rowRefs = useRef<Map<string, HTMLElement>>(new Map());
+
+  useEffect(() => {
+    if (viewModel.highlightedRowKey === null) return;
+    const el = rowRefs.current.get(viewModel.highlightedRowKey);
+    el?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+  }, [viewModel.highlightedRowKey]);
+
   if (viewModel.totalMergedCount === 0) {
     return (
       <EmptyDiagnosticPanel
@@ -369,6 +356,13 @@ export function EventsTabView({ viewModel, callbacks }: EventsTabViewProps) {
               item={item}
               highlighted={viewModel.highlightedRowKey === item.rowKey}
               onToggle={callbacks.onToggleExpanded}
+              rowRef={(el) => {
+                if (el !== null) {
+                  rowRefs.current.set(item.rowKey, el);
+                } else {
+                  rowRefs.current.delete(item.rowKey);
+                }
+              }}
             />
           ))}
         </ul>
