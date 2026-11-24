@@ -37,7 +37,7 @@ async function loadWebModule<T>(entryPoint: string): Promise<T> {
     write: false,
     bundle: true,
     format: 'cjs',
-    platform: 'node',
+    platform: 'browser',
     jsx: 'automatic',
     external: [...externals.keys()],
   });
@@ -191,15 +191,20 @@ interface ShapingModule {
   } | null;
 }
 
-await test('L4 架构边界：attempt-inspector 不导入跨特性切片或视觉组件，且无 TSX/CSS', () => {
+await test('L4 架构边界：attempt-inspector 不导入跨特性切片或页面/样式层，逻辑与纯视图分层隔离', () => {
   const inspectorDir = resolve('apps/web/src/features/attempt-inspector');
   const files = readdirSync(inspectorDir).filter(
     (name) =>
       name.endsWith('.ts') || name.endsWith('.tsx') || name.endsWith('.css'),
   );
-  assert.ok(files.length > 0, 'attempt-inspector should contain .ts files');
+  assert.ok(files.length > 0, 'attempt-inspector should contain source files');
   for (const fileName of files) {
-    assert.ok(fileName.endsWith('.ts'), `不应包含 TSX/CSS 文件: ${fileName}`);
+    assert.ok(
+      fileName.endsWith('.ts') || fileName.endsWith('.tsx'),
+      `不应包含 CSS 文件: ${fileName}`,
+    );
+    const isTsxView = fileName.endsWith('.tsx');
+    const isBarrel = fileName === 'index.ts';
     const filePath = join(inspectorDir, fileName);
     const content = readFileSync(filePath, 'utf8');
     const source = ts.createSourceFile(
@@ -221,13 +226,27 @@ await test('L4 架构边界：attempt-inspector 不导入跨特性切片或视�
                 !text.includes('/components') &&
                 !text.includes('/pages') &&
                 !text.includes('/styles'),
-              `${fileName} 禁止横向导入其他 feature 或 UI/页面层: ${text}`,
+              `${fileName} 禁止横向导入其他 feature 或页面/样式层: ${text}`,
             );
+            if (!isTsxView && !isBarrel) {
+              assert.ok(
+                !text.includes('/ui'),
+                `逻辑文件 ${fileName} 禁止依赖 L3 UI 基元: ${text}`,
+              );
+            }
+            if (isTsxView) {
+              assert.ok(
+                !text.includes('/state') && !text.includes('/router'),
+                `纯展示视图 ${fileName} 禁止直接依赖状态或路由层: ${text}`,
+              );
+            }
           } else {
-            assert.equal(
-              text,
-              'react',
-              `${fileName} 仅允许依赖 react: ${text}`,
+            const allowedExternals = isTsxView
+              ? new Set(['react', 'lucide-react'])
+              : new Set(['react']);
+            assert.ok(
+              allowedExternals.has(text),
+              `${fileName} 存在未允许的外部依赖: ${text}`,
             );
           }
         }
@@ -240,7 +259,7 @@ await test('L4 架构边界：attempt-inspector 不导入跨特性切片或视�
 
 await test('Seam 1 (Output & Header & Error & Model shaping): 覆盖全部角色/程序阶段产出整形与差异对比', async () => {
   const mod = await loadWebModule<ShapingModule>(
-    'apps/web/src/features/attempt-inspector/index.ts',
+    'apps/web/src/features/attempt-inspector/shaping.ts',
   );
 
   // 1. Reviewer 产出 + 固定摘要头 + 多尝试胶囊 + 置顶错误横幅 + Model 差异对比
@@ -1084,6 +1103,7 @@ await test('Seam 2 & 3 (useAttemptData & useInspectorTabs): 游标排干、终�
     };
   }
 
+  const { mount } = withHappyDom(t, `${baseUrl}/runs/run-data`);
   const loaded = await (async () => {
     const result = await build({
       stdin: {
@@ -1098,7 +1118,7 @@ await test('Seam 2 & 3 (useAttemptData & useInspectorTabs): 游标排干、终�
       write: false,
       bundle: true,
       format: 'cjs',
-      platform: 'node',
+      platform: 'browser',
       jsx: 'automatic',
       external: [...externals.keys()],
     });
@@ -1125,7 +1145,6 @@ await test('Seam 2 & 3 (useAttemptData & useInspectorTabs): 游标排干、终�
     return mod.exports as CombinedMod;
   })();
 
-  const { mount } = withHappyDom(t, `${baseUrl}/runs/run-data`);
   let setAttemptIdExternally: ((id: string | null) => void) | null = null;
   const latestLookupRef: {
     current:
@@ -1446,6 +1465,7 @@ await test('Seam 4 (useCommandLogs): 严格懒加载、探针跳过、64 KiB 分
     };
   }
 
+  const { mount } = withHappyDom(t, `${baseUrl}/runs/run-logs`);
   const loaded = await (async () => {
     const result = await build({
       stdin: {
@@ -1459,7 +1479,7 @@ await test('Seam 4 (useCommandLogs): 严格懒加载、探针跳过、64 KiB 分
       write: false,
       bundle: true,
       format: 'cjs',
-      platform: 'node',
+      platform: 'browser',
       jsx: 'automatic',
       external: [...externals.keys()],
     });
@@ -1486,7 +1506,6 @@ await test('Seam 4 (useCommandLogs): 严格懒加载、探针跳过、64 KiB 分
     return mod.exports as CombinedLogsMod;
   })();
 
-  const { mount } = withHappyDom(t, `${baseUrl}/runs/run-logs`);
   interface TestCmd {
     id: string;
     name: string;
@@ -2065,6 +2084,7 @@ await test('Seam 5 (useAttemptInspector): 端到端编排、quality 跳日志、
     };
   }
 
+  const { mount } = withHappyDom(t, `${baseUrl}/runs/run-e2e`);
   const loaded = await (async () => {
     const result = await build({
       stdin: {
@@ -2079,7 +2099,7 @@ await test('Seam 5 (useAttemptInspector): 端到端编排、quality 跳日志、
       write: false,
       bundle: true,
       format: 'cjs',
-      platform: 'node',
+      platform: 'browser',
       jsx: 'automatic',
       external: [...externals.keys()],
     });
@@ -2109,7 +2129,6 @@ await test('Seam 5 (useAttemptInspector): 端到端编排、quality 跳日志、
   const ac = new AbortController();
   const runDetail = await loaded.api.fetchRunDetail('run-e2e', ac.signal);
 
-  const { mount } = withHappyDom(t, `${baseUrl}/runs/run-e2e`);
   let setAttemptIdExternally: ((id: string | null) => void) | null = null;
   let resetCalled = 0;
   const latestPropsRef: {
