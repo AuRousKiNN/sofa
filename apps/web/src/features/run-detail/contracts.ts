@@ -155,5 +155,6 @@ export interface RunDetailCallbacks {
 export interface RunDetailProps {
   readonly viewModel: RunDetailViewModel;
   readonly callbacks: RunDetailCallbacks;
+  readonly onNavigate?: ((href: string) => void) | undefined;
   readonly inspectorSlot?: ReactNode;
 }

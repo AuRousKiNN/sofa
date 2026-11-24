@@ -77,9 +77,9 @@ export function AttemptInspector({
       <section
         data-testid="attempt-inspector"
         aria-label="阶段尝试检验器"
-        className="overflow-hidden rounded-md border border-border-subtle bg-surface"
+        className="overflow-x-clip rounded-md border border-border-subtle bg-surface"
       >
-        <div className="flex items-center justify-between border-b border-border-subtle bg-surface-subtle px-4 py-2.5">
+        <div className="flex items-center justify-between rounded-t-md border-b border-border-subtle bg-surface-subtle px-4 py-2.5">
           <div className="flex items-center gap-2 text-table text-ink-secondary">
             <Loader2
               aria-hidden="true"
@@ -92,7 +92,7 @@ export function AttemptInspector({
             onToggle={callbacks.onToggleMatrixCollapsed}
           />
         </div>
-        <div className="space-y-3 p-4">
+        <div className="space-y-3 rounded-b-md p-4">
           <div className="h-5 w-1/3 rounded-xs bg-surface-inset" />
           <div className="h-24 w-full rounded-sm bg-surface-inset" />
         </div>
@@ -105,9 +105,9 @@ export function AttemptInspector({
       <section
         data-testid="attempt-inspector"
         aria-label="阶段尝试检验器"
-        className="overflow-hidden rounded-md border border-border-subtle bg-surface"
+        className="overflow-x-clip rounded-md border border-border-subtle bg-surface"
       >
-        <div className="flex items-center justify-between border-b border-border-subtle bg-surface-subtle px-4 py-2.5">
+        <div className="flex items-center justify-between rounded-t-md border-b border-border-subtle bg-surface-subtle px-4 py-2.5">
           <span className="text-table font-semibold text-ink-primary">
             阶段尝试检验器
           </span>
@@ -116,7 +116,7 @@ export function AttemptInspector({
             onToggle={callbacks.onToggleMatrixCollapsed}
           />
         </div>
-        <div className="p-4">
+        <div className="rounded-b-md p-4">
           <EmptyDiagnosticPanel
             kind="not-found"
             code="404"
@@ -145,9 +145,9 @@ export function AttemptInspector({
       <section
         data-testid="attempt-inspector"
         aria-label="阶段尝试检验器"
-        className="overflow-hidden rounded-md border border-border-subtle bg-surface"
+        className="overflow-x-clip rounded-md border border-border-subtle bg-surface"
       >
-        <div className="flex items-center justify-between border-b border-border-subtle bg-surface-subtle px-4 py-2.5">
+        <div className="flex items-center justify-between rounded-t-md border-b border-border-subtle bg-surface-subtle px-4 py-2.5">
           <span className="text-table font-semibold text-ink-primary">
             阶段尝试检验器
           </span>
@@ -156,7 +156,7 @@ export function AttemptInspector({
             onToggle={callbacks.onToggleMatrixCollapsed}
           />
         </div>
-        <div className="p-4">
+        <div className="rounded-b-md p-4">
           <EmptyDiagnosticPanel
             kind="error"
             code={viewModel.errorCode}
@@ -180,30 +180,35 @@ export function AttemptInspector({
     <section
       data-testid="attempt-inspector"
       aria-label="阶段尝试检验器"
-      className="overflow-hidden rounded-md border border-border-subtle bg-surface"
+      className="overflow-x-clip rounded-md border border-border-subtle bg-surface"
     >
-      <InspectorHeader
-        header={viewModel.header}
-        matrixCollapsed={viewModel.matrixCollapsed}
-        refreshing={viewModel.refreshing}
-        onToggleMatrixCollapsed={callbacks.onToggleMatrixCollapsed}
-        onSelectAttempt={callbacks.onSelectAttempt}
-      />
+      <div
+        data-testid="inspector-sticky-header"
+        className="sticky top-12 z-20 rounded-t-md bg-surface"
+      >
+        <InspectorHeader
+          header={viewModel.header}
+          matrixCollapsed={viewModel.matrixCollapsed}
+          refreshing={viewModel.refreshing}
+          onToggleMatrixCollapsed={callbacks.onToggleMatrixCollapsed}
+          onSelectAttempt={callbacks.onSelectAttempt}
+        />
+
+        <InspectorTabs
+          tabs={viewModel.tabs}
+          onSelectTab={callbacks.onSelectTab}
+        />
+      </div>
 
       {viewModel.errorBanner !== null ? (
         <PinnedErrorBanner banner={viewModel.errorBanner} />
       ) : null}
 
-      <InspectorTabs
-        tabs={viewModel.tabs}
-        onSelectTab={callbacks.onSelectTab}
-      />
-
       <div
         role="tabpanel"
         id={getInspectorPanelElementId(viewModel.activeTab)}
         aria-labelledby={getInspectorTabElementId(viewModel.activeTab)}
-        className="p-4"
+        className="rounded-b-md p-4"
       >
         {renderActiveTabPanel(viewModel, callbacks)}
       </div>

@@ -8,8 +8,14 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import type { AttemptId } from '../../api';
-import { EXPLICIT_UNKNOWN, type SemanticTone } from '../../domain';
-import { cn, ContextUsageBar, CopyButton, StatusPill } from '../../ui';
+import { EXPLICIT_UNKNOWN } from '../../domain';
+import {
+  cn,
+  ContextUsageBar,
+  CopyButton,
+  getToneDotClass,
+  StatusPill,
+} from '../../ui';
 import type {
   InspectorHeaderViewModel,
   PinnedErrorBannerViewModel,
@@ -49,25 +55,6 @@ export function MatrixCollapseToggle({
   );
 }
 
-function getSiblingDotClass(tone: SemanticTone): string {
-  switch (tone) {
-    case 'info':
-      return 'bg-info-solid';
-    case 'success':
-      return 'bg-success-solid';
-    case 'danger':
-      return 'bg-danger-solid';
-    case 'warning':
-      return 'bg-warning-solid';
-    case 'neutral':
-      return 'bg-neutral-solid';
-    default: {
-      const _exhaustive: never = tone;
-      return _exhaustive;
-    }
-  }
-}
-
 export interface InspectorHeaderProps {
   readonly header: InspectorHeaderViewModel;
   readonly matrixCollapsed: boolean;
@@ -92,7 +79,7 @@ export function InspectorHeader({
   const { roleMeta, siblingAttempts } = header;
 
   return (
-    <header className="sticky top-0 z-20 border-b border-border-subtle bg-surface px-4 py-3">
+    <header className="rounded-t-md border-b border-border-subtle bg-surface px-4 py-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="inline-flex items-center rounded-xs border border-border-default bg-surface-inset px-1.5 py-0.5 font-mono text-meta font-semibold text-ink-primary tabular-nums">
@@ -246,7 +233,7 @@ export function InspectorHeader({
                 aria-hidden="true"
                 className={cn(
                   'inline-block h-1.5 w-1.5 shrink-0 rounded-pill',
-                  getSiblingDotClass(pill.statusTone),
+                  getToneDotClass(pill.statusTone),
                 )}
               />
               <span>{pill.label}</span>

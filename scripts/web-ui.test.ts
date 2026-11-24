@@ -632,6 +632,16 @@ await test('ContextUsageBar renders 3-threshold progress and explicit unknown fa
   const dom = mountDom(t);
   const ui = await loadUiModule<{
     cn: unknown;
+    isPlainLeftClick: (event: {
+      button: number;
+      metaKey: boolean;
+      ctrlKey: boolean;
+      shiftKey: boolean;
+      altKey: boolean;
+    }) => boolean;
+    TONE_STYLE_MAP: Record<string, { dot: string; surface: string }>;
+    getToneDotClass: (tone: string) => string;
+    getToneSurfaceClasses: (tone: string, status?: string) => string;
     StatusPill: unknown;
     CopyButton: unknown;
     EmptyDiagnosticPanel: unknown;
@@ -650,6 +660,45 @@ await test('ContextUsageBar renders 3-threshold progress and explicit unknown fa
   }>('apps/web/src/ui/index.ts');
 
   assert.equal(typeof ui.cn, 'function');
+  assert.equal(typeof ui.isPlainLeftClick, 'function');
+  assert.equal(
+    ui.isPlainLeftClick({
+      button: 0,
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+    }),
+    true,
+  );
+  assert.equal(
+    ui.isPlainLeftClick({
+      button: 1,
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+    }),
+    false,
+  );
+  assert.equal(
+    ui.isPlainLeftClick({
+      button: 0,
+      metaKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+    }),
+    false,
+  );
+  assert.equal(typeof ui.getToneDotClass, 'function');
+  assert.equal(ui.getToneDotClass('danger'), 'bg-danger-solid');
+  assert.match(
+    ui.getToneSurfaceClasses('warning', 'interrupted'),
+    /border-dashed/,
+  );
+  assert.match(ui.getToneSurfaceClasses('neutral', 'unknown'), /border-dashed/);
+  assert.equal(typeof ui.TONE_STYLE_MAP, 'object');
   assert.equal(typeof ui.StatusPill, 'function');
   assert.equal(typeof ui.CopyButton, 'function');
   assert.equal(typeof ui.EmptyDiagnosticPanel, 'function');
@@ -712,6 +761,8 @@ await test('ContextUsageBar renders 3-threshold progress and explicit unknown fa
 await test('L3 ui sources contain no hardcoded hex colors, no dangerouslySetInnerHTML, and no upper-layer imports', () => {
   const uiFiles = [
     'apps/web/src/ui/cn.ts',
+    'apps/web/src/ui/link-utils.ts',
+    'apps/web/src/ui/tone-styles.ts',
     'apps/web/src/ui/status-pill.tsx',
     'apps/web/src/ui/copy-button.tsx',
     'apps/web/src/ui/empty-diagnostic-panel.tsx',

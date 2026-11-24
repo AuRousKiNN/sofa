@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import {
   AlertTriangle,
   ArrowDownToLine,
@@ -38,6 +39,16 @@ export function CommandLogsTabView({
   viewModel,
   callbacks,
 }: CommandLogsTabViewProps) {
+  const logContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!viewModel.followTail) return;
+    const el = logContainerRef.current;
+    if (el !== null) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [viewModel.followTail, viewModel.text, viewModel.offset]);
+
   if (viewModel.commands.length === 0) {
     return (
       <div data-testid="command-logs-viewer">
@@ -319,7 +330,11 @@ export function CommandLogsTabView({
       </div>
 
       <div className="!mt-0 overflow-hidden rounded-b-md border border-border-subtle bg-surface-inset/70">
-        <div className="max-h-[32rem] overflow-auto py-2 font-mono text-table leading-relaxed text-ink-primary">
+        <div
+          ref={logContainerRef}
+          data-testid="command-logs-scroll-container"
+          className="max-h-[32rem] overflow-auto py-2 font-mono text-table leading-relaxed text-ink-primary"
+        >
           {lines.length === 0 ? (
             <div className="px-3 py-6 text-center text-meta text-ink-muted">
               {viewModel.loading ? '正在读取日志…' : '当前流暂无输出内容'}

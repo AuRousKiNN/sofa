@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
 import { Check, ChevronDown, FolderGit2, Layers, Search } from 'lucide-react';
 import type { ProjectIdentity } from '../../api';
-import { cn } from '../../ui';
+import { cn, isPlainLeftClick } from '../../ui';
 import type { ProjectComboboxGroup, ProjectComboboxOption } from './contracts';
 
 export interface ProjectSwitcherProps {
@@ -18,16 +18,6 @@ export interface ProjectSwitcherProps {
   readonly projectsError: string | null;
   readonly onProjectSearchChange: (search: string) => void;
   readonly onSelectProject: (project: ProjectIdentity | null) => void;
-}
-
-function isPlainLeftClick(event: MouseEvent<HTMLAnchorElement>): boolean {
-  return (
-    event.button === 0 &&
-    !event.metaKey &&
-    !event.ctrlKey &&
-    !event.shiftKey &&
-    !event.altKey
-  );
 }
 
 /**

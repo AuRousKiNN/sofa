@@ -3,12 +3,12 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  PanelLeftClose,
   Pin,
   Search,
   X,
 } from 'lucide-react';
-import { pushHistory } from '../../router';
-import { cn, StatusPill } from '../../ui';
+import { cn, isPlainLeftClick, StatusPill } from '../../ui';
 import type { RunSidebarViewModel } from './contracts';
 
 export interface RunSidebarProps {
@@ -16,41 +16,37 @@ export interface RunSidebarProps {
   readonly onSearchChange: (q: string) => void;
   readonly onPageChange: (page: number) => void;
   readonly onClose: () => void;
-}
-
-function isPlainLeftClick(event: MouseEvent<HTMLAnchorElement>): boolean {
-  return (
-    event.button === 0 &&
-    !event.metaKey &&
-    !event.ctrlKey &&
-    !event.shiftKey &&
-    !event.altKey
-  );
+  readonly onToggle?: (() => void) | undefined;
+  readonly onNavigate?: ((href: string) => void) | undefined;
 }
 
 /**
  * 运行详情页左侧可折叠运行目录窄栏：
  * - 返回首页链接、目录搜索框、3 行紧凑条目骨架、直链顶部“当前查看”置顶高亮项、底部紧凑翻页器
- * - `< 1024px` 窄屏下以抽屉形式展开并支持关闭
+ * - 桌面端（`>= 1024px`）与窄屏（`< 1024px`）均响应 `sidebar.open`，支持收起/展开切换
  */
 export function RunSidebar({
   sidebar,
   onSearchChange,
   onPageChange,
   onClose,
+  onToggle,
+  onNavigate,
 }: RunSidebarProps) {
   function handleNavigate(
     event: MouseEvent<HTMLAnchorElement>,
     href: string,
     closeDrawer: boolean,
   ): void {
-    if (!isPlainLeftClick(event)) return;
+    if (onNavigate === undefined || !isPlainLeftClick(event)) return;
     event.preventDefault();
-    pushHistory(href);
+    onNavigate(href);
     if (closeDrawer) {
       onClose();
     }
   }
+
+  const handleDesktopCollapse = onToggle ?? onClose;
 
   const sidebarContent = (
     <div className="flex h-full flex-col bg-surface">
@@ -65,14 +61,25 @@ export function RunSidebar({
           <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5" />
           <span>返回首页</span>
         </a>
-        <button
-          type="button"
-          aria-label="关闭运行目录"
-          onClick={onClose}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink-primary lg:hidden cursor-pointer"
-        >
-          <X aria-hidden="true" className="h-4 w-4" />
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-label="收起运行目录"
+            title="收起运行目录"
+            onClick={handleDesktopCollapse}
+            className="hidden h-7 w-7 items-center justify-center rounded-sm text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink-primary lg:inline-flex cursor-pointer"
+          >
+            <PanelLeftClose aria-hidden="true" className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            aria-label="关闭运行目录"
+            onClick={onClose}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink-primary lg:hidden cursor-pointer"
+          >
+            <X aria-hidden="true" className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
       <div className="border-b border-border-subtle p-2.5">
@@ -246,14 +253,16 @@ export function RunSidebar({
   return (
     <>
       {/* Desktop (>= 1024px) collapsible narrow sidebar */}
-      <aside
-        aria-label="运行目录"
-        className="hidden w-72 shrink-0 border-r border-border-subtle lg:block"
-      >
-        <div className="sticky top-12 h-[calc(100vh-3rem)]">
-          {sidebarContent}
-        </div>
-      </aside>
+      {sidebar.open ? (
+        <aside
+          aria-label="运行目录"
+          className="hidden w-72 shrink-0 border-r border-border-subtle lg:block"
+        >
+          <div className="sticky top-12 h-[calc(100vh-3rem)]">
+            {sidebarContent}
+          </div>
+        </aside>
+      ) : null}
 
       {/* Mobile (< 1024px) slide-over drawer */}
       {sidebar.open ? (

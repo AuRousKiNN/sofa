@@ -521,6 +521,32 @@ await test('AttemptInspector renders fixed header, role meta, sibling switcher, 
     '[data-testid="attempt-inspector"]',
   );
   assert.ok(panel);
+  assert.equal(
+    panel.classList.contains('overflow-hidden'),
+    false,
+    'outer inspector section must not use overflow-hidden (breaks sticky descendants)',
+  );
+  const stickyWrapper = panel.querySelector(
+    '[data-testid="inspector-sticky-header"]',
+  );
+  assert.ok(stickyWrapper, 'expected single sticky wrapper for header + tabs');
+  assert.ok(stickyWrapper.classList.contains('sticky'));
+  assert.ok(stickyWrapper.classList.contains('top-12'));
+  assert.ok(stickyWrapper.classList.contains('z-20'));
+  const headerEl = stickyWrapper.querySelector('header');
+  const tablistInsideSticky = stickyWrapper.querySelector('[role="tablist"]');
+  assert.ok(headerEl, 'expected header inside sticky wrapper');
+  assert.ok(tablistInsideSticky, 'expected tablist inside sticky wrapper');
+  assert.equal(
+    headerEl.classList.contains('sticky'),
+    false,
+    'header must not have conflicting nested sticky',
+  );
+  assert.equal(
+    tablistInsideSticky.classList.contains('sticky'),
+    false,
+    'tablist must not have conflicting nested sticky',
+  );
   const text = panel.textContent ?? '';
   assert.match(text, /R2/);
   assert.match(text, /代码审查/);
@@ -813,6 +839,42 @@ await test('EventsTabView renders merged running/failed rows, filter pills, keyw
   const toggledRows: string[] = [];
   let jumpedFailed = 0;
 
+  const scrollIntoViewCalls: Array<{
+    rowKey: string | null;
+    options: unknown;
+  }> = [];
+  const originalScrollIntoViewDesc = Object.getOwnPropertyDescriptor(
+    dom.window.HTMLElement.prototype,
+    'scrollIntoView',
+  );
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'scrollIntoView', {
+    configurable: true,
+    writable: true,
+    value(
+      this: { getAttribute(name: string): string | null },
+      options?: unknown,
+    ) {
+      scrollIntoViewCalls.push({
+        rowKey: this.getAttribute('data-event-row'),
+        options,
+      });
+    },
+  });
+  t.after(() => {
+    if (originalScrollIntoViewDesc) {
+      Object.defineProperty(
+        dom.window.HTMLElement.prototype,
+        'scrollIntoView',
+        originalScrollIntoViewDesc,
+      );
+    } else {
+      Reflect.deleteProperty(
+        dom.window.HTMLElement.prototype,
+        'scrollIntoView',
+      );
+    }
+  });
+
   dom.render(
     react.createElement(AttemptInspector, {
       viewModel: makeReadyViewModel({
@@ -937,6 +999,20 @@ await test('EventsTabView renders merged running/failed rows, filter pills, keyw
     jumpBtn.click();
   });
   assert.equal(jumpedFailed, 1);
+  assert.equal(
+    scrollIntoViewCalls.some(
+      (call) =>
+        call.rowKey === 'tool:item_failed' &&
+        typeof call.options === 'object' &&
+        call.options !== null &&
+        (call.options as { behavior?: string; block?: string }).behavior ===
+          'smooth' &&
+        (call.options as { behavior?: string; block?: string }).block ===
+          'nearest',
+    ),
+    true,
+    'expected highlighted failed event row to call scrollIntoView({ behavior: "smooth", block: "nearest" })',
+  );
 
   // Running pulse & failed row badge + expanded details
   const runningRow = dom.container.querySelector(
@@ -1223,6 +1299,68 @@ await test('CommandLogsTabView renders command selector, stderr nudge, chunk/bat
     'lines',
     'wrap',
   ]);
+
+  // Follow tail auto-scrolls log container to bottom when new text/offset arrives
+  const scrollContainer = viewer.querySelector(
+    '[data-testid="command-logs-scroll-container"]',
+  );
+  assert.ok(scrollContainer, 'expected command-logs-scroll-container');
+  const scrollable = scrollContainer as unknown as {
+    scrollHeight: number;
+    scrollTop: number;
+  };
+  Object.defineProperty(scrollable, 'scrollHeight', {
+    configurable: true,
+    value: 960,
+  });
+  scrollable.scrollTop = 0;
+
+  dom.render(
+    react.createElement(AttemptInspector, {
+      viewModel: makeReadyViewModel({
+        activeTab: 'logs',
+        logs: {
+          commands: [
+            {
+              id: CMD_1,
+              label: 'pnpm run lint',
+              name: 'lint',
+              commandLine: 'pnpm run lint',
+              exitCode: 1,
+              durationMs: 4200,
+              durationLabel: '4.2s',
+              failed: true,
+              isProbe: false,
+            },
+          ],
+          selectedCommandId: CMD_1,
+          stream: 'stdout',
+          suggestStderr: true,
+          text: 'line 1\nline 2\nline 3',
+          offset: 2_097_200,
+          bytesRead: 48,
+          eof: false,
+          chunkSize: 65_536,
+          batchLoadedBytes: 2_097_200,
+          batchMaxBytes: 2_097_152,
+          hitBatchLimit: false,
+          followTail: true,
+          canFollowTail: true,
+          showLineNumbers: true,
+          wrapLines: false,
+          loading: false,
+          error: null,
+        },
+      }),
+      callbacks: makeCallbacks(),
+    }),
+  );
+
+  assert.equal(
+    scrollable.scrollTop,
+    960,
+    'expected followTail to auto-scroll container to scrollHeight',
+  );
 });
 
 await test('RawJsonTabView reuses JsonViewer and forwards controlled collapse callbacks', async (t) => {
@@ -1319,6 +1457,8 @@ await test('Attempt Inspector pure view files contain no hardcoded hex colors, n
     'apps/web/src/features/attempt-inspector/inspector-header.tsx',
     'apps/web/src/features/attempt-inspector/inspector-tabs.tsx',
     'apps/web/src/features/attempt-inspector/output-tab.tsx',
+    'apps/web/src/features/attempt-inspector/output-role-cards.tsx',
+    'apps/web/src/features/attempt-inspector/output-program-cards.tsx',
     'apps/web/src/features/attempt-inspector/events-tab.tsx',
     'apps/web/src/features/attempt-inspector/model-tab.tsx',
     'apps/web/src/features/attempt-inspector/command-logs-tab.tsx',

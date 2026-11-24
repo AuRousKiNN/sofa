@@ -554,10 +554,14 @@ await test('RunIndexView renders compact table, client quick filters, scope stri
     },
   };
 
+  const navigated: string[] = [];
   dom.render(
     react.createElement(RunIndexView, {
       viewModel: createRunIndexViewModel(),
       callbacks,
+      onNavigate: (href: string) => {
+        navigated.push(href);
+      },
     }),
   );
 
@@ -575,12 +579,46 @@ await test('RunIndexView renders compact table, client quick filters, scope stri
     'Token 用量',
   ]);
 
-  // Row content: semantic link, shortId, single-line red error with full title tooltip, progress, tokens
-  const rowLink = dom.container.querySelector(
-    'tbody a[href="/runs/run_0123456789abcdef?pageSize=25"]',
+  // Row content: every cell wraps its content in a semantic <a href> link (middle-click / Cmd-click safe)
+  const cells = [...dom.container.querySelectorAll('tbody tr:first-child td')];
+  assert.equal(cells.length, 7);
+  for (const cell of cells) {
+    const cellLink = cell.querySelector(
+      'a[href="/runs/run_0123456789abcdef?pageSize=25"]',
+    );
+    assert.ok(cellLink, 'each table cell must contain a semantic <a href>');
+  }
+
+  const titleLink = cells[1]?.querySelector(
+    'a[href="/runs/run_0123456789abcdef?pageSize=25"]',
   );
-  assert.ok(rowLink);
-  assert.match(rowLink.textContent ?? '', /修复运行列表筛选范围计数/);
+  assert.ok(titleLink);
+  assert.match(titleLink.textContent ?? '', /修复运行列表筛选范围计数/);
+
+  // Plain left-click calls onNavigate; Cmd/Ctrl-click or middle-click does not intercept
+  const lastCellLink = cells[6]?.querySelector('a');
+  assert.ok(lastCellLink);
+  react.act(() => {
+    lastCellLink.dispatchEvent(
+      new dom.window.MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        metaKey: true,
+      }),
+    );
+  });
+  assert.deepEqual(navigated, []);
+  react.act(() => {
+    lastCellLink.dispatchEvent(
+      new dom.window.MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+      }),
+    );
+  });
+  assert.deepEqual(navigated, ['/runs/run_0123456789abcdef?pageSize=25']);
 
   const errorEl = dom.container.querySelector(
     'tbody [title="质量检查失败：eslint 存在 2 个错误"]',
@@ -952,10 +990,20 @@ await test('RunDetailView renders collapsible sidebar with pinned current item, 
     },
   };
 
+  const openVm = createRunDetailViewModel();
+  const openSidebar = openVm['sidebar'] as Record<string, unknown>;
+  const detailNavigated: string[] = [];
+
   dom.render(
     react.createElement(RunDetailView, {
-      viewModel: createRunDetailViewModel(),
+      viewModel: {
+        ...openVm,
+        sidebar: { ...openSidebar, open: true },
+      },
       callbacks,
+      onNavigate: (href: string) => {
+        detailNavigated.push(href);
+      },
       inspectorSlot: react.createElement(
         'section',
         { 'data-testid': 'mock-inspector-slot' },
@@ -964,10 +1012,31 @@ await test('RunDetailView renders collapsible sidebar with pinned current item, 
     }),
   );
 
+  // Desktop sidebar is open: <aside> rendered with desktop collapse button
+  const desktopAside = dom.container.querySelector(
+    'aside[aria-label="运行目录"]',
+  );
+  assert.ok(desktopAside);
+  const desktopCollapseBtn = desktopAside.querySelector(
+    'button[aria-label="收起运行目录"]',
+  );
+  assert.ok(desktopCollapseBtn);
+  react.act(() => {
+    desktopCollapseBtn.dispatchEvent(
+      new dom.window.MouseEvent('click', { bubbles: true }),
+    );
+  });
+
   // Sidebar: back to home, pinned item, search, pager, mobile drawer toggle
-  const backLink = dom.container.querySelector('a[href="/?pageSize=25"]');
+  const backLink = desktopAside.querySelector('a[href="/?pageSize=25"]');
   assert.ok(backLink);
   assert.match(backLink.textContent ?? '', /返回首页/);
+  react.act(() => {
+    backLink.dispatchEvent(
+      new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }),
+    );
+  });
+  assert.deepEqual(detailNavigated, ['/?pageSize=25']);
   assert.match(dom.container.textContent ?? '', /当前查看/);
 
   const sidebarSearch = dom.container.querySelector(
@@ -1053,7 +1122,7 @@ await test('RunDetailView renders collapsible sidebar with pinned current item, 
   assert.ok(events.includes('attempt:att_interrupted_2'));
   assert.ok(events.includes('toggle-matrix'));
 
-  // Collapsed matrix state shows expand button
+  // Collapsed sidebar & collapsed matrix state: desktop aside hidden, desktop expand button shown
   const vm = createRunDetailViewModel();
   const matrix = vm['matrix'] as Record<string, unknown>;
   assert.ok(matrix);
@@ -1065,6 +1134,24 @@ await test('RunDetailView renders collapsible sidebar with pinned current item, 
       },
       callbacks,
     }),
+  );
+  assert.equal(
+    dom.container.querySelector('aside[aria-label="运行目录"]'),
+    null,
+  );
+  const desktopExpandBtn = dom.container.querySelector(
+    'button[aria-label="展开运行目录"]',
+  );
+  assert.ok(desktopExpandBtn);
+  const prevToggleCount = events.filter((e) => e === 'toggle-sidebar').length;
+  react.act(() => {
+    desktopExpandBtn.dispatchEvent(
+      new dom.window.MouseEvent('click', { bubbles: true }),
+    );
+  });
+  assert.equal(
+    events.filter((e) => e === 'toggle-sidebar').length,
+    prevToggleCount + 1,
   );
   assert.equal(
     dom.container.querySelector('[data-testid="matrix-cell-1-builder"]'),
@@ -1102,8 +1189,8 @@ await test('Pure presentation view sources enforce Props-driven boundaries, zero
     );
     assert.doesNotMatch(
       source,
-      /^\s*import\s+(?!type\b).*from\s+['"]\.\.\/\.\.\/(api|state)/m,
-      `forbidden runtime api/state import found in ${relPath}`,
+      /^\s*import\s+(?!type\b).*from\s+['"]\.\.\/\.\.\/(api|state|router)/m,
+      `forbidden runtime api/state/router import found in ${relPath}`,
     );
     assert.doesNotMatch(
       source,

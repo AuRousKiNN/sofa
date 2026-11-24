@@ -20,9 +20,20 @@ export {
   type EmptyDiagnosticPanelProps,
 } from './empty-diagnostic-panel';
 export { JsonViewer, type JsonViewerProps } from './json-viewer';
+export { isPlainLeftClick } from './link-utils';
 export { MarkdownView, type MarkdownViewProps } from './markdown-view';
 export {
   StatusPill,
   type StatusPillProps,
   type StatusPillSize,
 } from './status-pill';
+export {
+  getToneBadgeClasses,
+  getToneDotClass,
+  getToneIconClasses,
+  getToneMatrixCellClasses,
+  getTonePanelClasses,
+  getToneSurfaceClasses,
+  TONE_STYLE_MAP,
+  type ToneStyleTokens,
+} from './tone-styles';

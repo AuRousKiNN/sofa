@@ -118,4 +118,5 @@ export interface RunIndexCallbacks {
 export interface RunIndexProps {
   readonly viewModel: RunIndexViewModel;
   readonly callbacks: RunIndexCallbacks;
+  readonly onNavigate?: ((href: string) => void) | undefined;
 }

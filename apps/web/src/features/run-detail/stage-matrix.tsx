@@ -1,8 +1,12 @@
 import type { MouseEvent } from 'react';
 import { ChevronDown, ChevronUp, Grid2x2 } from 'lucide-react';
 import type { AttemptId } from '../../api';
-import type { DomainStatus, SemanticTone } from '../../domain';
-import { cn } from '../../ui';
+import {
+  cn,
+  getToneDotClass,
+  getToneMatrixCellClasses,
+  isPlainLeftClick,
+} from '../../ui';
 import type {
   StageMatrixCellViewModel,
   StageMatrixViewModel,
@@ -12,63 +16,6 @@ export interface StageMatrixProps {
   readonly matrix: StageMatrixViewModel;
   readonly onSelectAttempt: (attemptId: AttemptId) => void;
   readonly onToggleCollapsed: () => void;
-}
-
-function isPlainLeftClick(event: MouseEvent<HTMLAnchorElement>): boolean {
-  return (
-    event.button === 0 &&
-    !event.metaKey &&
-    !event.ctrlKey &&
-    !event.shiftKey &&
-    !event.altKey
-  );
-}
-
-function getMatrixCellClasses(
-  status: DomainStatus,
-  tone: SemanticTone,
-): string {
-  if (status === 'interrupted') {
-    return 'bg-warning-bg border-dashed border-warning-border text-warning-text hover:bg-surface-hover/70';
-  }
-  if (status === 'unknown') {
-    return 'bg-surface border-dashed border-border-strong text-ink-secondary hover:bg-surface-hover/50';
-  }
-  switch (tone) {
-    case 'info':
-      return 'bg-info-bg border-info-border text-info-text hover:bg-info-bg/80';
-    case 'success':
-      return 'bg-success-bg border-success-border text-success-text hover:bg-success-bg/80';
-    case 'danger':
-      return 'bg-danger-bg border-danger-border text-danger-text hover:bg-danger-bg/80';
-    case 'warning':
-      return 'bg-warning-bg border-warning-border text-warning-text hover:bg-warning-bg/80';
-    case 'neutral':
-      return 'bg-neutral-bg border-neutral-border text-neutral-text hover:bg-surface-hover/70';
-    default: {
-      const _exhaustive: never = tone;
-      return _exhaustive;
-    }
-  }
-}
-
-function getMatrixDotClass(tone: SemanticTone): string {
-  switch (tone) {
-    case 'info':
-      return 'bg-info-solid';
-    case 'success':
-      return 'bg-success-solid';
-    case 'danger':
-      return 'bg-danger-solid';
-    case 'warning':
-      return 'bg-warning-solid';
-    case 'neutral':
-      return 'bg-neutral-solid';
-    default: {
-      const _exhaustive: never = tone;
-      return _exhaustive;
-    }
-  }
 }
 
 /**
@@ -181,9 +128,9 @@ export function StageMatrix({
                     const isRunning = cell.status === 'running';
                     const cellClasses = cn(
                       'flex h-9 w-full items-center justify-center gap-1.5 rounded-sm border px-2 py-1 text-meta font-medium transition-all whitespace-nowrap',
-                      getMatrixCellClasses(
-                        cell.status,
+                      getToneMatrixCellClasses(
                         cell.statusPresentation.tone,
+                        cell.status,
                       ),
                       cell.selected &&
                         'border-solid border-accent ring-2 ring-accent/30 shadow-[0_0_0_4px_var(--color-accent-ring)]',
@@ -196,7 +143,7 @@ export function StageMatrix({
                           data-pulse={isRunning ? 'true' : undefined}
                           className={cn(
                             'inline-block h-1.5 w-1.5 shrink-0 rounded-pill',
-                            getMatrixDotClass(cell.statusPresentation.tone),
+                            getToneDotClass(cell.statusPresentation.tone),
                             isRunning && 'animate-pulse',
                           )}
                         />

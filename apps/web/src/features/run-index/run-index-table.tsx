@@ -1,20 +1,10 @@
 import type { MouseEvent } from 'react';
-import { pushHistory } from '../../router';
-import { cn, StatusPill } from '../../ui';
+import { cn, isPlainLeftClick, StatusPill } from '../../ui';
 import type { RunIndexRowViewModel } from './contracts';
 
 export interface RunIndexTableProps {
   readonly rows: readonly RunIndexRowViewModel[];
-}
-
-function isPlainLeftClick(event: MouseEvent<HTMLElement>): boolean {
-  return (
-    event.button === 0 &&
-    !event.metaKey &&
-    !event.ctrlKey &&
-    !event.shiftKey &&
-    !event.altKey
-  );
+  readonly onNavigate?: ((href: string) => void) | undefined;
 }
 
 function getProgressBarFillClass(row: RunIndexRowViewModel): string {
@@ -41,31 +31,17 @@ function getProgressBarFillClass(row: RunIndexRowViewModel): string {
  * 全宽高密度运行列表紧凑工程表格：
  * - 不渲染左侧目录栏，行内不堆叠工具芯片
  * - 按“状态/工作流、需求摘要、项目/工作区、阶段进度、实现验收、耗时/开始时间、Token 用量”顺序呈现
+ * - 每个单元格均以语义 `<a href>` 包裹，支持从任意单元格中键或 Cmd/Ctrl 点击在新标签页打开
  * - `< 1024px` 窄屏自动隐藏次要列（Token、开始时间、完整路径）避免横向撑破
  */
-export function RunIndexTable({ rows }: RunIndexTableProps) {
+export function RunIndexTable({ rows, onNavigate }: RunIndexTableProps) {
   function handleAnchorClick(
     event: MouseEvent<HTMLAnchorElement>,
     href: string,
   ): void {
-    if (!isPlainLeftClick(event)) return;
+    if (onNavigate === undefined || !isPlainLeftClick(event)) return;
     event.preventDefault();
-    pushHistory(href);
-  }
-
-  function handleRowClick(
-    event: MouseEvent<HTMLTableRowElement>,
-    href: string,
-  ): void {
-    if (!isPlainLeftClick(event)) return;
-    const target = event.target;
-    if (
-      target instanceof Element &&
-      target.closest('a, button, input, select, textarea') !== null
-    ) {
-      return;
-    }
-    pushHistory(href);
+    onNavigate(href);
   }
 
   return (
@@ -113,16 +89,20 @@ export function RunIndexTable({ rows }: RunIndexTableProps) {
               return (
                 <tr
                   key={row.id}
-                  onClick={(event) => {
-                    handleRowClick(event, row.href);
-                  }}
                   className={cn(
-                    'group cursor-pointer align-top transition-colors hover:bg-surface-hover/60',
+                    'group align-top transition-colors hover:bg-surface-hover/60',
                     hasFailureAccent && 'border-l-[3px] border-l-danger-solid',
                   )}
                 >
-                  <td className="px-3 py-2.5 whitespace-nowrap">
-                    <div className="flex flex-col items-start gap-1">
+                  <td className="p-0 whitespace-nowrap">
+                    <a
+                      href={row.href}
+                      tabIndex={-1}
+                      onClick={(event) => {
+                        handleAnchorClick(event, row.href);
+                      }}
+                      className="flex h-full flex-col items-start gap-1 px-3 py-2.5"
+                    >
                       <StatusPill
                         presentation={row.statusPresentation}
                         size="sm"
@@ -130,21 +110,21 @@ export function RunIndexTable({ rows }: RunIndexTableProps) {
                       <span className="font-mono text-meta text-ink-secondary">
                         {row.workflow}
                       </span>
-                    </div>
+                    </a>
                   </td>
 
-                  <td className="max-w-md px-3 py-2.5">
-                    <div className="min-w-0 space-y-0.5">
+                  <td className="max-w-md p-0">
+                    <a
+                      href={row.href}
+                      onClick={(event) => {
+                        handleAnchorClick(event, row.href);
+                      }}
+                      className="block h-full min-w-0 space-y-0.5 px-3 py-2.5"
+                    >
                       <div className="flex items-baseline gap-2">
-                        <a
-                          href={row.href}
-                          onClick={(event) => {
-                            handleAnchorClick(event, row.href);
-                          }}
-                          className="min-w-0 truncate font-medium text-ink-primary transition-colors group-hover:text-accent hover:underline"
-                        >
+                        <span className="min-w-0 truncate font-medium text-ink-primary transition-colors group-hover:text-accent group-hover:underline">
                           {row.displayTitle}
-                        </a>
+                        </span>
                         <span className="shrink-0 font-mono text-micro text-ink-muted tabular-nums">
                           {row.shortId}
                         </span>
@@ -157,11 +137,18 @@ export function RunIndexTable({ rows }: RunIndexTableProps) {
                           {row.error}
                         </p>
                       ) : null}
-                    </div>
+                    </a>
                   </td>
 
-                  <td className="max-w-44 px-3 py-2.5">
-                    <div className="min-w-0 space-y-0.5">
+                  <td className="max-w-44 p-0">
+                    <a
+                      href={row.href}
+                      tabIndex={-1}
+                      onClick={(event) => {
+                        handleAnchorClick(event, row.href);
+                      }}
+                      className="block h-full min-w-0 space-y-0.5 px-3 py-2.5"
+                    >
                       <div className="flex items-center gap-1.5">
                         <span
                           title={row.projectLabel}
@@ -176,11 +163,18 @@ export function RunIndexTable({ rows }: RunIndexTableProps) {
                       >
                         {row.checkoutDisplay}
                       </p>
-                    </div>
+                    </a>
                   </td>
 
-                  <td className="px-3 py-2.5 whitespace-nowrap">
-                    <div className="flex flex-col gap-1">
+                  <td className="p-0 whitespace-nowrap">
+                    <a
+                      href={row.href}
+                      tabIndex={-1}
+                      onClick={(event) => {
+                        handleAnchorClick(event, row.href);
+                      }}
+                      className="flex h-full flex-col gap-1 px-3 py-2.5"
+                    >
                       <div className="flex items-center justify-between gap-2 text-meta tabular-nums">
                         <span className="font-medium text-ink-primary">
                           {row.stageProgress.completed}/
@@ -208,35 +202,62 @@ export function RunIndexTable({ rows }: RunIndexTableProps) {
                           }}
                         />
                       </div>
-                    </div>
+                    </a>
                   </td>
 
-                  <td className="px-3 py-2.5 whitespace-nowrap">
-                    <StatusPill
-                      presentation={row.acceptancePresentation}
-                      size="sm"
-                    />
-                  </td>
-
-                  <td className="px-3 py-2.5 text-right whitespace-nowrap tabular-nums">
-                    <div className="font-mono font-medium text-ink-primary">
-                      {row.elapsedLabel}
-                    </div>
-                    <div
-                      title={row.startedAt}
-                      className="hidden font-mono text-meta text-ink-muted lg:block"
+                  <td className="p-0 whitespace-nowrap">
+                    <a
+                      href={row.href}
+                      tabIndex={-1}
+                      onClick={(event) => {
+                        handleAnchorClick(event, row.href);
+                      }}
+                      className="block h-full px-3 py-2.5"
                     >
-                      {row.startedAtLabel}
-                    </div>
+                      <StatusPill
+                        presentation={row.acceptancePresentation}
+                        size="sm"
+                      />
+                    </a>
                   </td>
 
-                  <td className="hidden px-3 py-2.5 text-right whitespace-nowrap tabular-nums lg:table-cell">
-                    <div className="font-mono text-ink-primary">
-                      {row.totalTokensLabel}
-                    </div>
-                    {row.simulatedUsage ? (
-                      <span className="text-micro text-ink-muted">模拟</span>
-                    ) : null}
+                  <td className="p-0 text-right whitespace-nowrap tabular-nums">
+                    <a
+                      href={row.href}
+                      tabIndex={-1}
+                      onClick={(event) => {
+                        handleAnchorClick(event, row.href);
+                      }}
+                      className="block h-full px-3 py-2.5"
+                    >
+                      <div className="font-mono font-medium text-ink-primary">
+                        {row.elapsedLabel}
+                      </div>
+                      <div
+                        title={row.startedAt}
+                        className="hidden font-mono text-meta text-ink-muted lg:block"
+                      >
+                        {row.startedAtLabel}
+                      </div>
+                    </a>
+                  </td>
+
+                  <td className="hidden p-0 text-right whitespace-nowrap tabular-nums lg:table-cell">
+                    <a
+                      href={row.href}
+                      tabIndex={-1}
+                      onClick={(event) => {
+                        handleAnchorClick(event, row.href);
+                      }}
+                      className="block h-full px-3 py-2.5"
+                    >
+                      <div className="font-mono text-ink-primary">
+                        {row.totalTokensLabel}
+                      </div>
+                      {row.simulatedUsage ? (
+                        <span className="text-micro text-ink-muted">模拟</span>
+                      ) : null}
+                    </a>
                   </td>
                 </tr>
               );

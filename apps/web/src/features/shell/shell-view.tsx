@@ -1,20 +1,9 @@
 import type { MouseEvent } from 'react';
 import { FolderTree, History, X } from 'lucide-react';
-import { pushHistory } from '../../router';
-import { cn } from '../../ui';
+import { cn, isPlainLeftClick } from '../../ui';
 import type { ShellProps } from './contracts';
 import { PollingPill } from './polling-pill';
 import { ProjectSwitcher } from './project-switcher';
-
-function isPlainLeftClick(event: MouseEvent<HTMLAnchorElement>): boolean {
-  return (
-    event.button === 0 &&
-    !event.metaKey &&
-    !event.ctrlKey &&
-    !event.shiftKey &&
-    !event.altKey
-  );
-}
 
 /**
  * 全局极简顶栏壳层：
@@ -22,14 +11,19 @@ function isPlainLeftClick(event: MouseEvent<HTMLAnchorElement>): boolean {
  * - 右侧实时轮询状态胶囊
  * - 按需展示多工作区显式项目的紧凑子筛选条，或跨项目 `?checkout=` 路径历史上下文条
  */
-export function ShellView({ header, callbacks, children }: ShellProps) {
+export function ShellView({
+  header,
+  callbacks,
+  onNavigate,
+  children,
+}: ShellProps) {
   const showContextStrip =
     header.checkoutFilter !== null || header.crossProjectCheckout !== null;
 
   function handleHomeClick(event: MouseEvent<HTMLAnchorElement>): void {
-    if (!isPlainLeftClick(event)) return;
+    if (onNavigate === undefined || !isPlainLeftClick(event)) return;
     event.preventDefault();
-    pushHistory(header.homeHref);
+    onNavigate(header.homeHref);
   }
 
   function handleSelectCheckout(
