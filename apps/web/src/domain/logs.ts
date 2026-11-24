@@ -1,0 +1,152 @@
+import type { CommandDetail, LogStream } from '../api/schemas';
+import { asRecord, nonEmptyString } from './format';
+
+/** 单次日志分块默认字节数（64 KiB）。 */
+export const LOG_CHUNK_BYTES = 64 * 1024;
+
+/** 单次「加载至末尾」批量读取上限（2 MiB）。 */
+export const LOG_BATCH_MAX_BYTES = 2 * 1024 * 1024;
+
+/** 判断命令是否为 --version 环境探针命令。 */
+export function isProbeCommand(cmd: Pick<CommandDetail, 'args'>): boolean {
+  if (!Array.isArray(cmd.args)) return false;
+  return cmd.args.some((arg) => arg === '--version');
+}
+
+/** 判定命令是否失败（failed/cancelled、非零退出码、异常未观测退出或报错信息）。 */
+export function isCommandFailed(
+  cmd: Pick<CommandDetail, 'endedAt' | 'result'>,
+): boolean {
+  const res = asRecord(cmd.result);
+  if (!res) return false;
+
+  if (res.status === 'failed' || res.status === 'cancelled') {
+    return true;
+  }
+
+  if (
+    typeof res.exitCode === 'number' &&
+    Number.isFinite(res.exitCode) &&
+    res.exitCode !== 0
+  ) {
+    return true;
+  }
+
+  if (cmd.endedAt !== null && res.exitObserved === false) {
+    return true;
+  }
+
+  if (nonEmptyString(res.error) !== null) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * 智能选择默认展示的命令日志：
+ * 1) 跳过 --version 探针命令，优先选中首个失败的非探针命令
+ * 2) 若无失败，选中首个非探针命令
+ * 3) 若全部为探针命令，退化为首个失败命令或第一条命令
+ */
+export function selectDefaultLogCommandId(
+  commands: readonly Pick<
+    CommandDetail,
+    'id' | 'args' | 'endedAt' | 'result'
+  >[],
+): string | null {
+  if (commands.length === 0) return null;
+  const nonProbes = commands.filter((cmd) => !isProbeCommand(cmd));
+  if (nonProbes.length > 0) {
+    const failedNonProbe = nonProbes.find((cmd) => isCommandFailed(cmd));
+    return failedNonProbe?.id ?? nonProbes[0]?.id ?? null;
+  }
+  const failedProbe = commands.find((cmd) => isCommandFailed(cmd));
+  return failedProbe?.id ?? commands[0]?.id ?? null;
+}
+
+/** 失败命令当前停留在 stdout 时，提示用户可切换查看 stderr。 */
+export function shouldSuggestStderr(
+  cmd: Pick<CommandDetail, 'endedAt' | 'result'> | null | undefined,
+  stream: LogStream,
+): boolean {
+  if (!cmd || stream !== 'stdout') return false;
+  return isCommandFailed(cmd);
+}
+
+export interface LogChunkProgress {
+  readonly offset: number;
+  readonly loadedBytes: number;
+  readonly eof: boolean;
+  readonly batchBytesLoaded: number;
+  readonly batchLimitReached: boolean;
+}
+
+/** 创建初始命令日志分块读取状态。 */
+export function createInitialLogProgress(): LogChunkProgress {
+  return {
+    offset: 0,
+    loadedBytes: 0,
+    eof: false,
+    batchBytesLoaded: 0,
+    batchLimitReached: false,
+  };
+}
+
+/** 计算单次批量续读允许的最大分块字节数，确保不越过 2 MiB 上限。 */
+export function nextBatchChunkLimit(
+  batchBytesLoaded: number,
+  maxBatchBytes = LOG_BATCH_MAX_BYTES,
+  chunkBytes = LOG_CHUNK_BYTES,
+): number {
+  const remaining = maxBatchBytes - batchBytesLoaded;
+  if (remaining <= 0) return 0;
+  return Math.min(chunkBytes, remaining);
+}
+
+/** 根据返回的日志分块推进偏移、累计字节、EOF 与 2 MiB 上限守卫状态。 */
+export function nextLogBatchState(
+  state: LogChunkProgress,
+  chunk: { readonly bytesRead: number; readonly nextOffset: number },
+  requestedLimit = LOG_CHUNK_BYTES,
+  maxBatchBytes = LOG_BATCH_MAX_BYTES,
+): LogChunkProgress {
+  const bytesRead = Math.max(0, chunk.bytesRead);
+  const nextBatchBytes = state.batchBytesLoaded + bytesRead;
+  const eof = bytesRead === 0 || bytesRead < requestedLimit;
+  const batchLimitReached = !eof && nextBatchBytes >= maxBatchBytes;
+
+  return {
+    offset: chunk.nextOffset,
+    loadedBytes: state.loadedBytes + bytesRead,
+    eof,
+    batchBytesLoaded: nextBatchBytes,
+    batchLimitReached,
+  };
+}
+
+/** 判断批量加载循环是否可以继续拉取下一块。 */
+export function canContinueBatchLoad(
+  state: Pick<
+    LogChunkProgress,
+    'eof' | 'batchBytesLoaded' | 'batchLimitReached'
+  >,
+  maxBatchBytes = LOG_BATCH_MAX_BYTES,
+): boolean {
+  return (
+    !state.eof &&
+    !state.batchLimitReached &&
+    state.batchBytesLoaded < maxBatchBytes
+  );
+}
+
+/** 用户确认突破 2 MiB 上限继续读取后，重置当前批次字节计数。 */
+export function resetLogBatchCounter(
+  state: LogChunkProgress,
+): LogChunkProgress {
+  return {
+    ...state,
+    batchBytesLoaded: 0,
+    batchLimitReached: false,
+  };
+}
