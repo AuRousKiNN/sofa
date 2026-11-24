@@ -4,7 +4,7 @@ import { defineConfig, loadEnv } from 'vite';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, import.meta.dirname, 'SOFA_');
-  const apiOrigin = env.SOFA_API_ORIGIN?.trim() || 'http://127.0.0.1:4173';
+  const apiOrigin = env.SOFA_API_ORIGIN?.trim() || 'http://127.0.0.1:4317';
   return {
     root: import.meta.dirname,
     plugins: [react(), tailwindcss()],

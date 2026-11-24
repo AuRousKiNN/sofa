@@ -1,4 +1,9 @@
-import type { EventKind, EventPhase, EventRow } from '../api/schemas';
+import type {
+  AttemptId,
+  EventKind,
+  EventPhase,
+  EventRow,
+} from '../api/schemas';
 import {
   asRecord,
   compactShellCommand,
@@ -13,7 +18,7 @@ export interface MergedEventItem {
   readonly rowKey: string;
   readonly id: number;
   readonly latestEventId: number;
-  readonly attemptId: string;
+  readonly attemptId: AttemptId;
   readonly stage: string;
   readonly round: number;
   readonly attempt: number;
@@ -101,7 +106,7 @@ interface MutableMergedEvent {
   rowKey: string;
   id: number;
   latestEventId: number;
-  attemptId: string;
+  attemptId: AttemptId;
   stage: string;
   round: number;
   attempt: number;

@@ -8,6 +8,7 @@ import {
 } from 'react';
 import { isAbortError } from '../api';
 import { PollingRegistryContext } from './polling-context';
+import { readDocumentHidden, subscribeVisibilityChange } from './visibility';
 
 export type IntervalResolver<T> =
   number | false | ((data: T | null) => number | false);
@@ -33,10 +34,6 @@ function resolveInterval<T>(
   data: T | null,
 ): number | false {
   return typeof resolver === 'function' ? resolver(data) : resolver;
-}
-
-function readDocumentHidden(): boolean {
-  return typeof document !== 'undefined' ? Boolean(document.hidden) : false;
 }
 
 /**
@@ -78,15 +75,8 @@ export function usePolling<T>({
   }, [onSuccess]);
 
   useEffect(() => {
-    if (registry !== null || typeof document === 'undefined') return;
-    const handleVisibility = () => {
-      setLocalHidden(Boolean(document.hidden));
-    };
-    handleVisibility();
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
+    if (registry !== null) return;
+    return subscribeVisibilityChange(setLocalHidden);
   }, [registry]);
 
   useEffect(() => {

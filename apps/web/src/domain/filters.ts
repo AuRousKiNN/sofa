@@ -100,3 +100,40 @@ export function extractWorkflowOptions(runs: readonly RunSummary[]): string[] {
     return a.localeCompare(b);
   });
 }
+
+export interface PaginationMeta<TPageSize extends number = number> {
+  readonly page: number;
+  readonly pageSize: TPageSize;
+  readonly total: number;
+  readonly totalPages: number;
+  readonly canPrevPage: boolean;
+  readonly canNextPage: boolean;
+}
+
+/** 根据当前页码、每页条数与总数计算确定性分页元信息。 */
+export function buildPaginationMeta<TPageSize extends number>({
+  page,
+  pageSize,
+  total,
+}: {
+  readonly page: number;
+  readonly pageSize: TPageSize;
+  readonly total: number;
+}): PaginationMeta<TPageSize> {
+  const safeTotal = Math.max(0, total);
+  const totalPages = Math.max(1, Math.ceil(safeTotal / pageSize));
+  return {
+    page,
+    pageSize,
+    total: safeTotal,
+    totalPages,
+    canPrevPage: page > 1,
+    canNextPage: page < totalPages,
+  };
+}
+
+/** 将目标页码限制在 `[1, totalPages]` 有效闭区间内。 */
+export function clampPage(nextPage: number, totalPages: number): number {
+  const safeTotalPages = Math.max(1, totalPages);
+  return Math.max(1, Math.min(safeTotalPages, Math.floor(nextPage)));
+}

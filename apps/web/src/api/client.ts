@@ -31,6 +31,20 @@ export function isApiError(error: unknown): error is ApiError {
   return error instanceof ApiError;
 }
 
+/** 统一格式化 API / 未知异常消息，非空消息优先，否则回退至调用方指定文案。 */
+export function formatApiErrorMessage(
+  error: unknown,
+  fallback = '请求失败',
+): string {
+  if (isApiError(error) && error.message.trim().length > 0) {
+    return error.message;
+  }
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return error.message;
+  }
+  return fallback;
+}
+
 export function isAbortError(error: unknown): boolean {
   if (error instanceof DOMException && error.name === 'AbortError') return true;
   return error instanceof Error && error.name === 'AbortError';

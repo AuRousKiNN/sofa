@@ -7,6 +7,7 @@ import {
   useState,
 } from 'react';
 import type { ReactNode } from 'react';
+import { readDocumentHidden, subscribeVisibilityChange } from './visibility';
 
 export type PollingStatus = 'live' | 'idle' | 'paused';
 
@@ -38,10 +39,6 @@ export const PollingControlContext = createContext<PollingControlValue | null>(
 export const PollingRegistryContext =
   createContext<PollingRegistryValue | null>(null);
 
-function readDocumentHidden(): boolean {
-  return typeof document !== 'undefined' ? Boolean(document.hidden) : false;
-}
-
 export function PollingProvider({ children }: { children: ReactNode }) {
   const [paused, setPaused] = useState(false);
   const [hidden, setHidden] = useState(readDocumentHidden);
@@ -51,17 +48,7 @@ export function PollingProvider({ children }: { children: ReactNode }) {
     ReadonlyMap<string, number | false>
   >(() => new Map());
 
-  useEffect(() => {
-    if (typeof document === 'undefined') return;
-    const handleVisibility = () => {
-      setHidden(Boolean(document.hidden));
-    };
-    handleVisibility();
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
-  }, []);
+  useEffect(() => subscribeVisibilityChange(setHidden), []);
 
   const pause = useCallback(() => {
     setPaused(true);

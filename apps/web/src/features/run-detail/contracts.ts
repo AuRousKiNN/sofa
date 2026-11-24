@@ -1,13 +1,17 @@
 import type { ReactNode } from 'react';
 import type {
   AttemptDetail,
+  AttemptId,
   ProjectKind,
   RunDetail,
+  RunId,
   StageDetail,
+  StageId,
 } from '../../api';
 import type {
   DomainStatus,
   MatrixAttemptEntry,
+  PaginationMeta,
   RoundGateStageSummary,
   StageMeta,
   StatusPresentation,
@@ -20,7 +24,7 @@ export type RunDetailDiagnosticState =
   | { readonly kind: 'ready' }
   | {
       readonly kind: 'not-found';
-      readonly runId: string;
+      readonly runId: RunId;
       readonly message: string;
     }
   | { readonly kind: 'history-unavailable'; readonly message: string }
@@ -31,7 +35,7 @@ export type RunDetailDiagnosticState =
     };
 
 export interface RunHeaderViewModel {
-  readonly runId: string;
+  readonly runId: RunId;
   readonly shortId: string;
   readonly workflow: string;
   readonly status: DomainStatus;
@@ -61,15 +65,15 @@ export interface RunHeaderViewModel {
 }
 
 export interface StageMatrixCellViewModel {
-  readonly stageId: string;
+  readonly stageId: StageId;
   readonly stageKey: string;
   readonly stageLabel: string;
   readonly round: number;
   readonly status: DomainStatus;
   readonly statusPresentation: StatusPresentation;
   readonly attemptCount: number;
-  readonly latestAttemptId: string | null;
-  readonly targetAttemptId: string | null;
+  readonly latestAttemptId: AttemptId | null;
+  readonly targetAttemptId: AttemptId | null;
   readonly selected: boolean;
   readonly href: string | null;
   readonly attempts: readonly MatrixAttemptEntry[];
@@ -85,12 +89,12 @@ export interface StageMatrixViewModel {
   readonly columns: readonly StageMeta[];
   readonly rows: readonly StageMatrixRowViewModel[];
   readonly collapsed: boolean;
-  readonly defaultAttemptId: string | null;
-  readonly selectedAttemptId: string | null;
+  readonly defaultAttemptId: AttemptId | null;
+  readonly selectedAttemptId: AttemptId | null;
 }
 
 export interface RunSidebarItemViewModel {
-  readonly runId: string;
+  readonly runId: RunId;
   readonly shortId: string;
   readonly pinned: boolean;
   readonly pinnedLabel: string | null;
@@ -108,14 +112,7 @@ export interface RunSidebarItemViewModel {
   readonly acceptancePresentation: StatusPresentation;
 }
 
-export interface RunSidebarPaginationViewModel {
-  readonly page: number;
-  readonly pageSize: PageSize;
-  readonly total: number;
-  readonly totalPages: number;
-  readonly canPrevPage: boolean;
-  readonly canNextPage: boolean;
-}
+export type RunSidebarPaginationViewModel = PaginationMeta<PageSize>;
 
 export interface RunSidebarViewModel {
   readonly open: boolean;
@@ -131,9 +128,9 @@ export interface RunSidebarViewModel {
 export interface RunDetailViewModel {
   readonly diagnostic: RunDetailDiagnosticState;
   readonly refreshing: boolean;
-  readonly runId: string;
-  readonly selectedAttemptId: string | null;
-  readonly defaultAttemptId: string | null;
+  readonly runId: RunId;
+  readonly selectedAttemptId: AttemptId | null;
+  readonly defaultAttemptId: AttemptId | null;
   readonly detail: RunDetail | null;
   readonly selectedStage: StageDetail | null;
   readonly selectedAttempt: AttemptDetail | null;
@@ -145,7 +142,7 @@ export interface RunDetailViewModel {
 }
 
 export interface RunDetailCallbacks {
-  readonly onSelectAttempt: (attemptId: string) => void;
+  readonly onSelectAttempt: (attemptId: AttemptId) => void;
   readonly onSelectDefaultAttempt: () => void;
   readonly onToggleMatrixCollapsed: () => void;
   readonly onToggleSidebar: () => void;

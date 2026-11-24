@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { fetchRunDetail, isApiError } from '../../api';
+import { fetchRunDetail, formatApiErrorMessage, isApiError } from '../../api';
 import type {
   ApiErrorKind,
   AttemptDetail,
+  AttemptId,
   RunDetail,
+  RunId,
   RunSummary,
   StageDetail,
 } from '../../api';
 import {
+  buildPaginationMeta,
   buildStageMatrix,
+  clampPage,
   computeElapsedMs,
   extractRequestSummary,
   filterRunsPage,
@@ -44,13 +48,6 @@ import type {
 const LIVE_DETAIL_POLL_MS = 1500;
 const RETRY_DETAIL_POLL_MS = 10_000;
 
-function formatErrorMessage(error: unknown): string | null {
-  if (error === null || error === undefined) return null;
-  if (isApiError(error)) return error.message;
-  if (error instanceof Error) return error.message;
-  return '加载运行列表失败';
-}
-
 function buildHeaderViewModel(detail: RunDetail): RunHeaderViewModel {
   const requestSummary = extractRequestSummary(
     detail.request,
@@ -58,11 +55,11 @@ function buildHeaderViewModel(detail: RunDetail): RunHeaderViewModel {
   );
   const short = shortId(detail.id);
   const usageSummary = summarizeUsage(detail.usage);
-  const elapsedMs = computeElapsedMs(
-    detail.startedAt,
-    detail.endedAt,
-    detail.status === 'running' ? Date.now() : undefined,
-  );
+  const elapsedMs = computeElapsedMs({
+    startedAt: detail.startedAt,
+    endedAt: detail.endedAt,
+    nowMs: detail.status === 'running' ? Date.now() : undefined,
+  });
 
   return {
     runId: detail.id,
@@ -99,10 +96,10 @@ function buildHeaderViewModel(detail: RunDetail): RunHeaderViewModel {
 }
 
 function buildMatrixViewModel(
-  runId: string,
+  runId: RunId,
   matrix: StageMatrix,
-  selectedAttemptId: string | null,
-  defaultAttemptId: string | null,
+  selectedAttemptId: AttemptId | null,
+  defaultAttemptId: AttemptId | null,
   collapsed: boolean,
   hrefFor: (target: RouteTarget) => string,
 ): StageMatrixViewModel {
@@ -157,7 +154,7 @@ function buildMatrixViewModel(
 
 function summaryToSidebarItem(
   run: RunSummary,
-  currentRunId: string,
+  currentRunId: RunId,
   href: string,
 ): RunSidebarItemViewModel {
   const requestSummary = extractRequestSummary(run.request, run.specification);
@@ -195,11 +192,11 @@ function detailToPinnedSidebarItem(
   const completedStages = detail.stages.filter(
     (stage) => stage.status === 'completed',
   ).length;
-  const elapsedMs = computeElapsedMs(
-    detail.startedAt,
-    detail.endedAt,
-    detail.status === 'running' ? Date.now() : undefined,
-  );
+  const elapsedMs = computeElapsedMs({
+    startedAt: detail.startedAt,
+    endedAt: detail.endedAt,
+    nowMs: detail.status === 'running' ? Date.now() : undefined,
+  });
 
   return {
     runId: detail.id,
@@ -225,8 +222,8 @@ function detailToPinnedSidebarItem(
 }
 
 export interface UseRunDetailOptions {
-  readonly runId: string;
-  readonly selectedAttemptId: string | null;
+  readonly runId: RunId;
+  readonly selectedAttemptId: AttemptId | null;
 }
 
 export interface UseRunDetailResult {
@@ -252,7 +249,7 @@ export function useRunDetail({
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const lastErrorRef = useRef<{
-    readonly runId: string;
+    readonly runId: RunId;
     readonly kind: ApiErrorKind;
   } | null>(null);
 
@@ -307,7 +304,7 @@ export function useRunDetail({
     [detail],
   );
 
-  const defaultAttemptId = useMemo<string | null>(
+  const defaultAttemptId = useMemo<AttemptId | null>(
     () => (detail ? selectDefaultAttemptId(detail) : null),
     [detail],
   );
@@ -363,10 +360,7 @@ export function useRunDetail({
       return {
         kind: 'error',
         code: 'unknown_error',
-        message:
-          detailError instanceof Error
-            ? detailError.message
-            : '加载运行详情失败',
+        message: formatApiErrorMessage(detailError, '加载运行详情失败'),
       };
     }
 
@@ -463,27 +457,24 @@ export function useRunDetail({
           ]
         : catalogItems;
 
-    const page = runsPage?.page ?? route.query.server.page;
-    const pageSize = route.query.server.pageSize;
-    const total = runsPage?.total ?? 0;
-    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const pagination = buildPaginationMeta({
+      page: runsPage?.page ?? route.query.server.page,
+      pageSize: route.query.server.pageSize,
+      total: runsPage?.total ?? 0,
+    });
 
     return {
       open: sidebarOpen,
       q: route.query.client.q,
       loading: catalog.loading,
-      error: formatErrorMessage(catalog.error),
+      error:
+        catalog.error !== null && catalog.error !== undefined
+          ? formatApiErrorMessage(catalog.error, '加载运行列表失败')
+          : null,
       invalidQueryIssues: catalog.invalidQueryIssues,
       backToIndexHref: hrefFor({ kind: 'runs' }),
       items,
-      pagination: {
-        page,
-        pageSize,
-        total,
-        totalPages,
-        canPrevPage: page > 1,
-        canNextPage: page < totalPages,
-      },
+      pagination,
     };
   }, [
     catalog.error,
@@ -500,7 +491,7 @@ export function useRunDetail({
   ]);
 
   const currentRunTarget = useCallback(
-    (attemptId: string | null): RouteTarget =>
+    (attemptId: AttemptId | null): RouteTarget =>
       attemptId !== null
         ? { kind: 'attempt', runId, attemptId }
         : { kind: 'run', runId },
@@ -508,7 +499,7 @@ export function useRunDetail({
   );
 
   const onSelectAttempt = useCallback(
-    (attemptId: string) => {
+    (attemptId: AttemptId) => {
       push(hrefFor({ kind: 'attempt', runId, attemptId }));
     },
     [hrefFor, push, runId],
@@ -540,10 +531,7 @@ export function useRunDetail({
 
   const onSidebarPageChange = useCallback(
     (nextPage: number) => {
-      const clamped = Math.max(
-        1,
-        Math.min(sidebar.pagination.totalPages, Math.floor(nextPage)),
-      );
+      const clamped = clampPage(nextPage, sidebar.pagination.totalPages);
       push(
         hrefFor(currentRunTarget(selectedAttemptId), {
           server: { page: clamped },

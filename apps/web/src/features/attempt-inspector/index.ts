@@ -42,6 +42,7 @@ export {
   shapeOutputTab,
   shapePinnedErrorBanner,
   shapeRawJsonTab,
+  tryParseAgentRecord,
 } from './shaping';
 
 export { useAttemptData } from './use-attempt-data';

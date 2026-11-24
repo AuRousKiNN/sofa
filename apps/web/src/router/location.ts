@@ -1,10 +1,18 @@
 import { z } from 'zod';
 import {
   acceptanceStatusSchema,
+  isAttemptId,
+  isRunId,
   projectKindSchema,
   runStatusSchema,
 } from '../api';
-import type { AcceptanceStatus, ProjectIdentity, RunStatus } from '../api';
+import type {
+  AcceptanceStatus,
+  AttemptId,
+  ProjectIdentity,
+  RunId,
+  RunStatus,
+} from '../api';
 
 export const PAGE_SIZES = [10, 25, 50, 100] as const;
 export type PageSize = (typeof PAGE_SIZES)[number];
@@ -14,8 +22,8 @@ const MAX_PAGE = 2_147_483_647;
 
 export type RouteTarget =
   | { kind: 'runs' }
-  | { kind: 'run'; runId: string }
-  | { kind: 'attempt'; runId: string; attemptId: string }
+  | { kind: 'run'; runId: RunId }
+  | { kind: 'attempt'; runId: RunId; attemptId: AttemptId }
   | { kind: 'not_found'; pathname: string };
 
 export interface RunServerFilter {
@@ -98,14 +106,16 @@ export function parseRouteTarget(pathname: string): RouteTarget {
   if (!match) return { kind: 'not_found', pathname };
 
   const runId = decodeSegment(match[1] ?? '');
-  if (!runId) return { kind: 'not_found', pathname };
+  if (!runId || !isRunId(runId)) return { kind: 'not_found', pathname };
 
   if (match[2] === undefined) {
     return { kind: 'run', runId };
   }
 
   const attemptId = decodeSegment(match[2]);
-  if (!attemptId) return { kind: 'not_found', pathname };
+  if (!attemptId || !isAttemptId(attemptId)) {
+    return { kind: 'not_found', pathname };
+  }
 
   return { kind: 'attempt', runId, attemptId };
 }

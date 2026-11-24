@@ -1,7 +1,9 @@
 import { useCallback, useMemo } from 'react';
-import { isApiError } from '../../api';
+import { formatApiErrorMessage, isApiError } from '../../api';
 import type { AcceptanceStatus, RunStatus, RunSummary } from '../../api';
 import {
+  buildPaginationMeta,
+  clampPage,
   extractRequestSummary,
   extractWorkflowOptions,
   filterRunsPage,
@@ -130,6 +132,21 @@ export function useRunIndex(): UseRunIndexResult {
     [hrefFor],
   );
 
+  const resetPageHref = useMemo(
+    () => hrefFor({ kind: 'runs' }, { server: { page: 1 } }),
+    [hrefFor],
+  );
+
+  const pagination = useMemo(
+    () =>
+      buildPaginationMeta({
+        page: runsPage?.page ?? serverFilter.page,
+        pageSize: serverFilter.pageSize,
+        total: runsPage?.total ?? 0,
+      }),
+    [runsPage?.page, runsPage?.total, serverFilter.page, serverFilter.pageSize],
+  );
+
   const diagnostic = useMemo<RunIndexDiagnosticState>(() => {
     if (!queryValid) {
       return {
@@ -158,7 +175,7 @@ export function useRunIndex(): UseRunIndexResult {
       return {
         kind: 'error',
         code: 'unknown_error',
-        message: error instanceof Error ? error.message : '加载运行列表失败',
+        message: formatApiErrorMessage(error, '加载运行列表失败'),
         isBadRequest: false,
         resetHref,
       };
@@ -175,7 +192,13 @@ export function useRunIndex(): UseRunIndexResult {
     }
 
     if (runsPage.runs.length === 0) {
-      return { kind: 'empty-scope', clearScopeHref };
+      return {
+        kind: 'empty-page',
+        page: pagination.page,
+        totalPages: pagination.totalPages,
+        total: pagination.total,
+        resetPageHref,
+      };
     }
 
     if (filtered.matchedCount === 0) {
@@ -189,15 +212,14 @@ export function useRunIndex(): UseRunIndexResult {
     filtered.matchedCount,
     hasActiveServerScope,
     invalidQueryIssues,
+    pagination.page,
+    pagination.total,
+    pagination.totalPages,
     queryValid,
     resetHref,
+    resetPageHref,
     runsPage,
   ]);
-
-  const page = runsPage?.page ?? serverFilter.page;
-  const pageSize = serverFilter.pageSize;
-  const total = runsPage?.total ?? 0;
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   const summaryText = filtered.hasActiveFilters
     ? `本页匹配 ${filtered.matchedCount} / ${filtered.pageCount} 条 · 共 ${filtered.totalCount} 条`
@@ -205,10 +227,10 @@ export function useRunIndex(): UseRunIndexResult {
 
   const onPageChange = useCallback(
     (nextPage: number) => {
-      const clamped = Math.max(1, Math.min(totalPages, Math.floor(nextPage)));
+      const clamped = clampPage(nextPage, pagination.totalPages);
       push(hrefFor({ kind: 'runs' }, { server: { page: clamped } }));
     },
-    [hrefFor, push, totalPages],
+    [hrefFor, pagination.totalPages, push],
   );
 
   const onPageSizeChange = useCallback(
@@ -263,6 +285,10 @@ export function useRunIndex(): UseRunIndexResult {
     push(clearScopeHref);
   }, [clearScopeHref, push]);
 
+  const onResetToFirstPage = useCallback(() => {
+    push(resetPageHref);
+  }, [push, resetPageHref]);
+
   const onResetInvalidQuery = useCallback(() => {
     replace(resetHref);
   }, [replace, resetHref]);
@@ -272,14 +298,7 @@ export function useRunIndex(): UseRunIndexResult {
       diagnostic,
       refreshing: loading && runsPage !== null,
       rows,
-      pagination: {
-        page,
-        pageSize,
-        total,
-        totalPages,
-        canPrevPage: page > 1,
-        canNextPage: page < totalPages,
-      },
+      pagination,
       filters: {
         status: clientFilter.status,
         acceptance: clientFilter.acceptance,
@@ -308,13 +327,10 @@ export function useRunIndex(): UseRunIndexResult {
       filtered.totalCount,
       hasActiveServerScope,
       loading,
-      page,
-      pageSize,
+      pagination,
       rows,
       runsPage,
       summaryText,
-      total,
-      totalPages,
       workflowOptions,
     ],
   );
@@ -330,6 +346,7 @@ export function useRunIndex(): UseRunIndexResult {
       onSearchQueryChange,
       onResetFilters,
       onClearScope,
+      onResetToFirstPage,
       onResetInvalidQuery,
       onRefresh: refresh,
     }),
@@ -340,6 +357,7 @@ export function useRunIndex(): UseRunIndexResult {
       onPageSizeChange,
       onResetFilters,
       onResetInvalidQuery,
+      onResetToFirstPage,
       onSearchQueryChange,
       onStatusFilterChange,
       onSwitchToPageSize100,

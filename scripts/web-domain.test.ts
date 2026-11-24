@@ -197,6 +197,11 @@ interface UsageSummary {
 interface FormatModule extends DomainModule {
   EXPLICIT_UNKNOWN: string;
   explicitUnknown: (value: string | number | null | undefined) => string;
+  computeElapsedMs: (params: {
+    startedAt: string | null | undefined;
+    endedAt?: string | null | undefined;
+    nowMs?: number | undefined;
+  }) => number | null;
   formatDurationMs: (ms: number | null | undefined) => string;
   formatTimestamp: (
     iso: string | null | undefined,
@@ -262,6 +267,21 @@ await test('format.ts：耗时、时间戳、路径中间截断、需求摘要�
   assert.equal(domain.formatDurationMs(1500), '1.5s');
   assert.equal(domain.formatDurationMs(65_000), '1m 05s');
   assert.equal(domain.formatDurationMs(3_660_000), '1h 01m');
+  assert.equal(
+    domain.computeElapsedMs({
+      startedAt: '2026-11-24T00:00:00.000Z',
+      endedAt: '2026-11-24T00:00:05.000Z',
+    }),
+    5000,
+  );
+  assert.equal(
+    domain.computeElapsedMs({
+      startedAt: '2026-11-24T00:00:00.000Z',
+      endedAt: null,
+      nowMs: Date.parse('2026-11-24T00:00:12.000Z'),
+    }),
+    12_000,
+  );
 
   assert.equal(domain.formatTimestamp(null), '未知');
   assert.equal(domain.formatTimestamp('not-a-date'), '未知');
@@ -962,7 +982,13 @@ await test('events.ts：tool 按 itemId 合并 started/completed、幂等去重�
   assert.equal(doneItem?.resultSummary, 'lint failed');
   assert.equal(doneItem?.exitCode, 1);
   assert.equal(doneItem?.failed, true);
-  assert.deepEqual((doneItem?.details as Record<string, unknown>).arguments, {
+  assert.ok(
+    doneItem !== undefined &&
+      typeof doneItem.details === 'object' &&
+      doneItem.details !== null &&
+      'arguments' in doneItem.details,
+  );
+  assert.deepEqual(doneItem.details.arguments, {
     cmd: 'npm run lint',
   });
 
@@ -1009,6 +1035,23 @@ interface LogsModule extends EventsModule {
     batchLimitReached: boolean;
   };
   nextLogBatchState: (
+    state: {
+      offset: number;
+      loadedBytes: number;
+      eof: boolean;
+      batchBytesLoaded: number;
+      batchLimitReached: boolean;
+    },
+    chunk: { bytesRead: number; nextOffset: number },
+    requestedLimit?: number,
+  ) => {
+    offset: number;
+    loadedBytes: number;
+    eof: boolean;
+    batchBytesLoaded: number;
+    batchLimitReached: boolean;
+  };
+  nextLogTailState: (
     state: {
       offset: number;
       loadedBytes: number;
@@ -1119,9 +1162,35 @@ await test('logs.ts：跳过 --version 探针并选首个失败命令、64 KiB �
   });
   assert.equal(progress.eof, true);
   assert.equal(domain.canContinueBatchLoad(progress), false);
+
+  // Follow tail 不累加 batchBytesLoaded 也不触发 batchLimitReached
+  let tailProgress = domain.createInitialLogProgress();
+  for (let i = 0; i < 35; i += 1) {
+    tailProgress = domain.nextLogTailState(
+      tailProgress,
+      { bytesRead: 65_536, nextOffset: (i + 1) * 65_536 },
+      65_536,
+    );
+  }
+  assert.equal(tailProgress.loadedBytes, 35 * 65_536);
+  assert.equal(tailProgress.batchBytesLoaded, 0);
+  assert.equal(tailProgress.batchLimitReached, false);
 });
 
 interface FiltersAndJsonModule extends LogsModule {
+  buildPaginationMeta: (params: {
+    page: number;
+    pageSize: number;
+    total: number;
+  }) => {
+    page: number;
+    pageSize: number;
+    total: number;
+    totalPages: number;
+    canPrevPage: boolean;
+    canNextPage: boolean;
+  };
+  clampPage: (nextPage: number, totalPages: number) => number;
   filterRunsPage: (
     runs: unknown[],
     totalCount: number,
@@ -1285,6 +1354,20 @@ await test('filters.ts 与 json-tokens.ts：当前页筛选计数、工作流提
     'plan-decompose',
     'build',
   ]);
+
+  assert.deepEqual(
+    domain.buildPaginationMeta({ page: 2, pageSize: 10, total: 25 }),
+    {
+      page: 2,
+      pageSize: 10,
+      total: 25,
+      totalPages: 3,
+      canPrevPage: true,
+      canNextPage: true,
+    },
+  );
+  assert.equal(domain.clampPage(99, 3), 3);
+  assert.equal(domain.clampPage(0, 3), 1);
 
   // JSON 分词器测试
   const sampleJson = [

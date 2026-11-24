@@ -17,6 +17,7 @@ import {
   shapeOutputTab,
   shapePinnedErrorBanner,
   shapeRawJsonTab,
+  tryParseAgentRecord,
 } from './shaping';
 import { useAttemptData } from './use-attempt-data';
 import { useCommandLogs } from './use-command-logs';
@@ -80,6 +81,12 @@ export function useAttemptInspector({
 
   const readyData = lookup.status === 'ready' ? lookup : null;
 
+  const agentRecord = useMemo(
+    () =>
+      readyData ? tryParseAgentRecord(readyData.detail.attempt.result) : null,
+    [readyData],
+  );
+
   const mergedEvents = useMemo(
     () => (readyData ? mergeEvents(readyData.events) : []),
     [readyData],
@@ -88,9 +95,13 @@ export function useAttemptInspector({
   const header = useMemo(
     () =>
       readyData
-        ? shapeInspectorHeader({ detail: readyData.detail, runDetail })
+        ? shapeInspectorHeader({
+            detail: readyData.detail,
+            runDetail,
+            agentRecord,
+          })
         : null,
-    [readyData, runDetail],
+    [agentRecord, readyData, runDetail],
   );
 
   const errorBanner = useMemo(
@@ -104,11 +115,18 @@ export function useAttemptInspector({
         ? shapeOutputTab({
             detail: readyData.detail,
             runDetail,
+            agentRecord,
             reviewReportExpanded,
             retroReportExpanded,
           })
         : null,
-    [readyData, retroReportExpanded, reviewReportExpanded, runDetail],
+    [
+      agentRecord,
+      readyData,
+      retroReportExpanded,
+      reviewReportExpanded,
+      runDetail,
+    ],
   );
 
   const model = useMemo(
@@ -116,11 +134,12 @@ export function useAttemptInspector({
       readyData
         ? shapeModelTab({
             detail: readyData.detail,
+            agentRecord,
             promptCollapsed,
             promptViewMode,
           })
         : null,
-    [promptCollapsed, promptViewMode, readyData],
+    [agentRecord, promptCollapsed, promptViewMode, readyData],
   );
 
   const events = useMemo(
