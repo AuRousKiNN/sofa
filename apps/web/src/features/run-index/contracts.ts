@@ -1,0 +1,112 @@
+import type {
+  AcceptanceStatus,
+  ProjectKind,
+  RunStatus,
+  StageProgress,
+} from '../../api';
+import type { DomainStatus, StatusPresentation } from '../../domain';
+import type { PageSize } from '../../router';
+
+export type RunIndexDiagnosticState =
+  | { readonly kind: 'ready' }
+  | { readonly kind: 'loading' }
+  | {
+      readonly kind: 'invalid-query';
+      readonly issues: readonly string[];
+      readonly resetHref: string;
+    }
+  | { readonly kind: 'history-unavailable'; readonly message: string }
+  | {
+      readonly kind: 'error';
+      readonly code: string;
+      readonly message: string;
+      readonly isBadRequest: boolean;
+      readonly resetHref: string;
+    }
+  | { readonly kind: 'empty-db' }
+  | { readonly kind: 'empty-scope'; readonly clearScopeHref: string }
+  | { readonly kind: 'empty-filter' };
+
+export interface RunIndexRowViewModel {
+  readonly id: string;
+  readonly shortId: string;
+  readonly href: string;
+  readonly workflow: string;
+  readonly status: DomainStatus;
+  readonly statusPresentation: StatusPresentation;
+  readonly acceptance: DomainStatus;
+  readonly acceptancePresentation: StatusPresentation;
+  readonly requestSummary: string | null;
+  readonly displayTitle: string;
+  readonly error: string | null;
+  readonly project: string | null;
+  readonly projectKind: ProjectKind;
+  readonly projectLabel: string;
+  readonly checkout: string;
+  readonly checkoutDisplay: string;
+  readonly stageProgress: StageProgress;
+  readonly stageProgressPct: number;
+  readonly elapsedMs: number;
+  readonly elapsedLabel: string;
+  readonly startedAt: string;
+  readonly startedAtLabel: string;
+  readonly totalTokens: number | null;
+  readonly totalTokensLabel: string;
+  readonly simulatedUsage: boolean;
+}
+
+export interface RunIndexPaginationViewModel {
+  readonly page: number;
+  readonly pageSize: PageSize;
+  readonly total: number;
+  readonly totalPages: number;
+  readonly canPrevPage: boolean;
+  readonly canNextPage: boolean;
+}
+
+export interface RunIndexFiltersViewModel {
+  readonly status: RunStatus | null;
+  readonly acceptance: AcceptanceStatus | null;
+  readonly workflow: string | null;
+  readonly q: string;
+  readonly workflowOptions: readonly string[];
+}
+
+export interface RunIndexScopeViewModel {
+  readonly matchedCount: number;
+  readonly pageCount: number;
+  readonly totalCount: number;
+  readonly hasActiveClientFilters: boolean;
+  readonly hasActiveServerScope: boolean;
+  readonly summaryText: string;
+}
+
+export interface RunIndexViewModel {
+  readonly diagnostic: RunIndexDiagnosticState;
+  readonly refreshing: boolean;
+  readonly rows: readonly RunIndexRowViewModel[];
+  readonly pagination: RunIndexPaginationViewModel;
+  readonly filters: RunIndexFiltersViewModel;
+  readonly scope: RunIndexScopeViewModel;
+}
+
+export interface RunIndexCallbacks {
+  readonly onPageChange: (page: number) => void;
+  readonly onPageSizeChange: (pageSize: PageSize) => void;
+  readonly onSwitchToPageSize100: () => void;
+  readonly onStatusFilterChange: (status: RunStatus | null) => void;
+  readonly onAcceptanceFilterChange: (
+    acceptance: AcceptanceStatus | null,
+  ) => void;
+  readonly onWorkflowFilterChange: (workflow: string | null) => void;
+  readonly onSearchQueryChange: (q: string) => void;
+  readonly onResetFilters: () => void;
+  readonly onClearScope: () => void;
+  readonly onResetInvalidQuery: () => void;
+  readonly onRefresh: () => void;
+}
+
+export interface RunIndexProps {
+  readonly viewModel: RunIndexViewModel;
+  readonly callbacks: RunIndexCallbacks;
+}
