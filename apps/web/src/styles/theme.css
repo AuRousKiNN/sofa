@@ -1,0 +1,133 @@
+@import 'tailwindcss';
+
+/*
+ * SOFA Web 浅色视觉体系（Warm Paper + Deep Teal）
+ * 单套浅色主题，所有页面与 UI 基元消费以下 @theme Design Tokens。
+ */
+@theme {
+  /* 表面色阶 */
+  --color-canvas: #f8f7f4;
+  --color-surface: #ffffff;
+  --color-surface-subtle: #fcfbf9;
+  --color-surface-inset: #f2f0eb;
+  --color-surface-hover: #eae7e0;
+
+  /* 边框色阶（1px 边框优先层级） */
+  --color-border-subtle: #ebe8e1;
+  --color-border-default: #d6d3cb;
+  --color-border-strong: #a8a29e;
+
+  /* 三级文字 */
+  --color-ink-primary: #1c1917;
+  --color-ink-secondary: #57534e;
+  --color-ink-muted: #78716c;
+
+  /* 品牌与焦点强调色（Deep Teal） */
+  --color-accent: #0f766e;
+  --color-accent-hover: #115e59;
+  --color-accent-soft: #f0fdfa;
+  --color-accent-border: #5eead4;
+  --color-accent-ring: rgba(15, 118, 110, 0.22);
+
+  /* 五套高对比度语义色阶 */
+  /* info: running */
+  --color-info-bg: #eff6ff;
+  --color-info-border: #93c5fd;
+  --color-info-text: #0969da;
+  --color-info-solid: #0969da;
+
+  /* success: completed, passed, approved */
+  --color-success-bg: #f0fdf4;
+  --color-success-border: #86efac;
+  --color-success-text: #116329;
+  --color-success-solid: #1a7f37;
+
+  /* danger: failed, rejected */
+  --color-danger-bg: #fef2f2;
+  --color-danger-border: #fca5a5;
+  --color-danger-text: #a40e26;
+  --color-danger-solid: #cf222e;
+
+  /* warning: interrupted */
+  --color-warning-bg: #fffbeb;
+  --color-warning-border: #fcd34d;
+  --color-warning-text: #9a6700;
+  --color-warning-solid: #bf8700;
+
+  /* neutral: pending, unknown */
+  --color-neutral-bg: #f2f0eb;
+  --color-neutral-border: #d6d3cb;
+  --color-neutral-text: #57534e;
+  --color-neutral-solid: #a8a29e;
+
+  /* 字体栈 */
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', 'Noto Sans SC', 'Segoe UI', Roboto, Helvetica, Arial,
+    sans-serif;
+  --font-mono:
+    'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular,
+    Menlo, Monaco, Consolas, monospace;
+
+  /* 13px 高密度工程字号阶梯 */
+  --text-page-title: 18px;
+  --text-page-title--line-height: 24px;
+  --text-section-title: 15px;
+  --text-section-title--line-height: 22px;
+  --text-body: 13px;
+  --text-body--line-height: 20px;
+  --text-table: 12px;
+  --text-table--line-height: 18px;
+  --text-meta: 11px;
+  --text-meta--line-height: 16px;
+  --text-micro: 10.5px;
+  --text-micro--line-height: 14px;
+
+  /* 圆角阶梯 */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-pill: 9999px;
+
+  /* 极轻浮层阴影（常规卡片坚持 1px 边框优先） */
+  --shadow-popover:
+    0 4px 14px rgba(28, 25, 23, 0.08), 0 1px 3px rgba(28, 25, 23, 0.05);
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    background-color: var(--color-canvas);
+    color: var(--color-ink-primary);
+    font-family: var(--font-sans);
+    font-size: var(--text-body);
+    line-height: var(--text-body--line-height);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--color-canvas);
+    color: var(--color-ink-primary);
+  }
+
+  code,
+  pre,
+  kbd,
+  samp {
+    font-family: var(--font-mono);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 1px;
+    box-shadow: 0 0 0 3px var(--color-accent-ring);
+  }
+}
+
+/* 等宽对齐数字工具类约定 */
+@utility tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
