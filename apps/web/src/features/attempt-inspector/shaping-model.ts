@@ -1,7 +1,6 @@
 import type { AgentRecord, AttemptDetailResponse } from '../../api';
 import {
   EXPLICIT_UNKNOWN,
-  asRecord,
   extractContextWindowStats,
   formatTokens,
   nonEmptyString,
@@ -45,8 +44,8 @@ export function shapeModelTab({
   const resolvedAgentRecord = resolveAgentRecord(detail, agentRecord);
   if (!resolvedAgentRecord) return null;
 
-  const actual = asRecord(resolvedAgentRecord.actual) ?? {};
-  const settings = asRecord(resolvedAgentRecord.settings) ?? {};
+  const actual = resolvedAgentRecord.actual;
+  const settings = resolvedAgentRecord.settings;
 
   const specs: ReadonlyArray<{
     readonly key: string;
@@ -57,55 +56,55 @@ export function shapeModelTab({
     {
       key: 'model',
       label: '模型 (model)',
-      actualRaw: actual.model,
+      actualRaw: actual?.model,
       settingsRaw: settings.model,
     },
     {
       key: 'provider',
       label: '提供方 (provider)',
-      actualRaw: actual.modelProvider ?? actual.provider,
+      actualRaw: actual?.modelProvider ?? actual?.provider,
       settingsRaw: settings.provider,
     },
     {
       key: 'reasoningEffort',
       label: '推理强度 (reasoningEffort)',
-      actualRaw: actual.reasoningEffort ?? actual.reasoning_effort,
+      actualRaw: actual?.reasoningEffort ?? actual?.reasoning_effort,
       settingsRaw: settings.reasoningEffort,
     },
     {
       key: 'fast',
       label: '快速模式 (fast)',
-      actualRaw: actual.fast,
+      actualRaw: actual?.fast,
       settingsRaw: settings.fast,
     },
     {
       key: 'subagents',
       label: '子代理 (subagents)',
-      actualRaw: actual.subagents,
+      actualRaw: actual?.subagents,
       settingsRaw: settings.subagents,
     },
     {
       key: 'sandbox',
       label: '沙箱策略 (sandbox)',
-      actualRaw: actual.sandbox,
+      actualRaw: actual?.sandbox,
       settingsRaw: undefined,
     },
     {
       key: 'approvalPolicy',
       label: '审批策略 (approvalPolicy)',
-      actualRaw: actual.approvalPolicy,
+      actualRaw: actual?.approvalPolicy,
       settingsRaw: undefined,
     },
     {
       key: 'approvalsReviewer',
       label: '审批审阅器 (approvalsReviewer)',
-      actualRaw: actual.approvalsReviewer,
+      actualRaw: actual?.approvalsReviewer,
       settingsRaw: undefined,
     },
     {
       key: 'cwd',
       label: '工作目录 (cwd)',
-      actualRaw: actual.cwd,
+      actualRaw: actual?.cwd,
       settingsRaw: undefined,
     },
   ];
@@ -160,7 +159,7 @@ export function shapeModelTab({
       executable: nonEmptyString(resolvedAgentRecord.executable),
       version: nonEmptyString(resolvedAgentRecord.version),
       threadId: nonEmptyString(resolvedAgentRecord.threadId),
-      simulated: Boolean(resolvedAgentRecord.simulated || actual.simulated),
+      simulated: Boolean(resolvedAgentRecord.simulated || actual?.simulated),
     },
     comparisonRows,
     tokenRows,
@@ -168,7 +167,7 @@ export function shapeModelTab({
     simulated: Boolean(
       resolvedAgentRecord.simulated ||
       usageSummary?.simulated ||
-      actual.simulated,
+      actual?.simulated,
     ),
     contextWindow,
     lastTokensLabel: formatTokens(contextWindow.lastTokens),

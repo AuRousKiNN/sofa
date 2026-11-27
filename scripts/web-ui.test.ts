@@ -1,134 +1,169 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
-import type { TestContext } from 'node:test';
-import { compileFunction } from 'node:vm';
-import { build } from 'esbuild';
-import * as react from 'react';
-import * as reactDomClient from 'react-dom/client';
-import { Window } from 'happy-dom';
+import type * as React from 'react';
+import {
+  isRecord,
+  loadBundledModule,
+  mountReactDom,
+} from './fixtures/web-test-harness.ts';
 
-const cjsRequire = createRequire(import.meta.url);
+type CnFn = (
+  ...inputs: readonly (string | false | null | undefined)[]
+) => string;
 
-const externals = new Map<string, unknown>([
-  ['react', cjsRequire('react')],
-  ['react/jsx-runtime', cjsRequire('react/jsx-runtime')],
-  ['react-dom', cjsRequire('react-dom')],
-  ['react-dom/client', cjsRequire('react-dom/client')],
-]);
+type StatusPillComponent = React.FC<{
+  readonly status?: string;
+  readonly tone?: string;
+  readonly label?: string;
+  readonly size?: 'sm' | 'md';
+}>;
 
-async function loadUiModule<T>(entryPoint: string): Promise<T> {
-  const result = await build({
-    entryPoints: [resolve(entryPoint)],
-    write: false,
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    jsx: 'automatic',
-    external: [...externals.keys()],
-  });
-  const output = result.outputFiles[0];
-  assert.ok(output, `expected bundled output for ${entryPoint}`);
-  const fn = compileFunction(output.text, ['require', 'module', 'exports']) as (
-    load: (specifier: string) => unknown,
-    module: { exports: unknown },
-    exports: unknown,
-  ) => void;
-  const mod: { exports: unknown } = { exports: {} };
-  fn(
-    (specifier: string) => {
-      assert.ok(externals.has(specifier), `未声明的测试外部依赖: ${specifier}`);
-      return externals.get(specifier);
-    },
-    mod,
-    mod.exports,
-  );
-  return mod.exports as T;
+type CopyButtonComponent = React.FC<{
+  readonly text: string;
+  readonly label?: string;
+  readonly copiedLabel?: string;
+  readonly ariaLabel?: string;
+  readonly resetDelayMs?: number;
+  readonly onCopied?: () => void;
+}>;
+
+type EmptyDiagnosticPanelComponent = React.FC<{
+  readonly kind: string;
+  readonly title?: string;
+  readonly description?: string;
+  readonly code?: string;
+  readonly details?: readonly string[];
+  readonly actions?: readonly (
+    | {
+        readonly kind: 'button';
+        readonly label: string;
+        readonly onClick: () => void;
+        readonly variant?: 'primary' | 'secondary';
+      }
+    | {
+        readonly kind: 'link';
+        readonly label: string;
+        readonly href: string;
+        readonly variant?: 'primary' | 'secondary';
+      }
+  )[];
+}>;
+
+type MarkdownViewComponent = React.FC<{
+  readonly content: string;
+  readonly emptyText?: string;
+}>;
+
+type JsonViewerComponent = React.FC<{
+  readonly value?: unknown;
+  readonly collapsedKeys?: ReadonlySet<string>;
+  readonly onToggleCollapseKey?: (key: string) => void;
+  readonly onExpandAll?: () => void;
+  readonly onCollapseAll?: () => void;
+}>;
+
+type CollapsibleCardComponent = React.FC<{
+  readonly title: React.ReactNode;
+  readonly subtitle?: React.ReactNode;
+  readonly defaultOpen?: boolean;
+  readonly open?: boolean;
+  readonly onOpenChange?: (nextOpen: boolean) => void;
+  readonly actions?: React.ReactNode;
+  readonly children?: React.ReactNode;
+}>;
+
+type ContextUsageBarComponent = React.FC<{
+  readonly stats: {
+    readonly lastTokens: number | null;
+    readonly contextWindow: number | null;
+    readonly contextPct: number | null;
+    readonly threshold: 'normal' | 'warning' | 'danger' | null;
+  };
+  readonly compact?: boolean;
+}>;
+
+interface UiBarrelModule {
+  readonly cn: CnFn;
+  readonly isPlainLeftClick: (event: {
+    button: number;
+    metaKey: boolean;
+    ctrlKey: boolean;
+    shiftKey: boolean;
+    altKey: boolean;
+  }) => boolean;
+  readonly TONE_STYLE_MAP: Record<
+    string,
+    { readonly dot: string; readonly surface: string }
+  >;
+  readonly getToneDotClass: (tone: string) => string;
+  readonly getToneSurfaceClasses: (tone: string, status?: string) => string;
+  readonly StatusPill: StatusPillComponent;
+  readonly CopyButton: CopyButtonComponent;
+  readonly EmptyDiagnosticPanel: EmptyDiagnosticPanelComponent;
+  readonly MarkdownView: MarkdownViewComponent;
+  readonly JsonViewer: JsonViewerComponent;
+  readonly CollapsibleCard: CollapsibleCardComponent;
+  readonly ContextUsageBar: ContextUsageBarComponent;
 }
 
-function mountDom(t: TestContext) {
-  const win = new Window({ url: 'http://localhost/' });
-  const keys = [
-    'window',
-    'document',
-    'navigator',
-    'location',
-    'history',
-    'Event',
-    'MouseEvent',
-    'KeyboardEvent',
-    'CustomEvent',
-    'HTMLElement',
-    'Element',
-    'Node',
-  ] as const;
-  const previous = new Map<string, PropertyDescriptor | undefined>();
-  for (const key of keys) {
-    previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, {
-      configurable: true,
-      writable: true,
-      value: Reflect.get(win, key),
-    });
-  }
-  const previousAct = Object.getOwnPropertyDescriptor(
-    globalThis,
-    'IS_REACT_ACT_ENVIRONMENT',
+function isCnModule(value: unknown): value is { readonly cn: CnFn } {
+  return isRecord(value) && typeof value.cn === 'function';
+}
+
+function isStatusPillModule(
+  value: unknown,
+): value is { readonly StatusPill: StatusPillComponent } {
+  return isRecord(value) && typeof value.StatusPill === 'function';
+}
+
+function isCopyButtonModule(
+  value: unknown,
+): value is { readonly CopyButton: CopyButtonComponent } {
+  return isRecord(value) && typeof value.CopyButton === 'function';
+}
+
+function isEmptyDiagnosticPanelModule(
+  value: unknown,
+): value is { readonly EmptyDiagnosticPanel: EmptyDiagnosticPanelComponent } {
+  return isRecord(value) && typeof value.EmptyDiagnosticPanel === 'function';
+}
+
+function isMarkdownViewModule(
+  value: unknown,
+): value is { readonly MarkdownView: MarkdownViewComponent } {
+  return isRecord(value) && typeof value.MarkdownView === 'function';
+}
+
+function isJsonViewerModule(
+  value: unknown,
+): value is { readonly JsonViewer: JsonViewerComponent } {
+  return isRecord(value) && typeof value.JsonViewer === 'function';
+}
+
+function isCollapsibleCardModule(
+  value: unknown,
+): value is { readonly CollapsibleCard: CollapsibleCardComponent } {
+  return isRecord(value) && typeof value.CollapsibleCard === 'function';
+}
+
+function isUiBarrelModule(value: unknown): value is UiBarrelModule {
+  return (
+    isRecord(value) &&
+    typeof value.cn === 'function' &&
+    typeof value.isPlainLeftClick === 'function' &&
+    isRecord(value.TONE_STYLE_MAP) &&
+    typeof value.getToneDotClass === 'function' &&
+    typeof value.getToneSurfaceClasses === 'function' &&
+    typeof value.StatusPill === 'function' &&
+    typeof value.CopyButton === 'function' &&
+    typeof value.EmptyDiagnosticPanel === 'function' &&
+    typeof value.MarkdownView === 'function' &&
+    typeof value.JsonViewer === 'function' &&
+    typeof value.CollapsibleCard === 'function' &&
+    typeof value.ContextUsageBar === 'function'
   );
-  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', {
-    configurable: true,
-    writable: true,
-    value: true,
-  });
-
-  const container = win.document.createElement('div');
-  win.document.body.appendChild(container);
-  const root = reactDomClient.createRoot(container);
-
-  let unmounted = false;
-  const unmount = (): void => {
-    if (unmounted) return;
-    unmounted = true;
-    react.act(() => {
-      root.unmount();
-    });
-  };
-
-  t.after(async () => {
-    unmount();
-    await win.happyDOM.close();
-    for (const key of keys) {
-      const desc = previous.get(key);
-      if (desc) {
-        Object.defineProperty(globalThis, key, desc);
-      } else {
-        Reflect.deleteProperty(globalThis, key);
-      }
-    }
-    if (previousAct) {
-      Object.defineProperty(
-        globalThis,
-        'IS_REACT_ACT_ENVIRONMENT',
-        previousAct,
-      );
-    } else {
-      Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
-    }
-  });
-
-  return {
-    window: win,
-    document: win.document,
-    container,
-    render: (element: react.ReactElement) => {
-      react.act(() => {
-        root.render(element);
-      });
-    },
-    unmount,
-  };
 }
 
 await test('theme.css declares Warm Paper + Deep Teal light design tokens without dark mode', () => {
@@ -175,9 +210,10 @@ await test('theme.css declares Warm Paper + Deep Teal light design tokens withou
 });
 
 await test('cn merges truthy class names and ignores falsy values', async () => {
-  const { cn } = await loadUiModule<{
-    cn: (...inputs: readonly (string | false | null | undefined)[]) => string;
-  }>('apps/web/src/ui/cn.ts');
+  const { cn } = await loadBundledModule({
+    entryPoint: 'apps/web/src/ui/cn.ts',
+    guard: isCnModule,
+  });
 
   assert.equal(cn('px-2', 'py-1'), 'px-2 py-1');
   assert.equal(
@@ -189,25 +225,22 @@ await test('cn merges truthy class names and ignores falsy values', async () => 
 });
 
 await test('StatusPill renders domain status, tone, running pulse, interrupted and unknown states', async (t) => {
-  const dom = mountDom(t);
-  const { StatusPill } = await loadUiModule<{
-    StatusPill: react.FC<{
-      readonly status?: string;
-      readonly tone?: string;
-      readonly label?: string;
-      readonly size?: 'sm' | 'md';
-    }>;
-  }>('apps/web/src/ui/status-pill.tsx');
+  const dom = mountReactDom(t);
+  const { StatusPill } = await loadBundledModule({
+    entryPoint: 'apps/web/src/ui/status-pill.tsx',
+    externals: dom.externals,
+    guard: isStatusPillModule,
+  });
 
   dom.render(
-    react.createElement(
+    dom.createElement(
       'div',
       null,
-      react.createElement(StatusPill, { status: 'running' }),
-      react.createElement(StatusPill, { status: 'interrupted' }),
-      react.createElement(StatusPill, { status: 'unknown' }),
-      react.createElement(StatusPill, { status: 'failed' }),
-      react.createElement(StatusPill, {
+      dom.createElement(StatusPill, { status: 'running' }),
+      dom.createElement(StatusPill, { status: 'interrupted' }),
+      dom.createElement(StatusPill, { status: 'unknown' }),
+      dom.createElement(StatusPill, { status: 'failed' }),
+      dom.createElement(StatusPill, {
         tone: 'success',
         label: '自定义通过',
       }),
@@ -249,17 +282,12 @@ await test('StatusPill renders domain status, tone, running pulse, interrupted a
 });
 
 await test('CopyButton copies text via clipboard API, shows brief feedback, and resets', async (t) => {
-  const dom = mountDom(t);
-  const { CopyButton } = await loadUiModule<{
-    CopyButton: react.FC<{
-      readonly text: string;
-      readonly label?: string;
-      readonly copiedLabel?: string;
-      readonly ariaLabel?: string;
-      readonly resetDelayMs?: number;
-      readonly onCopied?: () => void;
-    }>;
-  }>('apps/web/src/ui/copy-button.tsx');
+  const dom = mountReactDom(t);
+  const { CopyButton } = await loadBundledModule({
+    entryPoint: 'apps/web/src/ui/copy-button.tsx',
+    externals: dom.externals,
+    guard: isCopyButtonModule,
+  });
 
   const copiedValues: string[] = [];
   let copiedCallbacks = 0;
@@ -275,7 +303,7 @@ await test('CopyButton copies text via clipboard API, shows brief feedback, and 
   });
 
   dom.render(
-    react.createElement(CopyButton, {
+    dom.createElement(CopyButton, {
       text: 'abc1234',
       ariaLabel: '复制 SHA',
       resetDelayMs: 30,
@@ -291,7 +319,7 @@ await test('CopyButton copies text via clipboard API, shows brief feedback, and 
   assert.equal(button.getAttribute('aria-label'), '复制 SHA');
   assert.match(button.textContent ?? '', /复制/);
 
-  await react.act(async () => {
+  await dom.act(async () => {
     button.click();
     await Promise.resolve();
   });
@@ -301,7 +329,7 @@ await test('CopyButton copies text via clipboard API, shows brief feedback, and 
   assert.equal(button.getAttribute('data-copied'), 'true');
   assert.match(button.textContent ?? '', /已复制/);
 
-  await react.act(async () => {
+  await dom.act(async () => {
     await new Promise((r) => setTimeout(r, 50));
   });
 
@@ -310,42 +338,24 @@ await test('CopyButton copies text via clipboard API, shows brief feedback, and 
 });
 
 await test('EmptyDiagnosticPanel renders graded diagnostic states, details, and button/link actions', async (t) => {
-  const dom = mountDom(t);
-  const { EmptyDiagnosticPanel } = await loadUiModule<{
-    EmptyDiagnosticPanel: react.FC<{
-      readonly kind: string;
-      readonly title?: string;
-      readonly description?: string;
-      readonly code?: string;
-      readonly details?: readonly string[];
-      readonly actions?: readonly (
-        | {
-            readonly kind: 'button';
-            readonly label: string;
-            readonly onClick: () => void;
-            readonly variant?: 'primary' | 'secondary';
-          }
-        | {
-            readonly kind: 'link';
-            readonly label: string;
-            readonly href: string;
-            readonly variant?: 'primary' | 'secondary';
-          }
-      )[];
-    }>;
-  }>('apps/web/src/ui/empty-diagnostic-panel.tsx');
+  const dom = mountReactDom(t);
+  const { EmptyDiagnosticPanel } = await loadBundledModule({
+    entryPoint: 'apps/web/src/ui/empty-diagnostic-panel.tsx',
+    externals: dom.externals,
+    guard: isEmptyDiagnosticPanelModule,
+  });
 
   let clicked = 0;
 
   dom.render(
-    react.createElement(
+    dom.createElement(
       'div',
       null,
-      react.createElement(EmptyDiagnosticPanel, {
+      dom.createElement(EmptyDiagnosticPanel, {
         kind: 'history-unavailable',
         code: '503',
       }),
-      react.createElement(EmptyDiagnosticPanel, {
+      dom.createElement(EmptyDiagnosticPanel, {
         kind: 'invalid-query',
         code: '400',
         details: ['pageSize 仅支持 10/25/50/100'],
@@ -358,7 +368,7 @@ await test('EmptyDiagnosticPanel renders graded diagnostic states, details, and 
           },
         ],
       }),
-      react.createElement(EmptyDiagnosticPanel, {
+      dom.createElement(EmptyDiagnosticPanel, {
         kind: 'empty-filter',
         actions: [
           {
@@ -387,20 +397,19 @@ await test('EmptyDiagnosticPanel renders graded diagnostic states, details, and 
   assert.match(panels[2]?.textContent ?? '', /当前页筛选无匹配结果/);
   const resetBtn = panels[2]?.querySelector('button');
   assert.ok(resetBtn);
-  react.act(() => {
+  dom.act(() => {
     resetBtn.click();
   });
   assert.equal(clicked, 1);
 });
 
 await test('MarkdownView renders GFM tables, blockquotes, code, safe links and blocks raw HTML', async (t) => {
-  const dom = mountDom(t);
-  const { MarkdownView } = await loadUiModule<{
-    MarkdownView: react.FC<{
-      readonly content: string;
-      readonly emptyText?: string;
-    }>;
-  }>('apps/web/src/ui/markdown-view.tsx');
+  const dom = mountReactDom(t);
+  const { MarkdownView } = await loadBundledModule({
+    entryPoint: 'apps/web/src/ui/markdown-view.tsx',
+    externals: dom.externals,
+    guard: isMarkdownViewModule,
+  });
 
   const md = [
     '# 审查结论',
@@ -417,7 +426,7 @@ await test('MarkdownView renders GFM tables, blockquotes, code, safe links and b
     '<img src="x" onerror="window.__xss = true" />',
   ].join('\n');
 
-  dom.render(react.createElement(MarkdownView, { content: md }));
+  dom.render(dom.createElement(MarkdownView, { content: md }));
 
   assert.ok(dom.container.querySelector('h1'));
   assert.ok(dom.container.querySelector('blockquote'));
@@ -437,7 +446,7 @@ await test('MarkdownView renders GFM tables, blockquotes, code, safe links and b
   assert.equal(dom.container.querySelector('img'), null);
 
   dom.render(
-    react.createElement(MarkdownView, {
+    dom.createElement(MarkdownView, {
       content: '   ',
       emptyText: '暂无报告内容',
     }),
@@ -446,16 +455,12 @@ await test('MarkdownView renders GFM tables, blockquotes, code, safe links and b
 });
 
 await test('JsonViewer renders tokenized JSON safely, supports top-level folding, jump pills, and controlled callbacks', async (t) => {
-  const dom = mountDom(t);
-  const { JsonViewer } = await loadUiModule<{
-    JsonViewer: react.FC<{
-      readonly value?: unknown;
-      readonly collapsedKeys?: ReadonlySet<string>;
-      readonly onToggleCollapseKey?: (key: string) => void;
-      readonly onExpandAll?: () => void;
-      readonly onCollapseAll?: () => void;
-    }>;
-  }>('apps/web/src/ui/json-viewer.tsx');
+  const dom = mountReactDom(t);
+  const { JsonViewer } = await loadBundledModule({
+    entryPoint: 'apps/web/src/ui/json-viewer.tsx',
+    externals: dom.externals,
+    guard: isJsonViewerModule,
+  });
 
   const sample = {
     status: 'passed',
@@ -468,7 +473,7 @@ await test('JsonViewer renders tokenized JSON safely, supports top-level folding
     },
   };
 
-  dom.render(react.createElement(JsonViewer, { value: sample }));
+  dom.render(dom.createElement(JsonViewer, { value: sample }));
 
   assert.ok(dom.container.querySelector('[data-json-token="key"]'));
   assert.ok(dom.container.querySelector('[data-json-token="string"]'));
@@ -482,7 +487,7 @@ await test('JsonViewer renders tokenized JSON safely, supports top-level folding
     'button[data-json-action="collapse-all"]',
   );
   assert.ok(collapseAllBtn);
-  react.act(() => {
+  dom.act(() => {
     collapseAllBtn.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true }),
     );
@@ -497,7 +502,7 @@ await test('JsonViewer renders tokenized JSON safely, supports top-level folding
     'button[data-json-jump="payload"]',
   );
   assert.ok(jumpBtn);
-  react.act(() => {
+  dom.act(() => {
     jumpBtn.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true }),
     );
@@ -508,7 +513,7 @@ await test('JsonViewer renders tokenized JSON safely, supports top-level folding
   let expandedAll = 0;
   let collapsedAll = 0;
   dom.render(
-    react.createElement(JsonViewer, {
+    dom.createElement(JsonViewer, {
       value: sample,
       collapsedKeys: new Set(['payload']),
       onToggleCollapseKey: (key) => {
@@ -528,7 +533,7 @@ await test('JsonViewer renders tokenized JSON safely, supports top-level folding
     'button[data-json-action="expand-all"]',
   );
   assert.ok(expandBtn);
-  react.act(() => {
+  dom.act(() => {
     expandBtn.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true }),
     );
@@ -539,7 +544,7 @@ await test('JsonViewer renders tokenized JSON safely, supports top-level folding
     'button[data-json-toggle="payload"]',
   );
   assert.ok(togglePayloadBtn);
-  react.act(() => {
+  dom.act(() => {
     togglePayloadBtn.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true }),
     );
@@ -549,24 +554,18 @@ await test('JsonViewer renders tokenized JSON safely, supports top-level folding
 });
 
 await test('CollapsibleCard renders semantic details/summary and supports uncontrolled and controlled modes', async (t) => {
-  const dom = mountDom(t);
-  const { CollapsibleCard } = await loadUiModule<{
-    CollapsibleCard: react.FC<{
-      readonly title: react.ReactNode;
-      readonly subtitle?: react.ReactNode;
-      readonly defaultOpen?: boolean;
-      readonly open?: boolean;
-      readonly onOpenChange?: (nextOpen: boolean) => void;
-      readonly actions?: react.ReactNode;
-      readonly children?: react.ReactNode;
-    }>;
-  }>('apps/web/src/ui/collapsible-card.tsx');
+  const dom = mountReactDom(t);
+  const { CollapsibleCard } = await loadBundledModule({
+    entryPoint: 'apps/web/src/ui/collapsible-card.tsx',
+    externals: dom.externals,
+    guard: isCollapsibleCardModule,
+  });
 
   dom.render(
-    react.createElement(
+    dom.createElement(
       CollapsibleCard,
       { title: '角色指令', subtitle: '12 行', defaultOpen: false },
-      react.createElement('p', null, '详细内容'),
+      dom.createElement('p', null, '详细内容'),
     ),
   );
 
@@ -580,7 +579,7 @@ await test('CollapsibleCard renders semantic details/summary and supports uncont
   const changes: boolean[] = [];
   let actionClicks = 0;
   dom.render(
-    react.createElement(
+    dom.createElement(
       CollapsibleCard,
       {
         title: '审查报告',
@@ -588,7 +587,7 @@ await test('CollapsibleCard renders semantic details/summary and supports uncont
         onOpenChange: (next) => {
           changes.push(next);
         },
-        actions: react.createElement(
+        actions: dom.createElement(
           'button',
           {
             type: 'button',
@@ -600,7 +599,7 @@ await test('CollapsibleCard renders semantic details/summary and supports uncont
           '复制',
         ),
       },
-      react.createElement('p', null, '报告正文'),
+      dom.createElement('p', null, '报告正文'),
     ),
   );
 
@@ -614,7 +613,7 @@ await test('CollapsibleCard renders semantic details/summary and supports uncont
     'button[data-card-action="true"]',
   );
   assert.ok(actionBtn);
-  react.act(() => {
+  dom.act(() => {
     actionBtn.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true }),
     );
@@ -622,42 +621,19 @@ await test('CollapsibleCard renders semantic details/summary and supports uncont
   assert.equal(actionClicks, 1);
   assert.deepEqual(changes, []);
 
-  react.act(() => {
+  dom.act(() => {
     controlledSummary.click();
   });
   assert.deepEqual(changes, [false]);
 });
 
 await test('ContextUsageBar renders 3-threshold progress and explicit unknown fallback, and ui barrel exports all primitives cleanly', async (t) => {
-  const dom = mountDom(t);
-  const ui = await loadUiModule<{
-    cn: unknown;
-    isPlainLeftClick: (event: {
-      button: number;
-      metaKey: boolean;
-      ctrlKey: boolean;
-      shiftKey: boolean;
-      altKey: boolean;
-    }) => boolean;
-    TONE_STYLE_MAP: Record<string, { dot: string; surface: string }>;
-    getToneDotClass: (tone: string) => string;
-    getToneSurfaceClasses: (tone: string, status?: string) => string;
-    StatusPill: unknown;
-    CopyButton: unknown;
-    EmptyDiagnosticPanel: unknown;
-    MarkdownView: unknown;
-    JsonViewer: unknown;
-    CollapsibleCard: unknown;
-    ContextUsageBar: react.FC<{
-      readonly stats: {
-        readonly lastTokens: number | null;
-        readonly contextWindow: number | null;
-        readonly contextPct: number | null;
-        readonly threshold: 'normal' | 'warning' | 'danger' | null;
-      };
-      readonly compact?: boolean;
-    }>;
-  }>('apps/web/src/ui/index.ts');
+  const dom = mountReactDom(t);
+  const ui = await loadBundledModule({
+    entryPoint: 'apps/web/src/ui/index.ts',
+    externals: dom.externals,
+    guard: isUiBarrelModule,
+  });
 
   assert.equal(typeof ui.cn, 'function');
   assert.equal(typeof ui.isPlainLeftClick, 'function');
@@ -691,14 +667,38 @@ await test('ContextUsageBar renders 3-threshold progress and explicit unknown fa
     }),
     false,
   );
-  assert.equal(typeof ui.getToneDotClass, 'function');
-  assert.equal(ui.getToneDotClass('danger'), 'bg-danger-solid');
-  assert.match(
-    ui.getToneSurfaceClasses('warning', 'interrupted'),
-    /border-dashed/,
+
+  // 通过状态映射行为而非具体 Tailwind 类名验证语义色调与特殊状态区分
+  const semanticTones = [
+    'info',
+    'success',
+    'danger',
+    'warning',
+    'neutral',
+  ] as const;
+  const dotTokens = semanticTones.map((tone) => ui.getToneDotClass(tone));
+  for (const token of dotTokens) {
+    assert.ok(token.trim().length > 0, '每个语义色调应映射为非空指示样式');
+  }
+  assert.equal(
+    new Set(dotTokens).size,
+    semanticTones.length,
+    '不同语义色调应映射到互不相同的指示样式',
   );
-  assert.match(ui.getToneSurfaceClasses('neutral', 'unknown'), /border-dashed/);
-  assert.equal(typeof ui.TONE_STYLE_MAP, 'object');
+  assert.notEqual(
+    ui.getToneSurfaceClasses('warning', 'interrupted'),
+    ui.getToneSurfaceClasses('warning'),
+    'interrupted 状态应与常规 warning 表面样式有所区分',
+  );
+  assert.notEqual(
+    ui.getToneSurfaceClasses('neutral', 'unknown'),
+    ui.getToneSurfaceClasses('neutral'),
+    'unknown 状态应与常规 neutral 表面样式有所区分',
+  );
+  assert.deepEqual(
+    Object.keys(ui.TONE_STYLE_MAP).sort(),
+    [...semanticTones].sort(),
+  );
   assert.equal(typeof ui.StatusPill, 'function');
   assert.equal(typeof ui.CopyButton, 'function');
   assert.equal(typeof ui.EmptyDiagnosticPanel, 'function');
@@ -708,10 +708,10 @@ await test('ContextUsageBar renders 3-threshold progress and explicit unknown fa
   assert.equal(typeof ui.ContextUsageBar, 'function');
 
   dom.render(
-    react.createElement(
+    dom.createElement(
       'div',
       null,
-      react.createElement(ui.ContextUsageBar, {
+      dom.createElement(ui.ContextUsageBar, {
         stats: {
           lastTokens: 50_000,
           contextWindow: 200_000,
@@ -719,7 +719,7 @@ await test('ContextUsageBar renders 3-threshold progress and explicit unknown fa
           threshold: 'normal',
         },
       }),
-      react.createElement(ui.ContextUsageBar, {
+      dom.createElement(ui.ContextUsageBar, {
         stats: {
           lastTokens: 160_000,
           contextWindow: 200_000,
@@ -727,7 +727,7 @@ await test('ContextUsageBar renders 3-threshold progress and explicit unknown fa
           threshold: 'warning',
         },
       }),
-      react.createElement(ui.ContextUsageBar, {
+      dom.createElement(ui.ContextUsageBar, {
         stats: {
           lastTokens: 190_000,
           contextWindow: 200_000,
@@ -735,7 +735,7 @@ await test('ContextUsageBar renders 3-threshold progress and explicit unknown fa
           threshold: 'danger',
         },
       }),
-      react.createElement(ui.ContextUsageBar, {
+      dom.createElement(ui.ContextUsageBar, {
         stats: {
           lastTokens: null,
           contextWindow: null,

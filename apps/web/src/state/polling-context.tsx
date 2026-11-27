@@ -161,10 +161,54 @@ export function PollingProvider({ children }: { children: ReactNode }) {
   );
 }
 
+export interface PollingActivityOptions {
+  readonly pauseWhenGlobalPaused?: boolean;
+}
+
+export interface PollingActivityState {
+  readonly hidden: boolean;
+  readonly globalPaused: boolean;
+  readonly isPaused: boolean;
+  readonly refreshTick: number;
+}
+
 export function usePollingControl(): PollingControlValue {
   const ctx = useContext(PollingControlContext);
   if (!ctx) {
     throw new Error('usePollingControl 必须在 PollingProvider 内使用');
   }
   return ctx;
+}
+
+/**
+ * 公开只读轮询活跃度与暂停状态 Hook：
+ * - 在 PollingProvider 内共享全局暂停态、页面可见性与顶栏手动刷新计数
+ * - 在独立挂载（无 PollingProvider）时自动回退至本地 document visibilitychange 订阅
+ */
+export function usePollingActivity(
+  options?: PollingActivityOptions,
+): PollingActivityState {
+  const pauseWhenGlobalPaused = options?.pauseWhenGlobalPaused ?? true;
+  const registry = useContext(PollingRegistryContext);
+  const [localHidden, setLocalHidden] = useState<boolean>(readDocumentHidden);
+
+  useEffect(() => {
+    if (registry !== null) return;
+    return subscribeVisibilityChange(setLocalHidden);
+  }, [registry]);
+
+  const hidden = registry ? registry.hidden : localHidden;
+  const globalPaused = registry ? registry.paused : false;
+  const refreshTick = registry ? registry.refreshTick : 0;
+  const isPaused = hidden || (pauseWhenGlobalPaused && globalPaused);
+
+  return useMemo(
+    () => ({
+      hidden,
+      globalPaused,
+      isPaused,
+      refreshTick,
+    }),
+    [globalPaused, hidden, isPaused, refreshTick],
+  );
 }

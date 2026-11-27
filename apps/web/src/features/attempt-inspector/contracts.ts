@@ -12,6 +12,7 @@ import type {
 } from '../../api';
 import type {
   AgentExecutionMeta,
+  CommandExecutionStatus,
   ContextWindowStats,
   DomainStatus,
   EventFilterCounts,
@@ -304,6 +305,8 @@ export interface ModelTabViewModel {
   readonly prompts: readonly PromptCardViewModel[];
 }
 
+export type { CommandExecutionStatus };
+
 export interface LogCommandOptionViewModel {
   readonly id: CommandId;
   readonly label: string;
@@ -312,6 +315,9 @@ export interface LogCommandOptionViewModel {
   readonly exitCode: number | null;
   readonly durationMs: number | null;
   readonly durationLabel: string;
+  readonly status: CommandExecutionStatus;
+  readonly statusTone: SemanticTone;
+  readonly statusLabel: string;
   readonly failed: boolean;
   readonly isProbe: boolean;
 }

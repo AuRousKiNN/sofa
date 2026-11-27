@@ -11,7 +11,6 @@ import {
   Terminal,
   WrapText,
 } from 'lucide-react';
-import { EXPLICIT_UNKNOWN } from '../../domain';
 import { cn, CopyButton, EmptyDiagnosticPanel, StatusPill } from '../../ui';
 import type {
   AttemptInspectorCallbacks,
@@ -89,14 +88,14 @@ export function CommandLogsTabView({
             className="min-w-[14rem] max-w-full rounded-sm border border-border-default bg-surface px-2.5 py-1 font-mono text-table text-ink-primary focus:border-accent"
           >
             {viewModel.commands.map((cmd) => {
-              const exitText =
-                cmd.exitCode !== null
+              const statusText =
+                cmd.exitCode !== null && cmd.status !== 'unknown'
                   ? `exit ${cmd.exitCode}`
-                  : EXPLICIT_UNKNOWN;
+                  : cmd.statusLabel;
               const probeTag = cmd.isProbe ? ' [探针]' : '';
               return (
                 <option key={cmd.id} value={cmd.id}>
-                  {`${cmd.label}${probeTag} · ${exitText} · ${cmd.durationLabel}`}
+                  {`${cmd.label}${probeTag} · ${statusText} · ${cmd.durationLabel}`}
                 </option>
               );
             })}
@@ -105,13 +104,12 @@ export function CommandLogsTabView({
           {selectedCommand !== null ? (
             <div className="flex flex-wrap items-center gap-2">
               <StatusPill
-                tone={selectedCommand.failed ? 'danger' : 'success'}
+                tone={selectedCommand.statusTone}
                 label={
-                  selectedCommand.exitCode !== null
+                  selectedCommand.exitCode !== null &&
+                  selectedCommand.status !== 'unknown'
                     ? `exit ${selectedCommand.exitCode}`
-                    : selectedCommand.failed
-                      ? '失败'
-                      : '完成'
+                    : selectedCommand.statusLabel
                 }
                 size="sm"
               />

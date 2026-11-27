@@ -2,35 +2,30 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { compileFunction } from 'node:vm';
-import { build } from 'esbuild';
 import ts from 'typescript';
+import { isRecord, loadBundledModule } from './fixtures/web-test-harness.ts';
 
-async function loadPureDomainModule<T>(entryPoint: string): Promise<T> {
-  const result = await build({
-    entryPoints: [resolve(entryPoint)],
-    write: false,
-    bundle: true,
-    format: 'cjs',
+function hasFunctions(
+  value: Record<string, unknown>,
+  names: readonly string[],
+): boolean {
+  return names.every((name) => typeof value[name] === 'function');
+}
+
+async function loadPureDomainModule<T>(
+  entryPoint: string,
+  guard: (value: unknown) => value is T,
+): Promise<T> {
+  return loadBundledModule({
+    entryPoint,
     platform: 'neutral',
-    external: [],
-  });
-  const output = result.outputFiles[0];
-  assert.ok(output, `expected bundled output for ${entryPoint}`);
-  const fn = compileFunction(output.text, ['require', 'module', 'exports']) as (
-    load: (specifier: string) => unknown,
-    module: { exports: unknown },
-    exports: unknown,
-  ) => void;
-  const mod: { exports: unknown } = { exports: {} };
-  fn(
-    (specifier: string) => {
+    stubAssets: false,
+    resolveExternal: (specifier: string) => {
       throw new Error(`L1 领域层禁止任何运行时外部依赖：${specifier}`);
     },
-    mod,
-    mod.exports,
-  );
-  return mod.exports as T;
+    guard,
+    errorMessage: `领域模块 ${entryPoint} 导出不符合预期形状`,
+  });
 }
 
 interface StatusPresentation {
@@ -129,9 +124,23 @@ await test('L1 静态边界：apps/web/src/domain 零 React/DOM/Node 依赖且�
   }
 });
 
+function isDomainModule(value: unknown): value is DomainModule {
+  return (
+    isRecord(value) &&
+    hasFunctions(value, [
+      'normalizeDomainStatus',
+      'getStatusPresentation',
+      'getStageMeta',
+      'getStageLabel',
+      'isRoleStage',
+    ])
+  );
+}
+
 await test('status.ts：九大领域状态映射至五套语义色阶、中文文案并区分执行状态与业务判定', async () => {
-  const domain = await loadPureDomainModule<DomainModule>(
+  const domain = await loadPureDomainModule(
     'apps/web/src/domain/index.ts',
+    isDomainModule,
   );
 
   const expected: Array<
@@ -249,9 +258,36 @@ interface FormatModule extends DomainModule {
   }) => string;
 }
 
+function isFormatModule(value: unknown): value is FormatModule {
+  return (
+    isRecord(value) &&
+    typeof value.EXPLICIT_UNKNOWN === 'string' &&
+    hasFunctions(value, [
+      'explicitUnknown',
+      'computeElapsedMs',
+      'formatDurationMs',
+      'formatTimestamp',
+      'formatClockTime',
+      'shortSha',
+      'truncatePathMiddle',
+      'extractRequestSummary',
+      'formatTokens',
+      'summarizeUsage',
+      'toTokenBreakdownRows',
+      'extractContextWindowStats',
+      'extractAgentExecutionMeta',
+      'modelIconPath',
+      'compactShellCommand',
+      'shortCommandLabel',
+    ]) &&
+    isDomainModule(value)
+  );
+}
+
 await test('format.ts：耗时、时间戳、路径中间截断、需求摘要、Token 不双算与三段阈值及未知兜底', async () => {
-  const domain = await loadPureDomainModule<FormatModule>(
+  const domain = await loadPureDomainModule(
     'apps/web/src/domain/index.ts',
+    isFormatModule,
   );
 
   assert.equal(domain.EXPLICIT_UNKNOWN, '未知');
@@ -483,9 +519,22 @@ interface MatrixModule extends FormatModule {
   }>;
 }
 
+function isMatrixModule(value: unknown): value is MatrixModule {
+  return (
+    isRecord(value) &&
+    hasFunctions(value, [
+      'buildStageMatrix',
+      'selectDefaultAttemptId',
+      'getRoundGateStages',
+    ]) &&
+    isFormatModule(value)
+  );
+}
+
 await test('matrix.ts：轮次 × 阶段矩阵构建、业务判定语义覆盖、同轮门禁与默认聚焦优先级', async () => {
-  const domain = await loadPureDomainModule<MatrixModule>(
+  const domain = await loadPureDomainModule(
     'apps/web/src/domain/index.ts',
+    isMatrixModule,
   );
 
   const makeDetail = (stages: unknown[]) => ({
@@ -785,6 +834,15 @@ interface MergedEventItem {
   resultSummary: string | null;
   subagentAction: string | null;
   details: unknown;
+  rawEvents: Array<{
+    id: number;
+    runId: string;
+    stageId: string;
+    executionId: string;
+    phase: 'started' | 'completed';
+    status: string | null;
+    details: unknown;
+  }>;
 }
 
 interface EventsModule extends MatrixModule {
@@ -809,9 +867,18 @@ interface EventsModule extends MatrixModule {
   };
 }
 
+function isEventsModule(value: unknown): value is EventsModule {
+  return (
+    isRecord(value) &&
+    hasFunctions(value, ['isEventFailed', 'mergeEvents', 'filterEvents']) &&
+    isMatrixModule(value)
+  );
+}
+
 await test('events.ts：tool 按 itemId 合并 started/completed、幂等去重、null 独立、协作事件与失败过滤计数', async () => {
-  const domain = await loadPureDomainModule<EventsModule>(
+  const domain = await loadPureDomainModule(
     'apps/web/src/domain/index.ts',
+    isEventsModule,
   );
 
   const baseEvent = {
@@ -991,6 +1058,21 @@ await test('events.ts：tool 按 itemId 合并 started/completed、幂等去重�
   assert.deepEqual(doneItem.details.arguments, {
     cmd: 'npm run lint',
   });
+  assert.equal(doneItem.rawEvents.length, 4);
+  assert.deepEqual(
+    doneItem.rawEvents.map((e) => [e.id, e.phase, e.status]),
+    [
+      [2, 'started', 'inProgress'],
+      [3, 'started', 'inProgress'],
+      [4, 'completed', 'completed'],
+      [5, 'completed', 'completed'],
+    ],
+  );
+  assert.equal(doneItem.rawEvents[0]?.runId, 'run-1');
+  assert.equal(doneItem.rawEvents[0]?.stageId, 's-1');
+  assert.equal(doneItem.rawEvents[0]?.executionId, 'e-1');
+  assert.equal(runningItem?.rawEvents.length, 1);
+  assert.equal(runningItem?.rawEvents[0]?.id, 1);
 
   const filteredAll = domain.filterEvents(merged, 'all', '');
   assert.deepEqual(filteredAll.counts, {
@@ -1010,6 +1092,10 @@ await test('events.ts：tool 按 itemId 合并 started/completed、幂等去重�
 interface LogsModule extends EventsModule {
   LOG_CHUNK_BYTES: number;
   LOG_BATCH_MAX_BYTES: number;
+  deriveCommandExecutionStatus: (cmd: {
+    endedAt: string | null;
+    result: unknown;
+  }) => 'running' | 'completed' | 'failed' | 'unknown';
   isProbeCommand: (cmd: { args: unknown }) => boolean;
   isCommandFailed: (cmd: {
     endedAt: string | null;
@@ -1034,17 +1120,18 @@ interface LogsModule extends EventsModule {
     batchBytesLoaded: number;
     batchLimitReached: boolean;
   };
-  nextLogBatchState: (
+  nextLogBatchState: (params: {
     state: {
       offset: number;
       loadedBytes: number;
       eof: boolean;
       batchBytesLoaded: number;
       batchLimitReached: boolean;
-    },
-    chunk: { bytesRead: number; nextOffset: number },
-    requestedLimit?: number,
-  ) => {
+    };
+    chunk: { bytesRead: number; nextOffset: number };
+    requestedLimit?: number;
+    maxBatchBytes?: number;
+  }) => {
     offset: number;
     loadedBytes: number;
     eof: boolean;
@@ -1073,7 +1160,11 @@ interface LogsModule extends EventsModule {
     batchBytesLoaded: number;
     batchLimitReached: boolean;
   }) => boolean;
-  nextBatchChunkLimit: (batchBytesLoaded: number) => number;
+  nextBatchChunkLimit: (params: {
+    batchBytesLoaded: number;
+    maxBatchBytes?: number;
+    chunkBytes?: number;
+  }) => number;
   resetLogBatchCounter: (state: {
     offset: number;
     loadedBytes: number;
@@ -1089,19 +1180,48 @@ interface LogsModule extends EventsModule {
   };
 }
 
-await test('logs.ts：跳过 --version 探针并选首个失败命令、64 KiB 分块与 2 MiB 批量上限守卫', async () => {
-  const domain = await loadPureDomainModule<LogsModule>(
+function isLogsModule(value: unknown): value is LogsModule {
+  return (
+    isRecord(value) &&
+    typeof value.LOG_CHUNK_BYTES === 'number' &&
+    typeof value.LOG_BATCH_MAX_BYTES === 'number' &&
+    hasFunctions(value, [
+      'deriveCommandExecutionStatus',
+      'isProbeCommand',
+      'isCommandFailed',
+      'selectDefaultLogCommandId',
+      'shouldSuggestStderr',
+      'createInitialLogProgress',
+      'nextLogBatchState',
+      'nextLogTailState',
+      'canContinueBatchLoad',
+      'nextBatchChunkLimit',
+      'resetLogBatchCounter',
+    ]) &&
+    isEventsModule(value)
+  );
+}
+
+await test('logs.ts：跳过 --version 探针、ADR-0005 命令状态统一口径、64 KiB 分块与 2 MiB 批量上限守卫', async () => {
+  const domain = await loadPureDomainModule(
     'apps/web/src/domain/index.ts',
+    isLogsModule,
   );
 
   assert.equal(domain.LOG_CHUNK_BYTES, 65_536);
   assert.equal(domain.LOG_BATCH_MAX_BYTES, 2 * 1024 * 1024);
 
+  const runningCmd = {
+    id: 'cmd-running',
+    args: ['exec'],
+    endedAt: null,
+    result: null,
+  };
   const probeFailed = {
     id: 'cmd-probe',
     args: ['--version'],
     endedAt: '2026-11-24T00:00:01.000Z',
-    result: { status: 'failed', exitCode: 1, exitObserved: true },
+    result: { status: 'failed', exitCode: 1, signal: null, exitObserved: true },
   };
   const okCmd = {
     id: 'cmd-ok',
@@ -1113,13 +1233,106 @@ await test('logs.ts：跳过 --version 探针并选首个失败命令、64 KiB �
     id: 'cmd-fail',
     args: ['test'],
     endedAt: '2026-11-24T00:00:03.000Z',
-    result: { status: 'exited', exitCode: 1, exitObserved: true },
+    result: { status: 'exited', exitCode: 1, signal: null, exitObserved: true },
   };
+  const signaledCmd = {
+    id: 'cmd-sig',
+    args: ['test'],
+    endedAt: '2026-11-24T00:00:04.000Z',
+    result: {
+      status: 'failed',
+      exitCode: null,
+      signal: 'SIGTERM',
+      exitObserved: true,
+    },
+  };
+  const unobservedZeroCmd = {
+    id: 'cmd-unobserved-zero',
+    args: ['legacy'],
+    endedAt: '2026-11-24T00:00:05.000Z',
+    result: {
+      status: 'exited',
+      exitCode: 0,
+      signal: null,
+      exitObserved: false,
+    },
+  };
+  const legacyMissingObservedZeroCmd = {
+    id: 'cmd-legacy-missing',
+    args: ['legacy'],
+    endedAt: '2026-11-24T00:00:06.000Z',
+    result: {
+      status: 'exited',
+      exitCode: 0,
+      signal: null,
+    },
+  };
+  const legacyNullObservedCmd = {
+    id: 'cmd-legacy-null',
+    args: ['legacy'],
+    endedAt: '2026-11-24T00:00:07.000Z',
+    result: {
+      status: 'exited',
+      exitCode: 0,
+      signal: null,
+      exitObserved: null,
+    },
+  };
+  const unobservedNonZeroCmd = {
+    id: 'cmd-unobserved-nonzero',
+    args: ['legacy'],
+    endedAt: '2026-11-24T00:00:08.000Z',
+    result: {
+      status: 'failed',
+      exitCode: 1,
+      signal: null,
+      error: 'killed before exit observed',
+      exitObserved: false,
+    },
+  };
+  const endedNullResultCmd = {
+    id: 'cmd-null-result',
+    args: ['legacy'],
+    endedAt: '2026-11-24T00:00:09.000Z',
+    result: null,
+  };
+
+  assert.equal(domain.deriveCommandExecutionStatus(runningCmd), 'running');
+  assert.equal(domain.deriveCommandExecutionStatus(okCmd), 'completed');
+  assert.equal(domain.deriveCommandExecutionStatus(failedCmd), 'failed');
+  assert.equal(domain.deriveCommandExecutionStatus(signaledCmd), 'failed');
+  assert.equal(
+    domain.deriveCommandExecutionStatus(unobservedZeroCmd),
+    'unknown',
+  );
+  assert.equal(
+    domain.deriveCommandExecutionStatus(legacyMissingObservedZeroCmd),
+    'unknown',
+  );
+  assert.equal(
+    domain.deriveCommandExecutionStatus(legacyNullObservedCmd),
+    'unknown',
+  );
+  assert.equal(
+    domain.deriveCommandExecutionStatus(unobservedNonZeroCmd),
+    'unknown',
+  );
+  assert.equal(
+    domain.deriveCommandExecutionStatus(endedNullResultCmd),
+    'unknown',
+  );
 
   assert.equal(domain.isProbeCommand(probeFailed), true);
   assert.equal(domain.isProbeCommand(okCmd), false);
   assert.equal(domain.isCommandFailed(failedCmd), true);
+  assert.equal(domain.isCommandFailed(signaledCmd), true);
   assert.equal(domain.isCommandFailed(okCmd), false);
+  assert.equal(domain.isCommandFailed(runningCmd), false);
+  assert.equal(domain.isCommandFailed(unobservedZeroCmd), false);
+  assert.equal(domain.isCommandFailed(legacyMissingObservedZeroCmd), false);
+  assert.equal(domain.isCommandFailed(legacyNullObservedCmd), false);
+  assert.equal(domain.isCommandFailed(unobservedNonZeroCmd), false);
+  assert.equal(domain.isCommandFailed(endedNullResultCmd), false);
   assert.equal(
     domain.selectDefaultLogCommandId([probeFailed, okCmd, failedCmd]),
     'cmd-fail',
@@ -1132,33 +1345,53 @@ await test('logs.ts：跳过 --version 探针并选首个失败命令、64 KiB �
   assert.equal(domain.selectDefaultLogCommandId([]), null);
 
   assert.equal(domain.shouldSuggestStderr(failedCmd, 'stdout'), true);
+  assert.equal(domain.shouldSuggestStderr(signaledCmd, 'stdout'), true);
   assert.equal(domain.shouldSuggestStderr(failedCmd, 'stderr'), false);
   assert.equal(domain.shouldSuggestStderr(okCmd, 'stdout'), false);
+  assert.equal(domain.shouldSuggestStderr(unobservedZeroCmd, 'stdout'), false);
+  assert.equal(
+    domain.shouldSuggestStderr(legacyMissingObservedZeroCmd, 'stdout'),
+    false,
+  );
+  assert.equal(
+    domain.shouldSuggestStderr(unobservedNonZeroCmd, 'stdout'),
+    false,
+  );
 
   // 2 MiB = 32 * 64 KiB
   let progress = domain.createInitialLogProgress();
   for (let i = 0; i < 32; i += 1) {
     assert.equal(domain.canContinueBatchLoad(progress), true);
-    const limit = domain.nextBatchChunkLimit(progress.batchBytesLoaded);
+    const limit = domain.nextBatchChunkLimit({
+      batchBytesLoaded: progress.batchBytesLoaded,
+    });
     assert.equal(limit, 65_536);
-    progress = domain.nextLogBatchState(
-      progress,
-      { bytesRead: 65_536, nextOffset: (i + 1) * 65_536 },
-      limit,
-    );
+    progress = domain.nextLogBatchState({
+      state: progress,
+      chunk: { bytesRead: 65_536, nextOffset: (i + 1) * 65_536 },
+      requestedLimit: limit,
+    });
   }
   assert.equal(progress.loadedBytes, 2 * 1024 * 1024);
   assert.equal(progress.eof, false);
   assert.equal(progress.batchLimitReached, true);
   assert.equal(domain.canContinueBatchLoad(progress), false);
-  assert.equal(domain.nextBatchChunkLimit(progress.batchBytesLoaded), 0);
+  assert.equal(
+    domain.nextBatchChunkLimit({
+      batchBytesLoaded: progress.batchBytesLoaded,
+    }),
+    0,
+  );
 
   // 手动续读重置批量计数后，读到短块即判定 EOF
   progress = domain.resetLogBatchCounter(progress);
   assert.equal(domain.canContinueBatchLoad(progress), true);
-  progress = domain.nextLogBatchState(progress, {
-    bytesRead: 120,
-    nextOffset: progress.offset + 120,
+  progress = domain.nextLogBatchState({
+    state: progress,
+    chunk: {
+      bytesRead: 120,
+      nextOffset: progress.offset + 120,
+    },
   });
   assert.equal(progress.eof, true);
   assert.equal(domain.canContinueBatchLoad(progress), false);
@@ -1232,9 +1465,26 @@ interface FiltersAndJsonModule extends LogsModule {
   }>;
 }
 
+function isFiltersAndJsonModule(value: unknown): value is FiltersAndJsonModule {
+  return (
+    isRecord(value) &&
+    hasFunctions(value, [
+      'buildPaginationMeta',
+      'clampPage',
+      'filterRunsPage',
+      'extractWorkflowOptions',
+      'tokenizeJson',
+      'tokenizeJsonLines',
+      'extractTopLevelJsonEntries',
+    ]) &&
+    isLogsModule(value)
+  );
+}
+
 await test('filters.ts 与 json-tokens.ts：当前页筛选计数、工作流提取与只读 JSON 词法分词及顶层折叠索引', async () => {
-  const domain = await loadPureDomainModule<FiltersAndJsonModule>(
+  const domain = await loadPureDomainModule(
     'apps/web/src/domain/index.ts',
+    isFiltersAndJsonModule,
   );
 
   const pageRuns = [

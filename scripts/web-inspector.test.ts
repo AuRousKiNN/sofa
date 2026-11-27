@@ -11,53 +11,76 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { compileFunction } from 'node:vm';
-import { build } from 'esbuild';
-import * as react from 'react';
-import * as reactDom from 'react-dom';
-import * as reactDomClient from 'react-dom/client';
-import * as reactJsxRuntime from 'react/jsx-runtime';
-import * as zod from 'zod';
-import { Window } from 'happy-dom';
+import type * as React from 'react';
 import ts from 'typescript';
 import { openHistory } from '../dist/modules/history/index.js';
 import { serveHistory } from '../dist/modules/web/index.js';
+import {
+  isRecord,
+  loadBundledModule,
+  loadCommonJsModule,
+  mountReactDom,
+} from './fixtures/web-test-harness.ts';
 
-const externals = new Map<string, unknown>([
-  ['react', react],
-  ['react/jsx-runtime', reactJsxRuntime],
-  ['react-dom', reactDom],
-  ['react-dom/client', reactDomClient],
-  ['zod', zod],
-]);
+interface FullReactRuntime {
+  readonly act: {
+    (callback: () => Promise<void>): Promise<void>;
+    (callback: () => void): void;
+  };
+  readonly createElement: typeof React.createElement;
+  readonly useState: typeof React.useState;
+  readonly useMemo: typeof React.useMemo;
+}
 
-async function loadWebModule<T>(entryPoint: string): Promise<T> {
-  const result = await build({
-    entryPoints: [resolve(entryPoint)],
-    write: false,
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    jsx: 'automatic',
-    external: [...externals.keys()],
-  });
-  const output = result.outputFiles[0];
-  assert.ok(output, `expected bundled output for ${entryPoint}`);
-  const fn = compileFunction(output.text, ['require', 'module', 'exports']) as (
-    load: (specifier: string) => unknown,
-    module: { exports: unknown },
-    exports: unknown,
-  ) => void;
-  const mod: { exports: unknown } = { exports: {} };
-  fn(
-    (specifier: string) => {
-      assert.ok(externals.has(specifier), `未声明的测试外部依赖: ${specifier}`);
-      return externals.get(specifier);
-    },
-    mod,
-    mod.exports,
+function hasFunctions(
+  value: Record<string, unknown>,
+  names: readonly string[],
+): boolean {
+  return names.every((name) => typeof value[name] === 'function');
+}
+
+function isFullReactRuntime(value: unknown): value is FullReactRuntime {
+  return (
+    isRecord(value) &&
+    hasFunctions(value, ['act', 'createElement', 'useState', 'useMemo'])
   );
-  return mod.exports as T;
+}
+
+function getFullReactRuntime(
+  externals: ReadonlyMap<string, unknown>,
+): FullReactRuntime {
+  const reactMod = externals.get('react');
+  if (!isFullReactRuntime(reactMod)) {
+    assert.fail('react 运行时缺少 act/createElement/useState/useMemo 导出');
+  }
+  return reactMod;
+}
+
+function withZodExternal(
+  reactExternals: ReadonlyMap<string, unknown>,
+): ReadonlyMap<string, unknown> {
+  return new Map<string, unknown>([
+    ...reactExternals,
+    ['zod', loadCommonJsModule('zod')],
+  ]);
+}
+
+async function loadCombinedTestModule<T>(params: {
+  readonly rootDir: string;
+  readonly fileName: string;
+  readonly source: string;
+  readonly externals: ReadonlyMap<string, unknown>;
+  readonly guard: (value: unknown) => value is T;
+  readonly errorMessage: string;
+}): Promise<T> {
+  const entryPoint = join(params.rootDir, params.fileName);
+  writeFileSync(entryPoint, params.source, 'utf8');
+  return loadBundledModule({
+    entryPoint,
+    externals: params.externals,
+    guard: params.guard,
+    errorMessage: params.errorMessage,
+  });
 }
 
 interface ShapingModule {
@@ -108,6 +131,7 @@ interface ShapingModule {
   shapeOutputTab: (input: {
     detail: unknown;
     runDetail: unknown;
+    eventCount?: number;
     reviewReportExpanded: { standards: boolean; spec: boolean };
     retroReportExpanded: boolean;
   }) => (
@@ -151,11 +175,48 @@ interface ShapingModule {
         entries: Array<{ key: string }>;
       }
     | {
-        kind: 'planner' | 'decomposer' | 'scout' | 'running-empty';
+        kind: 'running-empty';
+        canNavigateToEvents: boolean;
+        canNavigateToLogs: boolean;
+      }
+    | {
+        kind: 'planner' | 'decomposer' | 'scout';
       }
   ) & {
     gateStages: Array<{ key: string }>;
   };
+  shapeEventsTab: (input: {
+    mergedEvents: unknown[];
+    filter: 'all' | 'tool' | 'collaboration' | 'failed';
+    q: string;
+    expandedKeys: ReadonlySet<string>;
+    highlightedRowKey: string | null;
+  }) => {
+    items: Array<{
+      rowKey: string;
+      rawJson: string;
+    }>;
+  };
+  shapeLogCommandOptions: (commands: unknown[]) => Array<{
+    id: string;
+    status: 'running' | 'completed' | 'failed' | 'unknown';
+    statusTone: string;
+    statusLabel: string;
+    exitCode: number | null;
+    failed: boolean;
+  }>;
+  computeInspectorTabs: (input: {
+    detail: unknown;
+    output: unknown;
+    mergedEvents: unknown[];
+    model: unknown;
+    activeTab: string;
+  }) => Array<{
+    id: string;
+    count: number | null;
+    hasFailure: boolean;
+    disabled: boolean;
+  }>;
   shapeModelTab: (input: {
     detail: unknown;
     promptCollapsed: { input: boolean; instructions: boolean };
@@ -191,7 +252,22 @@ interface ShapingModule {
   } | null;
 }
 
-await test('L4 架构边界：attempt-inspector 不导入跨特性切片或页面/样式层，逻辑与纯视图分层隔离', () => {
+function isShapingModule(value: unknown): value is ShapingModule {
+  return (
+    isRecord(value) &&
+    hasFunctions(value, [
+      'shapeInspectorHeader',
+      'shapePinnedErrorBanner',
+      'shapeOutputTab',
+      'shapeEventsTab',
+      'shapeLogCommandOptions',
+      'computeInspectorTabs',
+      'shapeModelTab',
+    ])
+  );
+}
+
+await test('L4 架构边界：attempt-inspector 不导入跨特性切片或页面/样式层，逻辑与纯视图分层隔离，禁止深导 state 内部文件', () => {
   const inspectorDir = resolve('apps/web/src/features/attempt-inspector');
   const files = readdirSync(inspectorDir).filter(
     (name) =>
@@ -228,6 +304,10 @@ await test('L4 架构边界：attempt-inspector 不导入跨特性切片或页�
                 !text.includes('/styles'),
               `${fileName} 禁止横向导入其他 feature 或页面/样式层: ${text}`,
             );
+            assert.ok(
+              !text.startsWith('../../state/'),
+              `${fileName} 禁止绕过 ../../state 公开出口深导内部文件: ${text}`,
+            );
             if (!isTsxView && !isBarrel) {
               assert.ok(
                 !text.includes('/ui'),
@@ -258,9 +338,12 @@ await test('L4 架构边界：attempt-inspector 不导入跨特性切片或页�
 });
 
 await test('Seam 1 (Output & Header & Error & Model shaping): 覆盖全部角色/程序阶段产出整形与差异对比', async () => {
-  const mod = await loadWebModule<ShapingModule>(
-    'apps/web/src/features/attempt-inspector/shaping.ts',
-  );
+  const mod = await loadBundledModule({
+    entryPoint: 'apps/web/src/features/attempt-inspector/shaping.ts',
+    externals: new Map<string, unknown>([['zod', loadCommonJsModule('zod')]]),
+    guard: isShapingModule,
+    errorMessage: 'shaping 模块导出不符合 ShapingModule 预期形状',
+  });
 
   // 1. Reviewer 产出 + 固定摘要头 + 多尝试胶囊 + 置顶错误横幅 + Model 差异对比
   const reviewerDetail = {
@@ -548,6 +631,35 @@ await test('Seam 1 (Output & Header & Error & Model shaping): 覆盖全部角色
               exitObserved: true,
             },
           },
+          {
+            // ADR-0005: 仅 stdout 匹配但 stderr 缺失时严禁猜测，必须为 null
+            name: 'lint',
+            stdout: '/tmp/logs/cmd-lint.stdout.log',
+            result: {
+              status: 'exited',
+              pid: 1,
+              exitCode: 0,
+              signal: null,
+              error: null,
+              cleanupErrors: [],
+              outputComplete: true,
+              exitObserved: true,
+            },
+          },
+          {
+            // ADR-0005: 仅名称或位置一致但无双路径匹配时必须为 null
+            name: 'lint',
+            result: {
+              status: 'exited',
+              pid: 1,
+              exitCode: 0,
+              signal: null,
+              error: null,
+              cleanupErrors: [],
+              outputComplete: true,
+              exitObserved: true,
+            },
+          },
         ],
       },
     },
@@ -566,8 +678,10 @@ await test('Seam 1 (Output & Header & Error & Model shaping): 覆盖全部角色
   assert.equal(qOutput.checks[0]?.passed, false);
   assert.equal(qOutput.checks[0]?.exitCode, 1);
   assert.equal(qOutput.checks[0]?.commandId, 'cmd-lint');
+  assert.equal(qOutput.checks[1]?.commandId, null);
+  assert.equal(qOutput.checks[2]?.commandId, null);
 
-  // 3. Running empty 与 Unknown result 兜底
+  // 3. Running empty 与 Unknown result 兜底（非角色运行中阶段无事件时不可跳转事件流）
   const runningEmptyDetail = {
     ...reviewerDetail,
     stage: { id: 'stg-b', key: 'builder', round: 2, status: 'running' },
@@ -583,10 +697,283 @@ await test('Seam 1 (Output & Header & Error & Model shaping): 覆盖全部角色
   const runningOutput = mod.shapeOutputTab({
     detail: runningEmptyDetail,
     runDetail,
+    eventCount: 0,
     reviewReportExpanded: { standards: false, spec: false },
     retroReportExpanded: true,
   });
   assert.equal(runningOutput.kind, 'running-empty');
+  if (runningOutput.kind !== 'running-empty') {
+    assert.fail('expected running-empty output');
+  }
+  assert.equal(runningOutput.canNavigateToEvents, true);
+
+  const runningProgramOutput = mod.shapeOutputTab({
+    detail: {
+      ...runningEmptyDetail,
+      stage: { id: 'stg-q-run', key: 'quality', round: 2, status: 'running' },
+    },
+    runDetail,
+    eventCount: 0,
+    reviewReportExpanded: { standards: false, spec: false },
+    retroReportExpanded: true,
+  });
+  assert.equal(runningProgramOutput.kind, 'running-empty');
+  if (runningProgramOutput.kind !== 'running-empty') {
+    assert.fail('expected running-empty output for running quality stage');
+  }
+  assert.equal(runningProgramOutput.canNavigateToEvents, false);
+
+  // 3b. shapeLogCommandOptions 显式区分 running / completed / failed / unknown，且与 ADR-0005 口径一致
+  const legacyCommands = [
+    {
+      id: 'cmd-running',
+      name: 'codex',
+      command: 'codex',
+      args: ['exec'],
+      startedAt: '2026-11-24T00:00:00.000Z',
+      endedAt: null,
+      result: null,
+    },
+    {
+      id: 'cmd-ok',
+      name: 'lint',
+      command: 'pnpm',
+      args: ['lint'],
+      startedAt: '2026-11-24T00:00:00.000Z',
+      endedAt: '2026-11-24T00:00:02.000Z',
+      result: {
+        status: 'exited',
+        pid: 1,
+        exitCode: 0,
+        signal: null,
+        error: null,
+        cleanupErrors: [],
+        outputComplete: true,
+        exitObserved: true,
+      },
+    },
+    {
+      id: 'cmd-fail',
+      name: 'test',
+      command: 'pnpm',
+      args: ['test'],
+      startedAt: '2026-11-24T00:00:00.000Z',
+      endedAt: '2026-11-24T00:00:03.000Z',
+      result: {
+        status: 'exited',
+        pid: 2,
+        exitCode: 1,
+        signal: null,
+        error: null,
+        cleanupErrors: [],
+        outputComplete: true,
+        exitObserved: true,
+      },
+    },
+    {
+      id: 'cmd-signal',
+      name: 'killed',
+      command: 'node',
+      args: ['run.js'],
+      startedAt: '2026-11-24T00:00:00.000Z',
+      endedAt: '2026-11-24T00:00:03.000Z',
+      result: {
+        status: 'failed',
+        pid: 4,
+        exitCode: null,
+        signal: 'SIGTERM',
+        error: '命令被信号 SIGTERM 终止',
+        cleanupErrors: [],
+        outputComplete: true,
+        exitObserved: true,
+      },
+    },
+    {
+      id: 'cmd-unknown-null',
+      name: 'legacy',
+      command: 'sh',
+      args: ['-c', 'true'],
+      startedAt: '2026-11-24T00:00:00.000Z',
+      endedAt: '2026-11-24T00:00:01.000Z',
+      result: null,
+    },
+    {
+      id: 'cmd-unknown-unobserved-zero',
+      name: 'unobserved-zero',
+      command: 'sh',
+      args: ['-c', 'true'],
+      startedAt: '2026-11-24T00:00:00.000Z',
+      endedAt: '2026-11-24T00:00:01.000Z',
+      result: {
+        status: 'exited',
+        pid: 3,
+        exitCode: 0,
+        signal: null,
+        error: null,
+        cleanupErrors: [],
+        outputComplete: true,
+        exitObserved: false,
+      },
+    },
+    {
+      id: 'cmd-unknown-missing-observed-zero',
+      name: 'legacy-missing',
+      command: 'sh',
+      args: ['-c', 'true'],
+      startedAt: '2026-11-24T00:00:00.000Z',
+      endedAt: '2026-11-24T00:00:01.000Z',
+      result: {
+        status: 'exited',
+        pid: 5,
+        exitCode: 0,
+        signal: null,
+        error: null,
+        cleanupErrors: [],
+        outputComplete: true,
+      },
+    },
+    {
+      id: 'cmd-unknown-unobserved-nonzero',
+      name: 'unobserved-fail',
+      command: 'sh',
+      args: ['-c', 'false'],
+      startedAt: '2026-11-24T00:00:00.000Z',
+      endedAt: '2026-11-24T00:00:01.000Z',
+      result: {
+        status: 'failed',
+        pid: 6,
+        exitCode: 1,
+        signal: null,
+        error: 'timeout',
+        cleanupErrors: [],
+        outputComplete: false,
+        exitObserved: false,
+      },
+    },
+  ];
+  const cmdOptions = mod.shapeLogCommandOptions(legacyCommands);
+  assert.deepEqual(
+    cmdOptions.map((c) => [
+      c.id,
+      c.status,
+      c.statusTone,
+      c.statusLabel,
+      c.failed,
+    ]),
+    [
+      ['cmd-running', 'running', 'info', '运行中', false],
+      ['cmd-ok', 'completed', 'success', '已完成', false],
+      ['cmd-fail', 'failed', 'danger', '失败', true],
+      ['cmd-signal', 'failed', 'danger', '失败', true],
+      ['cmd-unknown-null', 'unknown', 'neutral', '未知', false],
+      ['cmd-unknown-unobserved-zero', 'unknown', 'neutral', '未知', false],
+      [
+        'cmd-unknown-missing-observed-zero',
+        'unknown',
+        'neutral',
+        '未知',
+        false,
+      ],
+      ['cmd-unknown-unobserved-nonzero', 'unknown', 'neutral', '未知', false],
+    ],
+  );
+
+  // unknown 命令（含 exitObserved 缺失或为 false）绝不点亮命令日志 Tab 失败徽章
+  const unknownOnlyTabs = mod.computeInspectorTabs({
+    detail: {
+      ...reviewerDetail,
+      attempt: {
+        ...reviewerDetail.attempt,
+        commands: legacyCommands.filter((c) => c.id.startsWith('cmd-unknown-')),
+      },
+    },
+    output: {
+      kind: 'unknown-result',
+      isEmpty: false,
+      entries: [],
+      gateStages: [],
+    },
+    mergedEvents: [],
+    model: null,
+    activeTab: 'output',
+  });
+  const logsTabForUnknown = unknownOnlyTabs.find((tab) => tab.id === 'logs');
+  assert.equal(logsTabForUnknown?.count, 4);
+  assert.equal(logsTabForUnknown?.hasFailure, false);
+
+  // 3c. shapeEventsTab rawJson 序列化无损原始事件数组
+  const rawStarted = {
+    id: 10,
+    runId: 'run-1',
+    stageId: 'stg-b',
+    stage: 'builder',
+    round: 1,
+    attemptId: 'att-b',
+    attempt: 1,
+    executionId: 'exec-1',
+    kind: 'tool',
+    phase: 'started',
+    threadId: 'thr-1',
+    turnId: 'turn-1',
+    itemId: 'item-1',
+    name: 'commandExecution',
+    status: 'inProgress',
+    observedAt: '2026-11-24T00:00:01.000Z',
+    startedAt: '2026-11-24T00:00:01.000Z',
+    completedAt: null,
+    inputSummary: 'pnpm test',
+    resultSummary: null,
+    details: { command: 'pnpm test' },
+  };
+  const rawCompleted = {
+    ...rawStarted,
+    id: 11,
+    phase: 'completed',
+    status: 'completed',
+    observedAt: '2026-11-24T00:00:02.000Z',
+    completedAt: '2026-11-24T00:00:02.000Z',
+    resultSummary: 'ok',
+    details: { exitCode: 0 },
+  };
+  const eventsTab = mod.shapeEventsTab({
+    mergedEvents: [
+      {
+        rowKey: 'tool:att-b:item-1',
+        id: 10,
+        latestEventId: 11,
+        attemptId: 'att-b',
+        stage: 'builder',
+        round: 1,
+        attempt: 1,
+        kind: 'tool',
+        phase: 'completed',
+        threadId: 'thr-1',
+        turnId: 'turn-1',
+        itemId: 'item-1',
+        name: 'commandExecution',
+        status: 'completed',
+        observedAt: '2026-11-24T00:00:02.000Z',
+        startedAt: '2026-11-24T00:00:01.000Z',
+        completedAt: '2026-11-24T00:00:02.000Z',
+        durationMs: 1000,
+        exitCode: 0,
+        failed: false,
+        inputSummary: 'pnpm test',
+        resultSummary: 'ok',
+        subagentAction: null,
+        details: { command: 'pnpm test', exitCode: 0 },
+        rawEvents: [rawStarted, rawCompleted],
+      },
+    ],
+    filter: 'all',
+    q: '',
+    expandedKeys: new Set(),
+    highlightedRowKey: null,
+  });
+  const parsedRawJson: unknown = JSON.parse(
+    eventsTab.items[0]?.rawJson ?? 'null',
+  );
+  assert.deepEqual(parsedRawJson, [rawStarted, rawCompleted]);
 
   // 4. retro / builder / planner / decomposer / scout / implementation-commit / review-base / acceptance / unknown
   const retroOutput = mod.shapeOutputTab({
@@ -866,77 +1253,6 @@ async function startTestServer(
   return url;
 }
 
-function withHappyDom(t: TestContext, url: string) {
-  const dom = new Window({ url });
-  const keys = [
-    'window',
-    'document',
-    'navigator',
-    'location',
-    'history',
-    'PopStateEvent',
-    'Event',
-    'MouseEvent',
-    'HTMLElement',
-  ] as const;
-  const previous = new Map<string, PropertyDescriptor | undefined>();
-  for (const key of keys) {
-    previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, {
-      configurable: true,
-      writable: true,
-      value: Reflect.get(dom.window, key),
-    });
-  }
-  const previousAct = Object.getOwnPropertyDescriptor(
-    globalThis,
-    'IS_REACT_ACT_ENVIRONMENT',
-  );
-  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', {
-    configurable: true,
-    writable: true,
-    value: true,
-  });
-
-  const roots: reactDomClient.Root[] = [];
-  t.after(() => {
-    for (const root of roots.reverse()) {
-      react.act(() => {
-        root.unmount();
-      });
-    }
-    dom.close();
-    for (const key of keys) {
-      const desc = previous.get(key);
-      if (desc) Object.defineProperty(globalThis, key, desc);
-      else Reflect.deleteProperty(globalThis, key);
-    }
-    if (previousAct) {
-      Object.defineProperty(
-        globalThis,
-        'IS_REACT_ACT_ENVIRONMENT',
-        previousAct,
-      );
-    } else {
-      Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
-    }
-  });
-
-  return {
-    dom,
-    mount: (node: react.ReactNode) => {
-      const container = dom.document.createElement('div');
-      dom.document.body.appendChild(container);
-      const root = reactDomClient.createRoot(container);
-      roots.push(root);
-      react.act(() => {
-        root.render(node);
-      });
-      return container;
-    },
-  };
-}
-
 function toUrlString(input: string | URL | Request): string {
   if (typeof input === 'string') return input;
   if (input instanceof URL) return input.href;
@@ -944,6 +1260,7 @@ function toUrlString(input: string | URL | Request): string {
 }
 
 async function waitForCondition(
+  reactRuntime: Pick<FullReactRuntime, 'act'>,
   predicate: () => boolean,
   timeoutMs = 3000,
 ): Promise<void> {
@@ -952,7 +1269,7 @@ async function waitForCondition(
     if (Date.now() >= deadline) {
       throw new Error('Timed out waiting for condition');
     }
-    await react.act(async () => {
+    await reactRuntime.act(async () => {
       await new Promise((r) => setTimeout(r, 15));
     });
   }
@@ -1090,7 +1407,7 @@ await test('Seam 2 & 3 (useAttemptData & useInspectorTabs): 游标排干、终�
       shapeModelTab: (input: unknown) => unknown;
     };
     state: {
-      PollingProvider: react.ComponentType<{ children?: react.ReactNode }>;
+      PollingProvider: React.ComponentType<{ children?: React.ReactNode }>;
       usePollingControl: () => {
         status: string;
         activeIntervalMs: number | null;
@@ -1103,47 +1420,38 @@ await test('Seam 2 & 3 (useAttemptData & useInspectorTabs): 游标排干、终�
     };
   }
 
-  const { mount } = withHappyDom(t, `${baseUrl}/runs/run-data`);
-  const loaded = await (async () => {
-    const result = await build({
-      stdin: {
-        contents: `
-          export * as inspector from ${JSON.stringify(resolve('apps/web/src/features/attempt-inspector/index.ts'))};
-          export * as state from ${JSON.stringify(resolve('apps/web/src/state/index.ts'))};
-          export * as domain from ${JSON.stringify(resolve('apps/web/src/domain/index.ts'))};
-        `,
-        resolveDir: resolve('.'),
-        loader: 'ts',
-      },
-      write: false,
-      bundle: true,
-      format: 'cjs',
-      platform: 'browser',
-      jsx: 'automatic',
-      external: [...externals.keys()],
-    });
-    const output = result.outputFiles[0];
-    assert.ok(output);
-    const fn = compileFunction(output.text, [
-      'require',
-      'module',
-      'exports',
-    ]) as (
-      load: (s: string) => unknown,
-      m: { exports: unknown },
-      e: unknown,
-    ) => void;
-    const mod: { exports: unknown } = { exports: {} };
-    fn(
-      (s) => {
-        assert.ok(externals.has(s), `unexpected external ${s}`);
-        return externals.get(s);
-      },
-      mod,
-      mod.exports,
+  function isCombinedMod(value: unknown): value is CombinedMod {
+    return (
+      isRecord(value) &&
+      isRecord(value.inspector) &&
+      hasFunctions(value.inspector, [
+        'useAttemptData',
+        'useInspectorTabs',
+        'computeInspectorTabs',
+        'shapeOutputTab',
+        'shapeModelTab',
+      ]) &&
+      isRecord(value.state) &&
+      hasFunctions(value.state, ['PollingProvider', 'usePollingControl']) &&
+      isRecord(value.domain) &&
+      hasFunctions(value.domain, ['mergeEvents'])
     );
-    return mod.exports as CombinedMod;
-  })();
+  }
+
+  const dom = mountReactDom(t, { url: `${baseUrl}/runs/run-data` });
+  const reactRuntime = getFullReactRuntime(dom.externals);
+  const loaded = await loadCombinedTestModule({
+    rootDir: root,
+    fileName: 'entry-seam-2-3.ts',
+    source: `
+      export * as inspector from ${JSON.stringify(resolve('apps/web/src/features/attempt-inspector/index.ts'))};
+      export * as state from ${JSON.stringify(resolve('apps/web/src/state/index.ts'))};
+      export * as domain from ${JSON.stringify(resolve('apps/web/src/domain/index.ts'))};
+    `,
+    externals: withZodExternal(dom.externals),
+    guard: isCombinedMod,
+    errorMessage: 'Seam 2/3 组合模块导出不符合预期形状',
+  });
 
   let setAttemptIdExternally: ((id: string | null) => void) | null = null;
   const latestLookupRef: {
@@ -1158,7 +1466,7 @@ await test('Seam 2 & 3 (useAttemptData & useInspectorTabs): 游标排干、终�
   } = { current: null };
 
   function Harness() {
-    const [attemptId, setAttemptId] = react.useState<string | null>(
+    const [attemptId, setAttemptId] = reactRuntime.useState<string | null>(
       completedAttemptId,
     );
     setAttemptIdExternally = setAttemptId;
@@ -1169,7 +1477,7 @@ await test('Seam 2 & 3 (useAttemptData & useInspectorTabs): 游标排干、终�
     });
     latestLookupRef.current = lookup;
 
-    const tabDescriptors = react.useMemo(() => {
+    const tabDescriptors = reactRuntime.useMemo(() => {
       if (lookup.status !== 'ready' || !lookup.detail) return null;
       const merged = loaded.domain.mergeEvents(lookup.events ?? []);
       const output = loaded.inspector.shapeOutputTab({
@@ -1197,18 +1505,21 @@ await test('Seam 2 & 3 (useAttemptData & useInspectorTabs): 游标排干、终�
       tabs: tabDescriptors,
     });
 
-    return react.createElement('div', null, lookup.status);
+    return reactRuntime.createElement('div', null, lookup.status);
   }
 
-  mount(
-    react.createElement(
+  dom.render(
+    reactRuntime.createElement(
       loaded.state.PollingProvider,
       null,
-      react.createElement(Harness),
+      reactRuntime.createElement(Harness),
     ),
   );
 
-  await waitForCondition(() => latestLookupRef.current?.status === 'ready');
+  await waitForCondition(
+    reactRuntime,
+    () => latestLookupRef.current?.status === 'ready',
+  );
   assert.equal(latestLookupRef.current?.events?.length, 120);
   assert.equal(latestLookupRef.current?.eventsDrained, true);
   // 120 条事件按 limit=100 应请求两次 events
@@ -1221,15 +1532,16 @@ await test('Seam 2 & 3 (useAttemptData & useInspectorTabs): 游标排干、终�
   assert.equal(latestPollingRef.current?.status, 'idle');
 
   // Tab 粘性：选 'model' 后切到另一个不支持 model 的程序阶段 'review-base' -> 回退 'output'
-  react.act(() => {
+  reactRuntime.act(() => {
     latestTabsRef.current?.selectTab('model');
   });
   assert.equal(latestTabsRef.current?.activeTab, 'model');
 
-  react.act(() => {
+  reactRuntime.act(() => {
     setAttemptIdExternally?.(programAttemptId);
   });
   await waitForCondition(
+    reactRuntime,
     () =>
       latestLookupRef.current?.status === 'ready' &&
       latestLookupRef.current.detail?.attempt.id === programAttemptId,
@@ -1237,16 +1549,17 @@ await test('Seam 2 & 3 (useAttemptData & useInspectorTabs): 游标排干、终�
   assert.equal(latestTabsRef.current?.activeTab, 'output');
 
   // Jump to command log switches to logs tab
-  react.act(() => {
+  reactRuntime.act(() => {
     latestTabsRef.current?.jumpToCommandLog('cmd-42');
   });
   assert.equal(latestTabsRef.current?.pendingCommandJumpId, 'cmd-42');
 
   // 运行中尝试启用 1500ms 轮询
-  react.act(() => {
+  reactRuntime.act(() => {
     setAttemptIdExternally?.(runningAttemptId);
   });
   await waitForCondition(
+    reactRuntime,
     () =>
       latestLookupRef.current?.status === 'ready' &&
       latestLookupRef.current.detail?.attempt.id === runningAttemptId,
@@ -1255,10 +1568,13 @@ await test('Seam 2 & 3 (useAttemptData & useInspectorTabs): 游标排干、终�
   assert.equal(latestPollingRef.current?.status, 'live');
 
   // 404 attempt_not_found 兜底且停止轮询
-  react.act(() => {
+  reactRuntime.act(() => {
     setAttemptIdExternally?.('att-does-not-exist');
   });
-  await waitForCondition(() => latestLookupRef.current?.status === 'not-found');
+  await waitForCondition(
+    reactRuntime,
+    () => latestLookupRef.current?.status === 'not-found',
+  );
   assert.equal(latestPollingRef.current?.activeIntervalMs, null);
 });
 
@@ -1430,6 +1746,11 @@ await test('Seam 4 (useCommandLogs): 严格懒加载、探针跳过、64 KiB 分
         onConsumeRequestedCommand: () => void;
       }) => {
         viewModel: {
+          commands: Array<{
+            id: string;
+            status: 'running' | 'completed' | 'failed' | 'unknown';
+            failed: boolean;
+          }>;
           selectedCommandId: string | null;
           stream: 'stdout' | 'stderr';
           suggestStderr: boolean;
@@ -1460,51 +1781,38 @@ await test('Seam 4 (useCommandLogs): 严格懒加载、探针跳过、64 KiB 分
       };
     };
     state: {
-      PollingProvider: react.ComponentType<{ children?: react.ReactNode }>;
-      usePollingControl: () => { triggerRefresh: () => void };
+      PollingProvider: React.ComponentType<{ children?: React.ReactNode }>;
+      usePollingControl: () => {
+        triggerRefresh: () => void;
+        pause: () => void;
+        resume: () => void;
+      };
     };
   }
 
-  const { mount } = withHappyDom(t, `${baseUrl}/runs/run-logs`);
-  const loaded = await (async () => {
-    const result = await build({
-      stdin: {
-        contents: `
-          export * as inspector from ${JSON.stringify(resolve('apps/web/src/features/attempt-inspector/index.ts'))};
-          export * as state from ${JSON.stringify(resolve('apps/web/src/state/index.ts'))};
-        `,
-        resolveDir: resolve('.'),
-        loader: 'ts',
-      },
-      write: false,
-      bundle: true,
-      format: 'cjs',
-      platform: 'browser',
-      jsx: 'automatic',
-      external: [...externals.keys()],
-    });
-    const output = result.outputFiles[0];
-    assert.ok(output);
-    const fn = compileFunction(output.text, [
-      'require',
-      'module',
-      'exports',
-    ]) as (
-      load: (s: string) => unknown,
-      m: { exports: unknown },
-      e: unknown,
-    ) => void;
-    const mod: { exports: unknown } = { exports: {} };
-    fn(
-      (s) => {
-        assert.ok(externals.has(s), `unexpected external ${s}`);
-        return externals.get(s);
-      },
-      mod,
-      mod.exports,
+  function isCombinedLogsMod(value: unknown): value is CombinedLogsMod {
+    return (
+      isRecord(value) &&
+      isRecord(value.inspector) &&
+      hasFunctions(value.inspector, ['useCommandLogs']) &&
+      isRecord(value.state) &&
+      hasFunctions(value.state, ['PollingProvider', 'usePollingControl'])
     );
-    return mod.exports as CombinedLogsMod;
-  })();
+  }
+
+  const dom = mountReactDom(t, { url: `${baseUrl}/runs/run-logs` });
+  const reactRuntime = getFullReactRuntime(dom.externals);
+  const loaded = await loadCombinedTestModule({
+    rootDir: root,
+    fileName: 'entry-seam-4.ts',
+    source: `
+      export * as inspector from ${JSON.stringify(resolve('apps/web/src/features/attempt-inspector/index.ts'))};
+      export * as state from ${JSON.stringify(resolve('apps/web/src/state/index.ts'))};
+    `,
+    externals: withZodExternal(dom.externals),
+    guard: isCombinedLogsMod,
+    errorMessage: 'Seam 4 组合模块导出不符合预期形状',
+  });
 
   interface TestCmd {
     id: string;
@@ -1592,23 +1900,47 @@ await test('Seam 4 (useCommandLogs): 严格懒加载、探针跳过、64 KiB 分
         enabled: boolean;
       }) => void)
     | null = null;
+  let setUnmountChildMounted: ((mounted: boolean) => void) | null = null;
   const latestLogsRef: {
+    current: ReturnType<CombinedLogsMod['inspector']['useCommandLogs']> | null;
+  } = { current: null };
+  const unmountLogsRef: {
     current: ReturnType<CombinedLogsMod['inspector']['useCommandLogs']> | null;
   } = { current: null };
   const latestTriggerRefreshRef: { current: (() => void) | null } = {
     current: null,
   };
+  const latestPauseRef: { current: (() => void) | null } = { current: null };
+  const latestResumeRef: { current: (() => void) | null } = { current: null };
+
+  function UnmountChildHarness() {
+    unmountLogsRef.current = loaded.inspector.useCommandLogs({
+      runId: 'run-logs',
+      attemptId,
+      commands: cmdFailList,
+      isRunning: false,
+      enabled: true,
+      requestedCommandId: null,
+      onConsumeRequestedCommand: () => {},
+    });
+    return reactRuntime.createElement('div', null, 'unmount-test');
+  }
 
   function LogsHarness() {
-    const [propsState, setPropsState] = react.useState({
+    const [propsState, setPropsState] = reactRuntime.useState({
       attemptId,
       commands: cmdFailList,
       isRunning: false,
       enabled: false,
     });
+    const [showUnmountChild, setShowUnmountChild] =
+      reactRuntime.useState(false);
     setPropsExternally = setPropsState;
+    setUnmountChildMounted = setShowUnmountChild;
     const ctrl = loaded.state.usePollingControl();
     latestTriggerRefreshRef.current = ctrl.triggerRefresh;
+    latestPauseRef.current = ctrl.pause;
+    latestResumeRef.current = ctrl.resume;
     const logsResult = loaded.inspector.useCommandLogs({
       runId: 'run-logs',
       attemptId: propsState.attemptId,
@@ -1619,29 +1951,30 @@ await test('Seam 4 (useCommandLogs): 严格懒加载、探针跳过、64 KiB 分
       onConsumeRequestedCommand: () => {},
     });
     latestLogsRef.current = logsResult;
-    return react.createElement(
+    return reactRuntime.createElement(
       'div',
       null,
       logsResult.viewModel.selectedCommandId ?? 'none',
+      showUnmountChild ? reactRuntime.createElement(UnmountChildHarness) : null,
     );
   }
 
-  mount(
-    react.createElement(
+  dom.render(
+    reactRuntime.createElement(
       loaded.state.PollingProvider,
       null,
-      react.createElement(LogsHarness),
+      reactRuntime.createElement(LogsHarness),
     ),
   );
 
   // 1. 非 logs Tab 时严格不发任何 /logs 请求
-  await react.act(async () => {
+  await reactRuntime.act(async () => {
     await new Promise((r) => setTimeout(r, 30));
   });
   assert.equal(logRequests.length, 0);
 
   // 2. 切入 logs Tab：跳过 --version 探针，默认选中失败命令 cmd-fail，读取首块 64 KiB，提示切换 stderr
-  react.act(() => {
+  reactRuntime.act(() => {
     setPropsExternally?.({
       attemptId,
       commands: cmdFailList,
@@ -1650,6 +1983,7 @@ await test('Seam 4 (useCommandLogs): 严格懒加载、探针跳过、64 KiB 分
     });
   });
   await waitForCondition(
+    reactRuntime,
     () =>
       latestLogsRef.current !== null &&
       !latestLogsRef.current.viewModel.loading &&
@@ -1660,10 +1994,11 @@ await test('Seam 4 (useCommandLogs): 严格懒加载、探针跳过、64 KiB 分
   assert.equal(latestLogsRef.current?.viewModel.eof, false);
 
   // 3. 加载下一段 64 KiB -> 读完剩余 100 字节到达 EOF
-  react.act(() => {
+  reactRuntime.act(() => {
     latestLogsRef.current?.callbacks.onLoadNextChunk();
   });
   await waitForCondition(
+    reactRuntime,
     () =>
       latestLogsRef.current !== null &&
       !latestLogsRef.current.viewModel.loading &&
@@ -1672,10 +2007,11 @@ await test('Seam 4 (useCommandLogs): 严格懒加载、探针跳过、64 KiB 分
   assert.equal(latestLogsRef.current?.viewModel.bytesRead, 65636);
 
   // 4. 切换至 stderr -> 重置偏移并读取 stderr 内容
-  react.act(() => {
+  reactRuntime.act(() => {
     latestLogsRef.current?.callbacks.onSelectStream('stderr');
   });
   await waitForCondition(
+    reactRuntime,
     () =>
       latestLogsRef.current !== null &&
       !latestLogsRef.current.viewModel.loading &&
@@ -1689,21 +2025,23 @@ await test('Seam 4 (useCommandLogs): 严格懒加载、探针跳过、64 KiB 分
   );
 
   // 5. 切换至 2.1 MiB 大命令并切回 stdout 执行「加载至末尾」-> 2 MiB 处停下并标记 hitBatchLimit，手动继续后读完
-  react.act(() => {
+  reactRuntime.act(() => {
     latestLogsRef.current?.callbacks.onSelectCommand('cmd-huge');
     latestLogsRef.current?.callbacks.onSelectStream('stdout');
   });
   await waitForCondition(
+    reactRuntime,
     () =>
       latestLogsRef.current !== null &&
       !latestLogsRef.current.viewModel.loading &&
       latestLogsRef.current.viewModel.selectedCommandId === 'cmd-huge' &&
       latestLogsRef.current.viewModel.bytesRead === 65536,
   );
-  react.act(() => {
+  reactRuntime.act(() => {
     latestLogsRef.current?.callbacks.onLoadToEnd();
   });
   await waitForCondition(
+    reactRuntime,
     () =>
       latestLogsRef.current !== null &&
       !latestLogsRef.current.viewModel.loading &&
@@ -1715,10 +2053,11 @@ await test('Seam 4 (useCommandLogs): 严格懒加载、探针跳过、64 KiB 分
     2 * 1024 * 1024,
   );
 
-  react.act(() => {
+  reactRuntime.act(() => {
     latestLogsRef.current?.callbacks.onContinuePastLimit();
   });
   await waitForCondition(
+    reactRuntime,
     () =>
       latestLogsRef.current !== null &&
       !latestLogsRef.current.viewModel.loading &&
@@ -1731,7 +2070,7 @@ await test('Seam 4 (useCommandLogs): 严格懒加载、探针跳过、64 KiB 分
   );
 
   // 6. 切换至运行中尝试 + 开启 Follow tail -> 文件追加后增量追读
-  react.act(() => {
+  reactRuntime.act(() => {
     setPropsExternally?.({
       attemptId: runningAttemptId,
       commands: cmdTailList,
@@ -1740,21 +2079,23 @@ await test('Seam 4 (useCommandLogs): 严格懒加载、探针跳过、64 KiB 分
     });
   });
   await waitForCondition(
+    reactRuntime,
     () =>
       latestLogsRef.current !== null &&
       !latestLogsRef.current.viewModel.loading &&
       latestLogsRef.current.viewModel.selectedCommandId === 'cmd-tail' &&
       latestLogsRef.current.viewModel.text === 'line-1\n',
   );
-  react.act(() => {
+  reactRuntime.act(() => {
     latestLogsRef.current?.callbacks.onToggleFollowTail();
   });
   assert.equal(latestLogsRef.current?.viewModel.followTail, true);
   writeFileSync(tailOutPath, 'line-1\nline-2\n');
-  react.act(() => {
+  reactRuntime.act(() => {
     latestTriggerRefreshRef.current?.();
   });
   await waitForCondition(
+    reactRuntime,
     () =>
       latestLogsRef.current !== null &&
       latestLogsRef.current.viewModel.text === 'line-1\nline-2\n',
@@ -1767,10 +2108,11 @@ await test('Seam 4 (useCommandLogs): 严格懒加载、探针跳过、64 KiB 分
   for (let i = 0; i < 40; i += 1) {
     const prevOffset = latestLogsRef.current?.viewModel.offset ?? 0;
     if (prevOffset >= expectedTailTotal) break;
-    react.act(() => {
+    reactRuntime.act(() => {
       latestTriggerRefreshRef.current?.();
     });
     await waitForCondition(
+      reactRuntime,
       () => (latestLogsRef.current?.viewModel.offset ?? 0) > prevOffset,
     );
   }
@@ -1798,7 +2140,7 @@ await test('Seam 4 (useCommandLogs): 严格懒加载、探针跳过、64 KiB 分
     return prevFetch(input, init);
   };
   try {
-    react.act(() => {
+    reactRuntime.act(() => {
       latestLogsRef.current?.callbacks.onSelectStream('stderr');
     });
     assert.equal(capturedLogSignals.length, 1);
@@ -1806,13 +2148,355 @@ await test('Seam 4 (useCommandLogs): 严格懒加载、探针跳过、64 KiB 分
     assert.equal(latestLogsRef.current?.viewModel.offset, 0);
     assert.equal(latestLogsRef.current?.viewModel.text, '');
 
-    react.act(() => {
+    reactRuntime.act(() => {
       latestLogsRef.current?.callbacks.onSelectStream('stdout');
     });
     assert.equal(capturedLogSignals[0]?.aborted, true);
   } finally {
     globalThis.fetch = prevFetch;
   }
+
+  // 8. 手动加载第二块日志时，全局暂停、切后台、全局暂停态切后台、卸载均立即中止在途请求且静默忽略 AbortError
+  const setDocumentHidden = (hiddenValue: boolean): void => {
+    Object.defineProperty(dom.document, 'hidden', {
+      configurable: true,
+      get: () => hiddenValue,
+    });
+    reactRuntime.act(() => {
+      dom.document.dispatchEvent(new dom.window.Event('visibilitychange'));
+    });
+  };
+
+  reactRuntime.act(() => {
+    setPropsExternally?.({
+      attemptId,
+      commands: cmdFailList,
+      isRunning: false,
+      enabled: true,
+    });
+  });
+  await waitForCondition(
+    reactRuntime,
+    () =>
+      latestLogsRef.current !== null &&
+      !latestLogsRef.current.viewModel.loading &&
+      latestLogsRef.current.viewModel.selectedCommandId === 'cmd-fail' &&
+      latestLogsRef.current.viewModel.bytesRead === 65536,
+  );
+
+  const manualSignals: AbortSignal[] = [];
+  const prevFetchManual = globalThis.fetch;
+  globalThis.fetch = (input, init) => {
+    const str = toUrlString(input);
+    if (str.includes('/logs') && str.includes('offset=65536')) {
+      if (init?.signal) manualSignals.push(init.signal);
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('Aborted', 'AbortError'));
+        });
+      });
+    }
+    return prevFetchManual(input, init);
+  };
+  try {
+    // 8a. 全局暂停中止手动第二块请求
+    reactRuntime.act(() => {
+      latestLogsRef.current?.callbacks.onLoadNextChunk();
+    });
+    assert.equal(manualSignals.length, 1);
+    assert.equal(manualSignals[0]?.aborted, false);
+
+    reactRuntime.act(() => {
+      latestPauseRef.current?.();
+    });
+    assert.equal(manualSignals[0]?.aborted, true);
+    await reactRuntime.act(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    assert.equal(latestLogsRef.current?.viewModel.loading, false);
+    assert.equal(latestLogsRef.current?.viewModel.error, null);
+
+    // 8b. 全局已暂停时手动触发加载，随后切后台（hidden: false -> true）仍立即中止在途请求
+    reactRuntime.act(() => {
+      latestLogsRef.current?.callbacks.onLoadNextChunk();
+    });
+    assert.equal(manualSignals.length, 2);
+    assert.equal(manualSignals[1]?.aborted, false);
+
+    setDocumentHidden(true);
+    assert.equal(manualSignals[1]?.aborted, true);
+    await reactRuntime.act(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    assert.equal(latestLogsRef.current?.viewModel.loading, false);
+    assert.equal(latestLogsRef.current?.viewModel.error, null);
+
+    // 恢复前台并恢复全局轮询后，8c. 单独切后台（visibilitychange）中止手动第二块请求
+    setDocumentHidden(false);
+    reactRuntime.act(() => {
+      latestResumeRef.current?.();
+    });
+    reactRuntime.act(() => {
+      latestLogsRef.current?.callbacks.onLoadNextChunk();
+    });
+    assert.equal(manualSignals.length, 3);
+    assert.equal(manualSignals[2]?.aborted, false);
+
+    setDocumentHidden(true);
+    assert.equal(manualSignals[2]?.aborted, true);
+    await reactRuntime.act(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    assert.equal(latestLogsRef.current?.viewModel.loading, false);
+    assert.equal(latestLogsRef.current?.viewModel.error, null);
+
+    // 恢复可见后，8d. 卸载组件中止手动第二块请求
+    setDocumentHidden(false);
+    reactRuntime.act(() => {
+      setUnmountChildMounted?.(true);
+    });
+    await waitForCondition(
+      reactRuntime,
+      () =>
+        unmountLogsRef.current !== null &&
+        !unmountLogsRef.current.viewModel.loading &&
+        unmountLogsRef.current.viewModel.bytesRead === 65536,
+    );
+    const beforeCount: number = manualSignals.length;
+    reactRuntime.act(() => {
+      unmountLogsRef.current?.callbacks.onLoadNextChunk();
+    });
+    assert.equal(manualSignals.length, beforeCount + 1);
+    const unmountSignal = manualSignals[beforeCount];
+    assert.ok(unmountSignal);
+    assert.equal(unmountSignal.aborted, false);
+
+    reactRuntime.act(() => {
+      setUnmountChildMounted?.(false);
+    });
+    assert.equal(unmountSignal.aborted, true);
+  } finally {
+    globalThis.fetch = prevFetchManual;
+  }
+
+  // 9. 首块日志因暂停/切后台被中止后，恢复前台且取消暂停（或暂停态手动顶栏刷新）自动补发首块并启动 Follow tail
+  writeFileSync(tailOutPath, 'recover-line-1\n');
+  const initialAbortSignals: AbortSignal[] = [];
+  let interceptInitialChunk = true;
+  const prevFetchRecover = globalThis.fetch;
+  globalThis.fetch = (input, init) => {
+    const str = toUrlString(input);
+    if (
+      interceptInitialChunk &&
+      str.includes('/logs') &&
+      str.includes('command=cmd-tail') &&
+      str.includes('offset=0')
+    ) {
+      if (init?.signal) initialAbortSignals.push(init.signal);
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('Aborted', 'AbortError'));
+        });
+      });
+    }
+    return prevFetchRecover(input, init);
+  };
+  try {
+    // 9a. 切入运行中尝试，首块在途时开启 Follow tail 并全局暂停 -> 取消暂停后自动补发首块并启动 Follow tail
+    reactRuntime.act(() => {
+      setPropsExternally?.({
+        attemptId: runningAttemptId,
+        commands: cmdTailList,
+        isRunning: true,
+        enabled: true,
+      });
+    });
+    assert.equal(initialAbortSignals.length, 1);
+    assert.equal(initialAbortSignals[0]?.aborted, false);
+    assert.equal(latestLogsRef.current?.viewModel.loading, true);
+
+    reactRuntime.act(() => {
+      latestLogsRef.current?.callbacks.onToggleFollowTail();
+    });
+    assert.equal(latestLogsRef.current?.viewModel.followTail, true);
+
+    reactRuntime.act(() => {
+      latestPauseRef.current?.();
+    });
+    assert.equal(initialAbortSignals[0]?.aborted, true);
+    await reactRuntime.act(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    assert.equal(latestLogsRef.current?.viewModel.loading, false);
+    assert.equal(latestLogsRef.current?.viewModel.text, '');
+    assert.equal(latestLogsRef.current?.viewModel.error, null);
+
+    // 放行网络并取消暂停：无需手动点「重载」，自动补发首块并恢复 Follow tail
+    interceptInitialChunk = false;
+    reactRuntime.act(() => {
+      latestResumeRef.current?.();
+    });
+    await waitForCondition(
+      reactRuntime,
+      () =>
+        latestLogsRef.current !== null &&
+        !latestLogsRef.current.viewModel.loading &&
+        latestLogsRef.current.viewModel.text === 'recover-line-1\n',
+    );
+
+    writeFileSync(tailOutPath, 'recover-line-1\nrecover-line-2\n');
+    reactRuntime.act(() => {
+      latestTriggerRefreshRef.current?.();
+    });
+    await waitForCondition(
+      reactRuntime,
+      () =>
+        latestLogsRef.current !== null &&
+        latestLogsRef.current.viewModel.text ===
+          'recover-line-1\nrecover-line-2\n',
+    );
+
+    // 9b. 首块因全局暂停中止后，在暂停态点击顶栏「立即刷新」自动补发首块
+    interceptInitialChunk = true;
+    reactRuntime.act(() => {
+      latestLogsRef.current?.callbacks.onReload();
+    });
+    assert.equal(initialAbortSignals.length, 2);
+    assert.equal(initialAbortSignals[1]?.aborted, false);
+
+    reactRuntime.act(() => {
+      latestPauseRef.current?.();
+    });
+    assert.equal(initialAbortSignals[1]?.aborted, true);
+    await reactRuntime.act(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    assert.equal(latestLogsRef.current?.viewModel.text, '');
+
+    interceptInitialChunk = false;
+    reactRuntime.act(() => {
+      latestTriggerRefreshRef.current?.();
+    });
+    await waitForCondition(
+      reactRuntime,
+      () =>
+        latestLogsRef.current !== null &&
+        !latestLogsRef.current.viewModel.loading &&
+        latestLogsRef.current.viewModel.text ===
+          'recover-line-1\nrecover-line-2\n',
+    );
+
+    // 9c. 恢复轮询后，首块因切后台被中止 -> 恢复前台自动补发首块并启动 Follow tail
+    reactRuntime.act(() => {
+      latestResumeRef.current?.();
+    });
+    interceptInitialChunk = true;
+    reactRuntime.act(() => {
+      latestLogsRef.current?.callbacks.onReload();
+    });
+    assert.equal(initialAbortSignals.length, 3);
+    assert.equal(initialAbortSignals[2]?.aborted, false);
+
+    setDocumentHidden(true);
+    assert.equal(initialAbortSignals[2]?.aborted, true);
+    await reactRuntime.act(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    assert.equal(latestLogsRef.current?.viewModel.text, '');
+
+    interceptInitialChunk = false;
+    setDocumentHidden(false);
+    await waitForCondition(
+      reactRuntime,
+      () =>
+        latestLogsRef.current !== null &&
+        !latestLogsRef.current.viewModel.loading &&
+        latestLogsRef.current.viewModel.text ===
+          'recover-line-1\nrecover-line-2\n',
+    );
+
+    writeFileSync(
+      tailOutPath,
+      'recover-line-1\nrecover-line-2\nrecover-line-3\n',
+    );
+    reactRuntime.act(() => {
+      latestTriggerRefreshRef.current?.();
+    });
+    await waitForCondition(
+      reactRuntime,
+      () =>
+        latestLogsRef.current !== null &&
+        latestLogsRef.current.viewModel.text ===
+          'recover-line-1\nrecover-line-2\nrecover-line-3\n',
+    );
+  } finally {
+    globalThis.fetch = prevFetchRecover;
+  }
+
+  // 10. exitObserved 缺失或为 false 且 exitCode: 0 的旧命令保持 unknown，不提示非零退出
+  const legacyUnobservedCmds: TestCmd[] = [
+    {
+      id: 'cmd-fail',
+      name: 'legacy-missing-observed',
+      command: 'pnpm',
+      args: ['test'],
+      startedAt: '2026-11-24T00:00:00.000Z',
+      endedAt: '2026-11-24T00:00:02.000Z',
+      result: {
+        status: 'exited',
+        exitCode: 0,
+        signal: null,
+        error: null,
+        cleanupErrors: [],
+        outputComplete: true,
+      },
+    },
+    {
+      id: 'cmd-huge',
+      name: 'legacy-false-observed',
+      command: 'node',
+      args: ['huge.js'],
+      startedAt: '2026-11-24T00:00:02.000Z',
+      endedAt: '2026-11-24T00:00:04.000Z',
+      result: {
+        status: 'exited',
+        exitCode: 0,
+        signal: null,
+        error: null,
+        cleanupErrors: [],
+        outputComplete: true,
+        exitObserved: false,
+      },
+    },
+  ];
+  reactRuntime.act(() => {
+    setPropsExternally?.({
+      attemptId,
+      commands: legacyUnobservedCmds,
+      isRunning: false,
+      enabled: true,
+    });
+  });
+  await waitForCondition(
+    reactRuntime,
+    () =>
+      latestLogsRef.current !== null &&
+      !latestLogsRef.current.viewModel.loading &&
+      latestLogsRef.current.viewModel.commands.length === 2 &&
+      latestLogsRef.current.viewModel.commands[0]?.status === 'unknown',
+  );
+  assert.deepEqual(
+    latestLogsRef.current?.viewModel.commands.map((c) => [
+      c.id,
+      c.status,
+      c.failed,
+    ]),
+    [
+      ['cmd-fail', 'unknown', false],
+      ['cmd-huge', 'unknown', false],
+    ],
+  );
+  assert.equal(latestLogsRef.current?.viewModel.suggestStderr, false);
 });
 
 await test('Seam 5 (useAttemptInspector): 端到端编排、quality 跳日志、事件检索/首个失败定位、JSON 折叠、Abort 中止与 404 复位', async (t) => {
@@ -2080,51 +2764,36 @@ await test('Seam 5 (useAttemptInspector): 端到端编排、quality 跳日志、
       fetchRunDetail: (runId: string, signal: AbortSignal) => Promise<unknown>;
     };
     state: {
-      PollingProvider: react.ComponentType<{ children?: react.ReactNode }>;
+      PollingProvider: React.ComponentType<{ children?: React.ReactNode }>;
     };
   }
 
-  const { mount } = withHappyDom(t, `${baseUrl}/runs/run-e2e`);
-  const loaded = await (async () => {
-    const result = await build({
-      stdin: {
-        contents: `
-          export * as inspector from ${JSON.stringify(resolve('apps/web/src/features/attempt-inspector/index.ts'))};
-          export * as api from ${JSON.stringify(resolve('apps/web/src/api/index.ts'))};
-          export * as state from ${JSON.stringify(resolve('apps/web/src/state/index.ts'))};
-        `,
-        resolveDir: resolve('.'),
-        loader: 'ts',
-      },
-      write: false,
-      bundle: true,
-      format: 'cjs',
-      platform: 'browser',
-      jsx: 'automatic',
-      external: [...externals.keys()],
-    });
-    const output = result.outputFiles[0];
-    assert.ok(output);
-    const fn = compileFunction(output.text, [
-      'require',
-      'module',
-      'exports',
-    ]) as (
-      load: (s: string) => unknown,
-      m: { exports: unknown },
-      e: unknown,
-    ) => void;
-    const mod: { exports: unknown } = { exports: {} };
-    fn(
-      (s) => {
-        assert.ok(externals.has(s), `unexpected external ${s}`);
-        return externals.get(s);
-      },
-      mod,
-      mod.exports,
+  function isCombinedE2E(value: unknown): value is CombinedE2E {
+    return (
+      isRecord(value) &&
+      isRecord(value.inspector) &&
+      hasFunctions(value.inspector, ['useAttemptInspector']) &&
+      isRecord(value.api) &&
+      hasFunctions(value.api, ['fetchRunDetail']) &&
+      isRecord(value.state) &&
+      hasFunctions(value.state, ['PollingProvider'])
     );
-    return mod.exports as CombinedE2E;
-  })();
+  }
+
+  const dom = mountReactDom(t, { url: `${baseUrl}/runs/run-e2e` });
+  const reactRuntime = getFullReactRuntime(dom.externals);
+  const loaded = await loadCombinedTestModule({
+    rootDir: root,
+    fileName: 'entry-seam-5.ts',
+    source: `
+      export * as inspector from ${JSON.stringify(resolve('apps/web/src/features/attempt-inspector/index.ts'))};
+      export * as api from ${JSON.stringify(resolve('apps/web/src/api/index.ts'))};
+      export * as state from ${JSON.stringify(resolve('apps/web/src/state/index.ts'))};
+    `,
+    externals: withZodExternal(dom.externals),
+    guard: isCombinedE2E,
+    errorMessage: 'Seam 5 组合模块导出不符合预期形状',
+  });
 
   const ac = new AbortController();
   const runDetail = await loaded.api.fetchRunDetail('run-e2e', ac.signal);
@@ -2136,7 +2805,7 @@ await test('Seam 5 (useAttemptInspector): 端到端编排、quality 跳日志、
   } = { current: null };
 
   function E2EHarness() {
-    const [attemptId, setAttemptId] = react.useState<string | null>(
+    const [attemptId, setAttemptId] = reactRuntime.useState<string | null>(
       builderAttemptId,
     );
     setAttemptIdExternally = setAttemptId;
@@ -2153,25 +2822,26 @@ await test('Seam 5 (useAttemptInspector): 端到端编排、quality 跳日志、
       },
     });
     latestPropsRef.current = props;
-    return react.createElement('div', null, props.viewModel.state);
+    return reactRuntime.createElement('div', null, props.viewModel.state);
   }
 
-  mount(
-    react.createElement(
+  dom.render(
+    reactRuntime.createElement(
       loaded.state.PollingProvider,
       null,
-      react.createElement(E2EHarness),
+      reactRuntime.createElement(E2EHarness),
     ),
   );
 
   // 1. Builder ready -> 验证事件流筛选与 jumpToFirstFailed + JSON 全部折叠/展开
   await waitForCondition(
+    reactRuntime,
     () => latestPropsRef.current?.viewModel.state === 'ready',
   );
   assert.equal(latestPropsRef.current?.viewModel.events?.counts.all, 2);
   assert.equal(latestPropsRef.current?.viewModel.events?.counts.failed, 1);
 
-  react.act(() => {
+  reactRuntime.act(() => {
     latestPropsRef.current?.callbacks.events.onJumpToFirstFailed();
   });
   const firstFailedKey =
@@ -2186,28 +2856,29 @@ await test('Seam 5 (useAttemptInspector): 端到端编排、quality 跳日志、
     true,
   );
 
-  react.act(() => {
+  reactRuntime.act(() => {
     latestPropsRef.current?.callbacks.events.onChangeFilter('failed');
     latestPropsRef.current?.callbacks.events.onChangeQuery('pnpm');
   });
   assert.equal(latestPropsRef.current?.viewModel.events?.items.length, 1);
 
-  react.act(() => {
+  reactRuntime.act(() => {
     latestPropsRef.current?.callbacks.json.onCollapseAll();
   });
   assert.ok(
     (latestPropsRef.current?.viewModel.json?.collapsedKeys.size ?? 0) > 0,
   );
-  react.act(() => {
+  reactRuntime.act(() => {
     latestPropsRef.current?.callbacks.json.onExpandAll();
   });
   assert.equal(latestPropsRef.current?.viewModel.json?.collapsedKeys.size, 0);
 
   // 2. 切到 quality 并从检查项一键跳到命令日志的 lint 命令
-  react.act(() => {
+  reactRuntime.act(() => {
     setAttemptIdExternally?.(qualityAttemptId);
   });
   await waitForCondition(
+    reactRuntime,
     () =>
       latestPropsRef.current?.viewModel.state === 'ready' &&
       latestPropsRef.current.viewModel.output?.kind === 'quality',
@@ -2219,10 +2890,11 @@ await test('Seam 5 (useAttemptInspector): 端到端编排、quality 跳日志、
     'cmd-lint',
   );
 
-  react.act(() => {
+  reactRuntime.act(() => {
     latestPropsRef.current?.callbacks.output.onJumpToCommandLog('cmd-lint');
   });
   await waitForCondition(
+    reactRuntime,
     () =>
       latestPropsRef.current?.viewModel.activeTab === 'logs' &&
       latestPropsRef.current.viewModel.logs?.selectedCommandId === 'cmd-lint' &&
@@ -2230,17 +2902,19 @@ await test('Seam 5 (useAttemptInspector): 端到端编排、quality 跳日志、
   );
 
   // 3. 切到不存在的尝试 -> not-found -> 回调复位默认尝试
-  react.act(() => {
+  reactRuntime.act(() => {
     setAttemptIdExternally?.('att-missing-404');
   });
   await waitForCondition(
+    reactRuntime,
     () => latestPropsRef.current?.viewModel.state === 'not-found',
   );
-  react.act(() => {
+  reactRuntime.act(() => {
     latestPropsRef.current?.callbacks.onResetToDefaultAttempt();
   });
   assert.equal(resetCalled, 1);
   await waitForCondition(
+    reactRuntime,
     () => latestPropsRef.current?.viewModel.state === 'ready',
   );
 });

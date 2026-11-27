@@ -13,34 +13,50 @@ export function isProbeCommand(cmd: Pick<CommandDetail, 'args'>): boolean {
   return cmd.args.some((arg) => arg === '--version');
 }
 
-/** 判定命令是否失败（failed/cancelled、非零退出码、异常未观测退出或报错信息）。 */
+/** 命令执行状态（遵循 ADR-0005：退出观测缺失或为 false 时保持未知）。 */
+export type CommandExecutionStatus =
+  'running' | 'completed' | 'failed' | 'unknown';
+
+/**
+ * 统一推导命令执行状态（ADR-0005）：
+ * - endedAt === null && result === null -> running
+ * - result === null 或 exitObserved !== true（含 false 与旧记录缺失）-> unknown
+ * - exitObserved === true 时按 exitCode !== 0 || signal !== null 判定 failed vs completed
+ */
+export function deriveCommandExecutionStatus(
+  cmd: Pick<CommandDetail, 'endedAt' | 'result'>,
+): CommandExecutionStatus {
+  if (cmd.endedAt === null && cmd.result === null) {
+    return 'running';
+  }
+
+  const res = asRecord(cmd.result);
+  if (res === null || res.exitObserved !== true) {
+    return 'unknown';
+  }
+
+  const signal = nonEmptyString(res.signal);
+  const exitCode =
+    typeof res.exitCode === 'number' && Number.isFinite(res.exitCode)
+      ? res.exitCode
+      : null;
+
+  if (signal !== null) {
+    return 'failed';
+  }
+
+  if (exitCode !== null) {
+    return exitCode !== 0 ? 'failed' : 'completed';
+  }
+
+  return 'unknown';
+}
+
+/** 判定命令是否失败：仅当状态为 failed（exitObserved === true 且非零退出/信号终止）时返回 true。 */
 export function isCommandFailed(
   cmd: Pick<CommandDetail, 'endedAt' | 'result'>,
 ): boolean {
-  const res = asRecord(cmd.result);
-  if (!res) return false;
-
-  if (res.status === 'failed' || res.status === 'cancelled') {
-    return true;
-  }
-
-  if (
-    typeof res.exitCode === 'number' &&
-    Number.isFinite(res.exitCode) &&
-    res.exitCode !== 0
-  ) {
-    return true;
-  }
-
-  if (cmd.endedAt !== null && res.exitObserved === false) {
-    return true;
-  }
-
-  if (nonEmptyString(res.error) !== null) {
-    return true;
-  }
-
-  return false;
+  return deriveCommandExecutionStatus(cmd) === 'failed';
 }
 
 /**
@@ -93,24 +109,37 @@ export function createInitialLogProgress(): LogChunkProgress {
   };
 }
 
+export interface NextBatchChunkLimitParams {
+  readonly batchBytesLoaded: number;
+  readonly maxBatchBytes?: number;
+  readonly chunkBytes?: number;
+}
+
 /** 计算单次批量续读允许的最大分块字节数，确保不越过 2 MiB 上限。 */
-export function nextBatchChunkLimit(
-  batchBytesLoaded: number,
+export function nextBatchChunkLimit({
+  batchBytesLoaded,
   maxBatchBytes = LOG_BATCH_MAX_BYTES,
   chunkBytes = LOG_CHUNK_BYTES,
-): number {
+}: NextBatchChunkLimitParams): number {
   const remaining = maxBatchBytes - batchBytesLoaded;
   if (remaining <= 0) return 0;
   return Math.min(chunkBytes, remaining);
 }
 
+export interface NextLogBatchStateParams {
+  readonly state: LogChunkProgress;
+  readonly chunk: { readonly bytesRead: number; readonly nextOffset: number };
+  readonly requestedLimit?: number;
+  readonly maxBatchBytes?: number;
+}
+
 /** 根据返回的日志分块推进偏移、累计字节、EOF 与 2 MiB 上限守卫状态。 */
-export function nextLogBatchState(
-  state: LogChunkProgress,
-  chunk: { readonly bytesRead: number; readonly nextOffset: number },
+export function nextLogBatchState({
+  state,
+  chunk,
   requestedLimit = LOG_CHUNK_BYTES,
   maxBatchBytes = LOG_BATCH_MAX_BYTES,
-): LogChunkProgress {
+}: NextLogBatchStateParams): LogChunkProgress {
   const bytesRead = Math.max(0, chunk.bytesRead);
   const nextBatchBytes = state.batchBytesLoaded + bytesRead;
   const eof = bytesRead === 0 || bytesRead < requestedLimit;

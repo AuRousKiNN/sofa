@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
-import type { TestContext } from 'node:test';
-import { compileFunction } from 'node:vm';
-import { build } from 'esbuild';
-import * as react from 'react';
-import * as reactDomClient from 'react-dom/client';
-import { Window } from 'happy-dom';
+import type * as React from 'react';
+import {
+  isRecord,
+  loadBundledModule,
+  mountReactDom,
+} from './fixtures/web-test-harness.ts';
 
 type InspectorTabId = 'output' | 'events' | 'model' | 'logs' | 'json';
 
@@ -57,125 +57,25 @@ interface TestInspectorProps {
   readonly callbacks: TestCallbacks;
 }
 
-const cjsRequire = createRequire(import.meta.url);
-
-const externals = new Map<string, unknown>([
-  ['react', cjsRequire('react')],
-  ['react/jsx-runtime', cjsRequire('react/jsx-runtime')],
-  ['react-dom', cjsRequire('react-dom')],
-  ['react-dom/client', cjsRequire('react-dom/client')],
-]);
-
-async function loadFeatureModule<T>(entryPoint: string): Promise<T> {
-  const result = await build({
-    entryPoints: [resolve(entryPoint)],
-    write: false,
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    jsx: 'automatic',
-    external: [...externals.keys()],
-  });
-  const output = result.outputFiles[0];
-  assert.ok(output, `expected bundled output for ${entryPoint}`);
-  const fn = compileFunction(output.text, ['require', 'module', 'exports']) as (
-    load: (specifier: string) => unknown,
-    module: { exports: unknown },
-    exports: unknown,
-  ) => void;
-  const mod: { exports: unknown } = { exports: {} };
-  fn(
-    (specifier: string) => {
-      assert.ok(externals.has(specifier), `未声明的测试外部依赖: ${specifier}`);
-      return externals.get(specifier);
-    },
-    mod,
-    mod.exports,
-  );
-  return mod.exports as T;
+interface AttemptInspectorModule {
+  readonly AttemptInspector: React.FC<TestInspectorProps>;
 }
 
-function mountDom(t: TestContext) {
-  const win = new Window({ url: 'http://localhost/' });
-  const keys = [
-    'window',
-    'document',
-    'navigator',
-    'location',
-    'history',
-    'Event',
-    'MouseEvent',
-    'KeyboardEvent',
-    'CustomEvent',
-    'HTMLElement',
-    'Element',
-    'Node',
-  ] as const;
-  const previous = new Map<string, PropertyDescriptor | undefined>();
-  for (const key of keys) {
-    previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, {
-      configurable: true,
-      writable: true,
-      value: Reflect.get(win, key),
-    });
-  }
-  const previousAct = Object.getOwnPropertyDescriptor(
-    globalThis,
-    'IS_REACT_ACT_ENVIRONMENT',
-  );
-  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', {
-    configurable: true,
-    writable: true,
-    value: true,
+function isAttemptInspectorModule(
+  value: unknown,
+): value is AttemptInspectorModule {
+  return isRecord(value) && typeof value.AttemptInspector === 'function';
+}
+
+async function loadInspectorModule(
+  externals: ReadonlyMap<string, unknown>,
+): Promise<AttemptInspectorModule> {
+  return loadBundledModule({
+    entryPoint: 'apps/web/src/features/attempt-inspector/index.ts',
+    externals,
+    guard: isAttemptInspectorModule,
+    errorMessage: 'attempt-inspector 模块缺少 AttemptInspector 导出',
   });
-
-  const container = win.document.createElement('div');
-  win.document.body.appendChild(container);
-  const root = reactDomClient.createRoot(container);
-
-  let unmounted = false;
-  const unmount = (): void => {
-    if (unmounted) return;
-    unmounted = true;
-    react.act(() => {
-      root.unmount();
-    });
-  };
-
-  t.after(async () => {
-    unmount();
-    await win.happyDOM.close();
-    for (const key of keys) {
-      const desc = previous.get(key);
-      if (desc) {
-        Object.defineProperty(globalThis, key, desc);
-      } else {
-        Reflect.deleteProperty(globalThis, key);
-      }
-    }
-    if (previousAct) {
-      Object.defineProperty(
-        globalThis,
-        'IS_REACT_ACT_ENVIRONMENT',
-        previousAct,
-      );
-    } else {
-      Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
-    }
-  });
-
-  return {
-    window: win,
-    document: win.document,
-    container,
-    render: (element: react.ReactElement) => {
-      react.act(() => {
-        root.render(element);
-      });
-    },
-    unmount,
-  };
 }
 
 function makeCallbacks(overrides?: Partial<TestCallbacks>): TestCallbacks {
@@ -440,16 +340,14 @@ function makeReadyViewModel(overrides?: {
 }
 
 await test('AttemptInspector renders 404 missing-attempt state with reset button and matrix toggle', async (t) => {
-  const dom = mountDom(t);
-  const { AttemptInspector } = await loadFeatureModule<{
-    AttemptInspector: react.FC<TestInspectorProps>;
-  }>('apps/web/src/features/attempt-inspector/index.ts');
+  const dom = mountReactDom(t);
+  const { AttemptInspector } = await loadInspectorModule(dom.externals);
 
   let resetCalls = 0;
   let toggleCalls = 0;
 
   dom.render(
-    react.createElement(AttemptInspector, {
+    dom.createElement(AttemptInspector, {
       viewModel: {
         state: 'not-found',
         attemptId: ATTEMPT_2,
@@ -479,7 +377,7 @@ await test('AttemptInspector renders 404 missing-attempt state with reset button
     btn.textContent?.includes('回到默认尝试'),
   );
   assert.ok(resetBtn, 'expected 回到默认尝试 button');
-  react.act(() => {
+  dom.act(() => {
     resetBtn.click();
   });
   assert.equal(resetCalls, 1);
@@ -488,23 +386,21 @@ await test('AttemptInspector renders 404 missing-attempt state with reset button
     btn.textContent?.includes('收起矩阵'),
   );
   assert.ok(matrixToggle, 'expected matrix toggle button');
-  react.act(() => {
+  dom.act(() => {
     matrixToggle.click();
   });
   assert.equal(toggleCalls, 1);
 });
 
 await test('AttemptInspector renders fixed header, role meta, sibling switcher, pinned error banner, and 5 semantic tabs', async (t) => {
-  const dom = mountDom(t);
-  const { AttemptInspector } = await loadFeatureModule<{
-    AttemptInspector: react.FC<TestInspectorProps>;
-  }>('apps/web/src/features/attempt-inspector/index.ts');
+  const dom = mountReactDom(t);
+  const { AttemptInspector } = await loadInspectorModule(dom.externals);
 
   const selectedAttempts: string[] = [];
   const selectedTabs: string[] = [];
 
   dom.render(
-    react.createElement(AttemptInspector, {
+    dom.createElement(AttemptInspector, {
       viewModel: makeReadyViewModel(),
       callbacks: makeCallbacks({
         onSelectAttempt: (id) => {
@@ -521,31 +417,38 @@ await test('AttemptInspector renders fixed header, role meta, sibling switcher, 
     '[data-testid="attempt-inspector"]',
   );
   assert.ok(panel);
-  assert.equal(
-    panel.classList.contains('overflow-hidden'),
-    false,
-    'outer inspector section must not use overflow-hidden (breaks sticky descendants)',
-  );
-  const stickyWrapper = panel.querySelector(
+  assert.equal(panel.tagName, 'SECTION');
+  assert.equal(panel.getAttribute('aria-label'), '阶段尝试检验器');
+
+  const headerRegion = panel.querySelector(
     '[data-testid="inspector-sticky-header"]',
   );
-  assert.ok(stickyWrapper, 'expected single sticky wrapper for header + tabs');
-  assert.ok(stickyWrapper.classList.contains('sticky'));
-  assert.ok(stickyWrapper.classList.contains('top-12'));
-  assert.ok(stickyWrapper.classList.contains('z-20'));
-  const headerEl = stickyWrapper.querySelector('header');
-  const tablistInsideSticky = stickyWrapper.querySelector('[role="tablist"]');
-  assert.ok(headerEl, 'expected header inside sticky wrapper');
-  assert.ok(tablistInsideSticky, 'expected tablist inside sticky wrapper');
+  assert.ok(headerRegion, 'expected unified header + banner + tabs region');
+  const headerEl = headerRegion.querySelector('header');
+  const tablistInsideHeader = headerRegion.querySelector('[role="tablist"]');
+  const tabpanel = panel.querySelector('[role="tabpanel"]');
+  assert.ok(headerEl, 'expected semantic <header> inside inspector header');
+  assert.ok(
+    tablistInsideHeader,
+    'expected role="tablist" inside inspector header region',
+  );
+  assert.ok(tabpanel, 'expected role="tabpanel" for active tab content');
   assert.equal(
-    headerEl.classList.contains('sticky'),
-    false,
-    'header must not have conflicting nested sticky',
+    headerEl.parentElement,
+    headerRegion,
+    'expected <header> to be direct child of inspector header region',
   );
   assert.equal(
-    tablistInsideSticky.classList.contains('sticky'),
-    false,
-    'tablist must not have conflicting nested sticky',
+    tablistInsideHeader.parentElement,
+    headerRegion,
+    'expected tablist to be direct child of inspector header region',
+  );
+  assert.ok(
+    Boolean(
+      headerRegion.compareDocumentPosition(tabpanel) &
+      dom.window.Node.DOCUMENT_POSITION_FOLLOWING,
+    ),
+    'expected tabpanel to follow header + tabs region',
   );
   const text = panel.textContent ?? '';
   assert.match(text, /R2/);
@@ -563,14 +466,29 @@ await test('AttemptInspector renders fixed header, role meta, sibling switcher, 
     btn.textContent?.includes('#1 · E1 · 已中断'),
   );
   assert.ok(siblingBtn, 'expected sibling attempt pill');
-  react.act(() => {
+  dom.act(() => {
     siblingBtn.click();
   });
   assert.deepEqual(selectedAttempts, [ATTEMPT_1]);
 
-  // Pinned error banner
-  const errorAlert = panel.querySelector('[role="alert"]');
+  // Pinned error banner: 紧贴摘要头下方、位于 Tab 栏紧上方
+  const errorAlert = headerRegion.querySelector('[role="alert"]');
   assert.ok(errorAlert, 'expected pinned error banner with role="alert"');
+  assert.equal(
+    errorAlert.parentElement,
+    headerRegion,
+    'expected pinned error banner to share header region with header and tabs',
+  );
+  assert.equal(
+    headerEl.nextElementSibling,
+    errorAlert,
+    'expected pinned error banner immediately below InspectorHeader',
+  );
+  assert.equal(
+    errorAlert.nextElementSibling,
+    tablistInsideHeader,
+    'expected InspectorTabs immediately below pinned error banner',
+  );
   assert.match(
     errorAlert.textContent ?? '',
     /Reviewer exited with blocking findings/,
@@ -591,7 +509,7 @@ await test('AttemptInspector renders fixed header, role meta, sibling switcher, 
   assert.match(tabs[1]?.textContent ?? '', /6/);
   assert.equal(tabs[3]?.hasAttribute('disabled'), true);
 
-  react.act(() => {
+  dom.act(() => {
     tabs[1]?.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true }),
     );
@@ -600,10 +518,8 @@ await test('AttemptInspector renders fixed header, role meta, sibling switcher, 
 });
 
 await test('OutputTabView renders reviewer dual-axis findings, builder protection violations, quality jump-to-log, and gate correlation strip', async (t) => {
-  const dom = mountDom(t);
-  const { AttemptInspector } = await loadFeatureModule<{
-    AttemptInspector: react.FC<TestInspectorProps>;
-  }>('apps/web/src/features/attempt-inspector/index.ts');
+  const dom = mountReactDom(t);
+  const { AttemptInspector } = await loadInspectorModule(dom.externals);
 
   const toggledAxes: ('standards' | 'spec')[] = [];
   const selectedGates: string[] = [];
@@ -612,7 +528,7 @@ await test('OutputTabView renders reviewer dual-axis findings, builder protectio
 
   // 1. Reviewer + gate stages
   dom.render(
-    react.createElement(AttemptInspector, {
+    dom.createElement(AttemptInspector, {
       viewModel: makeReadyViewModel({
         activeTab: 'output',
         output: {
@@ -701,7 +617,7 @@ await test('OutputTabView renders reviewer dual-axis findings, builder protectio
   assert.equal(detailsEls[0]?.hasAttribute('open'), false);
   const firstSummary = detailsEls[0]?.querySelector('summary');
   assert.ok(firstSummary);
-  react.act(() => {
+  dom.act(() => {
     firstSummary.click();
   });
   assert.deepEqual(toggledAxes, ['standards']);
@@ -711,14 +627,55 @@ await test('OutputTabView renders reviewer dual-axis findings, builder protectio
     (btn) => btn.textContent?.includes('质量检查'),
   );
   assert.ok(qualityGateBtn, 'expected gate correlation button for quality');
-  react.act(() => {
+  dom.act(() => {
     qualityGateBtn.click();
   });
   assert.deepEqual(selectedGates, [ATTEMPT_1]);
 
+  // Reviewer axis with empty report string does not render empty collapsible card
+  dom.render(
+    dom.createElement(AttemptInspector, {
+      viewModel: makeReadyViewModel({
+        activeTab: 'output',
+        output: {
+          kind: 'reviewer',
+          approved: true,
+          statusTone: 'success',
+          statusLabel: '批准',
+          summary: '历史记录无 report',
+          standards: {
+            key: 'standards',
+            label: 'Standards',
+            summary: 'ok',
+            report: '',
+            findings: [],
+            blockingCount: 0,
+            reportExpanded: false,
+          },
+          spec: {
+            key: 'spec',
+            label: 'Spec',
+            summary: 'ok',
+            report: '## Spec Report',
+            findings: [],
+            blockingCount: 0,
+            reportExpanded: false,
+          },
+          gateStages: [],
+        },
+      }),
+      callbacks: makeCallbacks(),
+    }),
+  );
+  assert.equal(
+    dom.container.querySelectorAll('details').length,
+    1,
+    'expected empty reviewer axis report not to render collapsible card',
+  );
+
   // 2. Builder with protection violation
   dom.render(
-    react.createElement(AttemptInspector, {
+    dom.createElement(AttemptInspector, {
       viewModel: makeReadyViewModel({
         activeTab: 'output',
         output: {
@@ -749,7 +706,7 @@ await test('OutputTabView renders reviewer dual-axis findings, builder protectio
 
   // 3. Quality checks with incomplete observation marker & jump-to-log
   dom.render(
-    react.createElement(AttemptInspector, {
+    dom.createElement(AttemptInspector, {
       viewModel: makeReadyViewModel({
         activeTab: 'output',
         output: {
@@ -794,14 +751,14 @@ await test('OutputTabView renders reviewer dual-axis findings, builder protectio
     btn.textContent?.includes('查看命令日志'),
   );
   assert.ok(jumpLogBtn, 'expected jump to command log button');
-  react.act(() => {
+  dom.act(() => {
     jumpLogBtn.click();
   });
   assert.deepEqual(jumpedCommands, [CMD_1]);
 
   // 4. Running-empty state guides to events/logs
   dom.render(
-    react.createElement(AttemptInspector, {
+    dom.createElement(AttemptInspector, {
       viewModel: makeReadyViewModel({
         activeTab: 'output',
         output: {
@@ -822,17 +779,39 @@ await test('OutputTabView renders reviewer dual-axis findings, builder protectio
     (btn) => btn.textContent?.includes('查看事件流'),
   );
   assert.ok(goEventsBtn);
-  react.act(() => {
+  dom.act(() => {
     goEventsBtn.click();
   });
   assert.deepEqual(selectedTabs, ['events']);
+
+  // 4b. Running-empty with canNavigateToEvents: false hides the disabled events guide button
+  dom.render(
+    dom.createElement(AttemptInspector, {
+      viewModel: makeReadyViewModel({
+        activeTab: 'output',
+        output: {
+          kind: 'running-empty',
+          canNavigateToEvents: false,
+          canNavigateToLogs: true,
+          gateStages: [],
+        },
+      }),
+      callbacks: makeCallbacks(),
+    }),
+  );
+  const hiddenEventsBtn = [...dom.container.querySelectorAll('button')].find(
+    (btn) => btn.textContent?.includes('查看事件流'),
+  );
+  assert.equal(
+    hiddenEventsBtn,
+    undefined,
+    'expected no events guide button when canNavigateToEvents is false',
+  );
 });
 
 await test('EventsTabView renders merged running/failed rows, filter pills, keyword search, jump-to-first-failed, and accordion details', async (t) => {
-  const dom = mountDom(t);
-  const { AttemptInspector } = await loadFeatureModule<{
-    AttemptInspector: react.FC<TestInspectorProps>;
-  }>('apps/web/src/features/attempt-inspector/index.ts');
+  const dom = mountReactDom(t);
+  const { AttemptInspector } = await loadInspectorModule(dom.externals);
 
   const changedFilters: string[] = [];
   const changedQueries: string[] = [];
@@ -876,7 +855,7 @@ await test('EventsTabView renders merged running/failed rows, filter pills, keyw
   });
 
   dom.render(
-    react.createElement(AttemptInspector, {
+    dom.createElement(AttemptInspector, {
       viewModel: makeReadyViewModel({
         activeTab: 'events',
         events: {
@@ -985,7 +964,7 @@ await test('EventsTabView renders merged running/failed rows, filter pills, keyw
     (btn) => btn.textContent?.includes('仅失败'),
   );
   assert.ok(failedFilterBtn);
-  react.act(() => {
+  dom.act(() => {
     failedFilterBtn.click();
   });
   assert.deepEqual(changedFilters, ['failed']);
@@ -995,7 +974,7 @@ await test('EventsTabView renders merged running/failed rows, filter pills, keyw
     btn.textContent?.includes('跳至首个失败'),
   );
   assert.ok(jumpBtn);
-  react.act(() => {
+  dom.act(() => {
     jumpBtn.click();
   });
   assert.equal(jumpedFailed, 1);
@@ -1003,12 +982,9 @@ await test('EventsTabView renders merged running/failed rows, filter pills, keyw
     scrollIntoViewCalls.some(
       (call) =>
         call.rowKey === 'tool:item_failed' &&
-        typeof call.options === 'object' &&
-        call.options !== null &&
-        (call.options as { behavior?: string; block?: string }).behavior ===
-          'smooth' &&
-        (call.options as { behavior?: string; block?: string }).block ===
-          'nearest',
+        isRecord(call.options) &&
+        call.options.behavior === 'smooth' &&
+        call.options.block === 'nearest',
     ),
     true,
     'expected highlighted failed event row to call scrollIntoView({ behavior: "smooth", block: "nearest" })',
@@ -1032,7 +1008,7 @@ await test('EventsTabView renders merged running/failed rows, filter pills, keyw
   // Toggle row accordion
   const runningTrigger = runningRow.querySelector('button');
   assert.ok(runningTrigger);
-  react.act(() => {
+  dom.act(() => {
     runningTrigger.click();
   });
   assert.deepEqual(toggledRows, ['tool:item_running']);
@@ -1040,16 +1016,14 @@ await test('EventsTabView renders merged running/failed rows, filter pills, keyw
 });
 
 await test('ModelTabView renders actual vs settings diff highlight, 5-row token breakdown, and collapsible prompt cards with view mode toggle', async (t) => {
-  const dom = mountDom(t);
-  const { AttemptInspector } = await loadFeatureModule<{
-    AttemptInspector: react.FC<TestInspectorProps>;
-  }>('apps/web/src/features/attempt-inspector/index.ts');
+  const dom = mountReactDom(t);
+  const { AttemptInspector } = await loadInspectorModule(dom.externals);
 
   const toggledPrompts: string[] = [];
   const modeChanges: string[] = [];
 
   dom.render(
-    react.createElement(AttemptInspector, {
+    dom.createElement(AttemptInspector, {
       viewModel: makeReadyViewModel({
         activeTab: 'model',
         model: {
@@ -1163,7 +1137,7 @@ await test('ModelTabView renders actual vs settings diff highlight, 5-row token 
     (btn) => btn.textContent?.trim() === 'Markdown',
   );
   assert.ok(mdButtons.length >= 1);
-  react.act(() => {
+  dom.act(() => {
     mdButtons[0]?.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }),
     );
@@ -1173,22 +1147,20 @@ await test('ModelTabView renders actual vs settings diff highlight, 5-row token 
   // Toggle instructions prompt card
   const secondSummary = detailsEls[1]?.querySelector('summary');
   assert.ok(secondSummary);
-  react.act(() => {
+  dom.act(() => {
     secondSummary.click();
   });
   assert.deepEqual(toggledPrompts, ['instructions']);
 });
 
 await test('CommandLogsTabView renders command selector, stderr nudge, chunk/batch-limit controls, and persistent byte offset/EOF', async (t) => {
-  const dom = mountDom(t);
-  const { AttemptInspector } = await loadFeatureModule<{
-    AttemptInspector: react.FC<TestInspectorProps>;
-  }>('apps/web/src/features/attempt-inspector/index.ts');
+  const dom = mountReactDom(t);
+  const { AttemptInspector } = await loadInspectorModule(dom.externals);
 
   const actions: string[] = [];
 
   dom.render(
-    react.createElement(AttemptInspector, {
+    dom.createElement(AttemptInspector, {
       viewModel: makeReadyViewModel({
         activeTab: 'logs',
         logs: {
@@ -1201,7 +1173,38 @@ await test('CommandLogsTabView renders command selector, stderr nudge, chunk/bat
               exitCode: 1,
               durationMs: 4200,
               durationLabel: '4.2s',
+              status: 'failed',
+              statusTone: 'danger',
+              statusLabel: '失败',
               failed: true,
+              isProbe: false,
+            },
+            {
+              id: 'cmd_running',
+              label: 'codex exec',
+              name: 'codex',
+              commandLine: 'codex exec',
+              exitCode: null,
+              durationMs: null,
+              durationLabel: '未知',
+              status: 'running',
+              statusTone: 'info',
+              statusLabel: '运行中',
+              failed: false,
+              isProbe: false,
+            },
+            {
+              id: 'cmd_unknown',
+              label: 'legacy cmd',
+              name: 'legacy',
+              commandLine: 'sh -c true',
+              exitCode: null,
+              durationMs: 100,
+              durationLabel: '100ms',
+              status: 'unknown',
+              statusTone: 'neutral',
+              statusLabel: '未知',
+              failed: false,
               isProbe: false,
             },
           ],
@@ -1264,6 +1267,8 @@ await test('CommandLogsTabView renders command selector, stderr nudge, chunk/bat
   assert.ok(viewer, 'expected data-testid="command-logs-viewer"');
   const text = viewer.textContent ?? '';
   assert.match(text, /pnpm run lint/);
+  assert.match(text, /codex exec · 运行中/);
+  assert.match(text, /legacy cmd · 未知/);
   assert.match(text, /stderr/);
   assert.match(text, /2 MiB/);
   assert.match(text, /2097152|2\.0 MiB|2048 KiB/);
@@ -1275,7 +1280,7 @@ await test('CommandLogsTabView renders command selector, stderr nudge, chunk/bat
       el.textContent?.includes(label),
     );
     assert.ok(btn, `expected button containing "${label}"`);
-    react.act(() => {
+    dom.act(() => {
       btn.click();
     });
   };
@@ -1305,18 +1310,14 @@ await test('CommandLogsTabView renders command selector, stderr nudge, chunk/bat
     '[data-testid="command-logs-scroll-container"]',
   );
   assert.ok(scrollContainer, 'expected command-logs-scroll-container');
-  const scrollable = scrollContainer as unknown as {
-    scrollHeight: number;
-    scrollTop: number;
-  };
-  Object.defineProperty(scrollable, 'scrollHeight', {
+  Object.defineProperty(scrollContainer, 'scrollHeight', {
     configurable: true,
     value: 960,
   });
-  scrollable.scrollTop = 0;
+  scrollContainer.scrollTop = 0;
 
   dom.render(
-    react.createElement(AttemptInspector, {
+    dom.createElement(AttemptInspector, {
       viewModel: makeReadyViewModel({
         activeTab: 'logs',
         logs: {
@@ -1329,7 +1330,38 @@ await test('CommandLogsTabView renders command selector, stderr nudge, chunk/bat
               exitCode: 1,
               durationMs: 4200,
               durationLabel: '4.2s',
+              status: 'failed',
+              statusTone: 'danger',
+              statusLabel: '失败',
               failed: true,
+              isProbe: false,
+            },
+            {
+              id: 'cmd_running',
+              label: 'codex exec',
+              name: 'codex',
+              commandLine: 'codex exec',
+              exitCode: null,
+              durationMs: null,
+              durationLabel: '未知',
+              status: 'running',
+              statusTone: 'info',
+              statusLabel: '运行中',
+              failed: false,
+              isProbe: false,
+            },
+            {
+              id: 'cmd_unknown',
+              label: 'legacy cmd',
+              name: 'legacy',
+              commandLine: 'sh -c true',
+              exitCode: null,
+              durationMs: 100,
+              durationLabel: '100ms',
+              status: 'unknown',
+              statusTone: 'neutral',
+              statusLabel: '未知',
+              failed: false,
               isProbe: false,
             },
           ],
@@ -1357,24 +1389,72 @@ await test('CommandLogsTabView renders command selector, stderr nudge, chunk/bat
   );
 
   assert.equal(
-    scrollable.scrollTop,
+    scrollContainer.scrollTop,
     960,
     'expected followTail to auto-scroll container to scrollHeight',
   );
+
+  // Running & unknown command status pills show explicit 运行中 (info) and 未知 (neutral) instead of 完成
+  dom.render(
+    dom.createElement(AttemptInspector, {
+      viewModel: makeReadyViewModel({
+        activeTab: 'logs',
+        logs: {
+          commands: [
+            {
+              id: 'cmd_running',
+              label: 'codex exec',
+              name: 'codex',
+              commandLine: 'codex exec',
+              exitCode: null,
+              durationMs: null,
+              durationLabel: '未知',
+              status: 'running',
+              statusTone: 'info',
+              statusLabel: '运行中',
+              failed: false,
+              isProbe: false,
+            },
+          ],
+          selectedCommandId: 'cmd_running',
+          stream: 'stdout',
+          suggestStderr: false,
+          text: '',
+          offset: 0,
+          bytesRead: 0,
+          eof: false,
+          chunkSize: 65_536,
+          batchLoadedBytes: 0,
+          batchMaxBytes: 2_097_152,
+          hitBatchLimit: false,
+          followTail: false,
+          canFollowTail: true,
+          showLineNumbers: true,
+          wrapLines: false,
+          loading: false,
+          error: null,
+        },
+      }),
+      callbacks: makeCallbacks(),
+    }),
+  );
+  const runningViewerText =
+    dom.container.querySelector('[data-testid="command-logs-viewer"]')
+      ?.textContent ?? '';
+  assert.match(runningViewerText, /运行中/);
+  assert.doesNotMatch(runningViewerText, /完成/);
 });
 
 await test('RawJsonTabView reuses JsonViewer and forwards controlled collapse callbacks', async (t) => {
-  const dom = mountDom(t);
-  const { AttemptInspector } = await loadFeatureModule<{
-    AttemptInspector: react.FC<TestInspectorProps>;
-  }>('apps/web/src/features/attempt-inspector/index.ts');
+  const dom = mountReactDom(t);
+  const { AttemptInspector } = await loadInspectorModule(dom.externals);
 
   let expandCalls = 0;
   let collapseCalls = 0;
   const toggledKeys: string[] = [];
 
   dom.render(
-    react.createElement(AttemptInspector, {
+    dom.createElement(AttemptInspector, {
       viewModel: makeReadyViewModel({
         activeTab: 'json',
         json: {
@@ -1440,7 +1520,7 @@ await test('RawJsonTabView reuses JsonViewer and forwards controlled collapse ca
     'button[data-json-action="expand-all"]',
   );
   assert.ok(expandBtn);
-  react.act(() => {
+  dom.act(() => {
     expandBtn.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true }),
     );
@@ -1450,8 +1530,7 @@ await test('RawJsonTabView reuses JsonViewer and forwards controlled collapse ca
   assert.deepEqual(toggledKeys, []);
 });
 
-await test('Attempt Inspector pure view files contain no hardcoded hex colors, no dangerouslySetInnerHTML, and no forbidden imports', async () => {
-  const { readFileSync } = await import('node:fs');
+await test('Attempt Inspector pure view files contain no hardcoded hex colors, no dangerouslySetInnerHTML, and no forbidden imports', () => {
   const viewFiles = [
     'apps/web/src/features/attempt-inspector/attempt-inspector.tsx',
     'apps/web/src/features/attempt-inspector/inspector-header.tsx',

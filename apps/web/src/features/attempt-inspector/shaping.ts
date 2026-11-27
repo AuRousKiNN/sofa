@@ -6,12 +6,15 @@ import {
   compactShellCommand,
   computeElapsedMs,
   deriveAttemptDomainStatus,
+  deriveCommandExecutionStatus,
   extractTopLevelJsonEntries,
   filterEvents,
   formatClockTime,
   formatDurationMs,
   formatJsonText,
+  getStatusLabel,
   getStatusTone,
+  isAttentionStatus,
   isCommandFailed,
   isProbeCommand,
   isRoleStage,
@@ -145,7 +148,7 @@ export function shapeEventsTab({
     observedTimeLabel: formatClockTime(item.observedAt),
     expanded: expandedKeys.has(item.rowKey),
     formattedArguments: formatEventArguments(item),
-    rawJson: formatJsonText(item),
+    rawJson: formatJsonText(item.rawEvents),
   }));
 
   return {
@@ -161,7 +164,7 @@ export function shapeEventsTab({
   };
 }
 
-/** 构造命令日志选择器选项列表（含退出码、耗时与探针标记）。 */
+/** 构造命令日志选择器选项列表（含退出码、耗时、显式执行状态与探针标记）。 */
 export function shapeLogCommandOptions(
   commands: readonly CommandDetail[],
 ): LogCommandOptionViewModel[] {
@@ -180,6 +183,7 @@ export function shapeLogCommandOptions(
       startedAt: cmd.startedAt,
       endedAt: cmd.endedAt,
     });
+    const status = deriveCommandExecutionStatus(cmd);
     return {
       id: cmd.id,
       label: shortCommandLabel(cmd),
@@ -188,6 +192,9 @@ export function shapeLogCommandOptions(
       exitCode,
       durationMs,
       durationLabel: formatDurationMs(durationMs),
+      status,
+      statusTone: getStatusTone(status),
+      statusLabel: getStatusLabel(status),
       failed: isCommandFailed(cmd),
       isProbe: isProbeCommand(cmd),
     };
@@ -237,9 +244,7 @@ export function computeInspectorTabs({
     attemptStatus === 'running' && isRoleStage(detail.stage.key);
 
   const outputHasFailure =
-    attemptStatus === 'failed' ||
-    attemptStatus === 'rejected' ||
-    attemptStatus === 'interrupted' ||
+    isAttentionStatus(attemptStatus) ||
     (output.kind === 'builder' && output.hasViolations) ||
     (output.kind === 'quality' && output.passed === false);
 

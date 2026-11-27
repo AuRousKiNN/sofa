@@ -1,104 +1,98 @@
 import assert from 'node:assert/strict';
-import { realpathSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { basename, relative, resolve, sep } from 'node:path';
+import { resolve } from 'node:path';
 import type { TestContext } from 'node:test';
-import { compileFunction } from 'node:vm';
-import { build } from 'esbuild';
-import { Window } from 'happy-dom';
 import type { Element as HappyDomElement } from 'happy-dom';
 import type * as React from 'react';
 import * as zod from 'zod';
+import { ALLOWED_EXTERNAL_DEPENDENCIES } from '../frontend-architecture.ts';
+import {
+  bundleTestModule,
+  evaluateBundledModule,
+  installHappyDomGlobals,
+  isReactDomClientRuntime,
+  isReactDomRoot,
+  isReactRuntime,
+  isRecord,
+  loadCommonJsModule,
+  packageRootName,
+} from './web-test-harness.ts';
+import type {
+  ReactDomClientRuntime,
+  ReactDomRoot,
+  ReactRuntime,
+} from './web-test-harness.ts';
 
-const cjsRequire = createRequire(import.meta.url);
 const APP_ENTRY = resolve('apps/web/src/app.tsx');
 const WEB_SRC_ROOT = resolve('apps/web/src');
 
-function loadCommonJsModule(specifier: string): unknown {
-  const loaded: unknown = cjsRequire(specifier);
-  return loaded;
-}
-
 interface RuntimeExternalSpec {
   readonly specifier: string;
-  readonly mode: 'runtime-external';
   readonly load: () => unknown;
 }
 
-interface BundledPackageSpec {
-  readonly specifier: string;
-  readonly mode: 'bundled';
-}
-
-type AllowedPackageSpec = RuntimeExternalSpec | BundledPackageSpec;
-
 /**
- * 前端无头测试允许依赖的单一声明表：
- * - `runtime-external`：esbuild 标记为 external，并在 DOM 就绪后由运行时注入
- * - `bundled`：由 esbuild 直接内联打包的纯前端依赖
+ * 需要在 DOM 就绪后由测试运行时注入的外部依赖（esbuild 标记为 external）。
+ * 允许的源码依赖白名单以 scripts/frontend-architecture.ts 中的
+ * ALLOWED_EXTERNAL_DEPENDENCIES 为唯一权威数据源，其余登记依赖均由 esbuild 内联打包。
  */
-const ALLOWED_PACKAGE_REGISTRY = [
+const RUNTIME_EXTERNAL_SPECS = [
   {
     specifier: 'react',
-    mode: 'runtime-external',
     load: () => loadCommonJsModule('react'),
   },
   {
     specifier: 'react/jsx-runtime',
-    mode: 'runtime-external',
     load: () => loadCommonJsModule('react/jsx-runtime'),
   },
   {
     specifier: 'react-dom',
-    mode: 'runtime-external',
     load: () => loadCommonJsModule('react-dom'),
   },
   {
     specifier: 'react-dom/client',
-    mode: 'runtime-external',
     load: () => loadCommonJsModule('react-dom/client'),
   },
   {
     specifier: 'zod',
-    mode: 'runtime-external',
     load: () => zod,
   },
-  { specifier: 'lucide-react', mode: 'bundled' },
-  { specifier: 'react-markdown', mode: 'bundled' },
-  { specifier: 'remark-gfm', mode: 'bundled' },
-  { specifier: '@fontsource-variable/jetbrains-mono', mode: 'bundled' },
-] as const satisfies readonly AllowedPackageSpec[];
-
-const ALLOWED_SOURCE_PACKAGES = new Set<string>(
-  ALLOWED_PACKAGE_REGISTRY.map((entry) => entry.specifier),
-);
-
-const RUNTIME_EXTERNAL_SPECS: readonly RuntimeExternalSpec[] =
-  ALLOWED_PACKAGE_REGISTRY.filter((entry) => entry.mode === 'runtime-external');
+] as const satisfies readonly RuntimeExternalSpec[];
 
 const RUNTIME_EXTERNAL_NAMES: readonly string[] = RUNTIME_EXTERNAL_SPECS.map(
   (entry) => entry.specifier,
 );
 
-function packageRootName(specifier: string): string {
-  if (specifier.startsWith('@')) {
-    const [scope, name] = specifier.split('/');
-    return scope && name ? `${scope}/${name}` : specifier;
+/**
+ * 校验无头测试运行时外部依赖与架构权威白名单 ALLOWED_EXTERNAL_DEPENDENCIES 的一致性，
+ * 防止双源漂移。
+ */
+export function assertAllowedDependenciesConsistency(
+  allowedDependencies: ReadonlySet<string> = ALLOWED_EXTERNAL_DEPENDENCIES,
+): void {
+  assert.ok(
+    allowedDependencies.size > 0,
+    'ALLOWED_EXTERNAL_DEPENDENCIES 不能为空',
+  );
+  for (const entry of RUNTIME_EXTERNAL_SPECS) {
+    const isAuthorized =
+      allowedDependencies.has(entry.specifier) ||
+      (entry.specifier === 'react/jsx-runtime' &&
+        allowedDependencies.has('react'));
+    assert.ok(
+      isAuthorized,
+      `测试运行时外部依赖 ${entry.specifier} 未在 ALLOWED_EXTERNAL_DEPENDENCIES 中登记`,
+    );
   }
-  return specifier.split('/')[0] ?? specifier;
 }
+
+assertAllowedDependenciesConsistency();
 
 function isAllowedSourcePackage(specifier: string): boolean {
-  if (ALLOWED_SOURCE_PACKAGES.has(specifier)) return true;
-  return ALLOWED_SOURCE_PACKAGES.has(packageRootName(specifier));
-}
-
-function normalizePathForComparison(targetPath: string): string {
-  try {
-    return realpathSync(targetPath);
-  } catch {
-    return resolve(targetPath);
+  if (specifier === 'react/jsx-runtime') {
+    return ALLOWED_EXTERNAL_DEPENDENCIES.has('react');
   }
+  if (ALLOWED_EXTERNAL_DEPENDENCIES.has(specifier)) return true;
+  return ALLOWED_EXTERNAL_DEPENDENCIES.has(packageRootName(specifier));
 }
 
 export interface BundleHeadlessModuleOptions {
@@ -110,89 +104,19 @@ export interface BundleHeadlessModuleOptions {
  * 使用无头测试约束打包前端模块：
  * - 样式（.css）与字体（.woff/.woff2、@fontsource-variable/*）转为空模块
  * - 图片资源（.png/.svg/.jpg/.jpeg/.webp/.ico）转为确定性占位路径
- * - 校验 sourceRoot 内的裸包导入仅限 ALLOWED_PACKAGE_REGISTRY
+ * - 复用 ALLOWED_EXTERNAL_DEPENDENCIES 校验 sourceRoot 内的裸包导入
  */
 export async function bundleHeadlessModule(
   options: BundleHeadlessModuleOptions,
 ): Promise<string> {
-  const normalizedSourceRoot = normalizePathForComparison(options.sourceRoot);
-
-  const buildResult = await build({
-    entryPoints: [options.entryPoint],
-    write: false,
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    jsx: 'automatic',
-    external: [...RUNTIME_EXTERNAL_NAMES],
-    plugins: [
-      {
-        name: 'sofa-web-headless-fixture',
-        setup(pluginBuild) {
-          // 样式与字体导入在无头测试中转为空模块，避免 DOM/CSS 副作用
-          pluginBuild.onResolve(
-            { filter: /(^@fontsource-variable\/|\.(css|woff2?)$)/ },
-            (args) => ({
-              path: args.path,
-              namespace: 'sofa-empty-style',
-            }),
-          );
-          pluginBuild.onLoad(
-            { filter: /.*/, namespace: 'sofa-empty-style' },
-            () => ({
-              contents: '',
-              loader: 'js',
-            }),
-          );
-
-          // 图片资源转为确定性占位 URL
-          pluginBuild.onResolve(
-            { filter: /\.(png|svg|jpe?g|webp|ico)$/ },
-            (args) => ({
-              path: args.path,
-              namespace: 'sofa-placeholder-asset',
-            }),
-          );
-          pluginBuild.onLoad(
-            { filter: /.*/, namespace: 'sofa-placeholder-asset' },
-            (args) => ({
-              contents: `export default ${JSON.stringify(`/__test_asset__/${basename(args.path)}`)};`,
-              loader: 'js',
-            }),
-          );
-
-          // 校验 sourceRoot 内的非相对导入仅限登记白名单
-          pluginBuild.onResolve({ filter: /^[^./]/ }, (args) => {
-            if (args.importer === '') return undefined;
-            const normalizedImporter = normalizePathForComparison(
-              args.importer,
-            );
-            const relativeImporterPath = relative(
-              normalizedSourceRoot,
-              normalizedImporter,
-            );
-            const isFromSourceRoot =
-              !relativeImporterPath.startsWith('..') &&
-              !relativeImporterPath.startsWith(sep);
-            if (isFromSourceRoot && !isAllowedSourcePackage(args.path)) {
-              return {
-                errors: [
-                  {
-                    text: `未声明的测试外部依赖: ${args.path}`,
-                  },
-                ],
-              };
-            }
-            return undefined;
-          });
-        },
-      },
-    ],
+  assertAllowedDependenciesConsistency();
+  return bundleTestModule({
+    entryPoint: options.entryPoint,
+    sourceRoot: options.sourceRoot,
+    external: RUNTIME_EXTERNAL_NAMES,
+    stubAssets: true,
+    isAllowedSourcePackage,
   });
-
-  const output = buildResult.outputFiles[0];
-  assert.ok(output, `expected bundled output for ${options.entryPoint}`);
-  return output.text;
 }
 
 let cachedAppBundleText: string | null = null;
@@ -204,51 +128,6 @@ async function compileWebAppBundle(): Promise<string> {
     sourceRoot: WEB_SRC_ROOT,
   });
   return cachedAppBundleText;
-}
-
-interface ReactRuntime {
-  readonly act: {
-    (callback: () => Promise<void>): Promise<void>;
-    (callback: () => void): void;
-  };
-  readonly createElement: (
-    component: React.ComponentType,
-  ) => React.ReactElement;
-}
-
-interface ReactDomRoot {
-  readonly render: (element: React.ReactElement) => void;
-  readonly unmount: () => void;
-}
-
-interface ReactDomClientRuntime {
-  readonly createRoot: (container: HappyDomElement) => unknown;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
-function isReactRuntime(value: unknown): value is ReactRuntime {
-  return (
-    isRecord(value) &&
-    typeof value.act === 'function' &&
-    typeof value.createElement === 'function'
-  );
-}
-
-function isReactDomClientRuntime(
-  value: unknown,
-): value is ReactDomClientRuntime {
-  return isRecord(value) && typeof value.createRoot === 'function';
-}
-
-function isReactDomRoot(value: unknown): value is ReactDomRoot {
-  return (
-    isRecord(value) &&
-    typeof value.render === 'function' &&
-    typeof value.unmount === 'function'
-  );
 }
 
 function isAppComponent(value: unknown): value is React.ComponentType {
@@ -294,33 +173,16 @@ function evaluateFreshAppComponent(
   bundleText: string,
   externals: ReadonlyMap<string, unknown>,
 ): React.ComponentType {
-  const compiledModuleEvaluator = compileFunction(bundleText, [
-    'require',
-    'module',
-    'exports',
-  ]);
-  assert.equal(
-    compiledModuleEvaluator.length,
-    3,
-    'compiled CommonJS module wrapper must accept (require, module, exports)',
-  );
-
-  const moduleRecord: { exports: unknown } = { exports: {} };
-  const requireExternal = (specifier: string): unknown => {
-    assert.ok(externals.has(specifier), `未声明的测试外部依赖: ${specifier}`);
-    return externals.get(specifier);
-  };
-
-  Reflect.apply(compiledModuleEvaluator, undefined, [
-    requireExternal,
-    moduleRecord,
-    moduleRecord.exports,
-  ]);
-
-  if (!isAppModuleExports(moduleRecord.exports)) {
-    assert.fail('apps/web/src/app.tsx must export App component');
-  }
-  return moduleRecord.exports.App;
+  const exports = evaluateBundledModule({
+    bundleText,
+    resolveExternal: (specifier: string): unknown => {
+      assert.ok(externals.has(specifier), `未声明的测试外部依赖: ${specifier}`);
+      return externals.get(specifier);
+    },
+    guard: isAppModuleExports,
+    errorMessage: 'apps/web/src/app.tsx must export App component',
+  });
+  return exports.App;
 }
 
 export interface FetchInterceptorContext {
@@ -399,28 +261,6 @@ function matchesText(
   return matcher.test(value);
 }
 
-const GLOBAL_DOM_KEYS = [
-  'window',
-  'document',
-  'navigator',
-  'location',
-  'history',
-  'Event',
-  'InputEvent',
-  'MouseEvent',
-  'KeyboardEvent',
-  'CustomEvent',
-  'PopStateEvent',
-  'HTMLElement',
-  'HTMLInputElement',
-  'HTMLSelectElement',
-  'HTMLTextAreaElement',
-  'HTMLAnchorElement',
-  'HTMLButtonElement',
-  'Element',
-  'Node',
-] as const;
-
 interface FindInteractiveElementOptions {
   readonly selector: string;
   readonly kindLabel: string;
@@ -446,30 +286,11 @@ export async function mountWebApp(
   const initialUrl = options.path
     ? new URL(options.path, baseUrl).toString()
     : options.url;
-  const domWindow = new Window({ url: initialUrl });
-
-  const previousDescriptors = new Map<string, PropertyDescriptor | undefined>();
-  for (const key of GLOBAL_DOM_KEYS) {
-    previousDescriptors.set(
-      key,
-      Object.getOwnPropertyDescriptor(globalThis, key),
-    );
-    Object.defineProperty(globalThis, key, {
-      configurable: true,
-      writable: true,
-      value: Reflect.get(domWindow, key),
-    });
-  }
-
-  const previousAct = Object.getOwnPropertyDescriptor(
-    globalThis,
-    'IS_REACT_ACT_ENVIRONMENT',
-  );
-  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', {
-    configurable: true,
-    writable: true,
-    value: true,
+  const domSession = installHappyDomGlobals({
+    url: initialUrl,
+    enableReactAct: true,
   });
+  const domWindow = domSession.window;
 
   const originalFetch = globalThis.fetch;
   const forwardedFetch: typeof fetch = (input, init) => {
@@ -557,29 +378,12 @@ export async function mountWebApp(
         'unhandledrejection',
         onWindowUnhandledRejection,
       );
-      await domWindow.happyDOM.close();
     } finally {
       console.error = originalConsoleError;
       process.off('unhandledRejection', onProcessUnhandledRejection);
       process.off('uncaughtException', onProcessUncaughtException);
       globalThis.fetch = originalFetch;
-      for (const key of GLOBAL_DOM_KEYS) {
-        const previousDescriptor = previousDescriptors.get(key);
-        if (previousDescriptor) {
-          Object.defineProperty(globalThis, key, previousDescriptor);
-        } else {
-          Reflect.deleteProperty(globalThis, key);
-        }
-      }
-      if (previousAct) {
-        Object.defineProperty(
-          globalThis,
-          'IS_REACT_ACT_ENVIRONMENT',
-          previousAct,
-        );
-      } else {
-        Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
-      }
+      await domSession.restore();
     }
   };
 

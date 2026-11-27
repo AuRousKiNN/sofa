@@ -34,41 +34,18 @@ import { resolveAgentRecord } from './shaping-agent';
 
 function resolveQualityCommandId(
   check: QualityCheckItem,
-  index: number,
   commands: readonly CommandDetail[],
-  usedCommandIds: Set<CommandId>,
 ): CommandId | null {
-  if (check.stdout) {
-    const byStdout = commands.find((cmd) => cmd.stdout === check.stdout);
-    if (byStdout) {
-      usedCommandIds.add(byStdout.id);
-      return byStdout.id;
-    }
-  }
-  if (check.stderr) {
-    const byStderr = commands.find((cmd) => cmd.stderr === check.stderr);
-    if (byStderr) {
-      usedCommandIds.add(byStderr.id);
-      return byStderr.id;
-    }
-  }
-  const byIndex = commands[index];
   if (
-    byIndex &&
-    byIndex.name === check.name &&
-    !usedCommandIds.has(byIndex.id)
+    nonEmptyString(check.stdout) === null ||
+    nonEmptyString(check.stderr) === null
   ) {
-    usedCommandIds.add(byIndex.id);
-    return byIndex.id;
+    return null;
   }
-  const byName = commands.find(
-    (cmd) => cmd.name === check.name && !usedCommandIds.has(cmd.id),
+  const matched = commands.find(
+    (cmd) => cmd.stdout === check.stdout && cmd.stderr === check.stderr,
   );
-  if (byName) {
-    usedCommandIds.add(byName.id);
-    return byName.id;
-  }
-  return null;
+  return matched?.id ?? null;
 }
 
 function shapeGenericEntries(value: unknown): GenericKeyValueEntry[] {
@@ -96,11 +73,13 @@ function shapeGenericEntries(value: unknown): GenericKeyValueEntry[] {
 function shapeOutputResult({
   detail,
   agentRecord,
+  eventCount,
   reviewReportExpanded,
   retroReportExpanded,
 }: {
   readonly detail: AttemptDetailResponse;
   readonly agentRecord: AgentRecord | null;
+  readonly eventCount: number;
   readonly reviewReportExpanded: {
     readonly standards: boolean;
     readonly spec: boolean;
@@ -109,8 +88,8 @@ function shapeOutputResult({
 }): OutputResultViewModel {
   const { stage, attempt } = detail;
   const isRunning = attempt.status === 'running' || stage.status === 'running';
-  const canNavigateToEvents =
-    isRoleStage(stage.key) || attempt.status === 'running';
+  const isRunningRole = attempt.status === 'running' && isRoleStage(stage.key);
+  const canNavigateToEvents = eventCount > 0 || isRunningRole;
   const canNavigateToLogs = attempt.commands.length > 0;
 
   if (attempt.result === null || attempt.result === undefined) {
@@ -219,8 +198,7 @@ function shapeOutputResult({
     const parsedQuality = qualityStageResultSchema.safeParse(attempt.result);
     if (parsedQuality.success) {
       const data = parsedQuality.data;
-      const usedCommandIds = new Set<CommandId>();
-      const checks: QualityCheckViewModel[] = data.checks.map((item, index) => {
+      const checks: QualityCheckViewModel[] = data.checks.map((item) => {
         const passed =
           typeof item.passed === 'boolean'
             ? item.passed
@@ -236,12 +214,7 @@ function shapeOutputResult({
           exitObserved: item.result.exitObserved,
           outputComplete: item.result.outputComplete,
           error: nonEmptyString(item.result.error),
-          commandId: resolveQualityCommandId(
-            item,
-            index,
-            attempt.commands,
-            usedCommandIds,
-          ),
+          commandId: resolveQualityCommandId(item, attempt.commands),
         };
       });
       const overallStatus =
@@ -343,12 +316,14 @@ export function shapeOutputTab({
   detail,
   runDetail,
   agentRecord,
+  eventCount = 0,
   reviewReportExpanded,
   retroReportExpanded,
 }: {
   readonly detail: AttemptDetailResponse;
   readonly runDetail: RunDetail | null;
   readonly agentRecord?: AgentRecord | null;
+  readonly eventCount?: number;
   readonly reviewReportExpanded: {
     readonly standards: boolean;
     readonly spec: boolean;
@@ -359,6 +334,7 @@ export function shapeOutputTab({
   const result = shapeOutputResult({
     detail,
     agentRecord: resolvedAgentRecord,
+    eventCount,
     reviewReportExpanded,
     retroReportExpanded,
   });

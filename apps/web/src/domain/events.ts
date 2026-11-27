@@ -39,6 +39,7 @@ export interface MergedEventItem {
   readonly resultSummary: string | null;
   readonly subagentAction: string | null;
   readonly details: unknown;
+  readonly rawEvents: readonly EventRow[];
 }
 
 export interface EventFilterCounts {
@@ -124,6 +125,7 @@ interface MutableMergedEvent {
   resultSummary: string | null;
   subagentAction: string | null;
   details: unknown;
+  rawEvents: EventRow[];
 }
 
 function createEntry(rowKey: string, event: EventRow): MutableMergedEvent {
@@ -154,6 +156,7 @@ function createEntry(rowKey: string, event: EventRow): MutableMergedEvent {
     resultSummary: event.resultSummary,
     subagentAction: extractSubagentAction(event),
     details: event.details,
+    rawEvents: [event],
   };
 }
 
@@ -185,6 +188,7 @@ export function mergeEvents(events: readonly EventRow[]): MergedEventItem[] {
     }
 
     existing.latestEventId = Math.max(existing.latestEventId, event.id);
+    existing.rawEvents.push(event);
     if (event.phase === 'started') {
       existing.startedAt ??= event.startedAt ?? event.observedAt;
       existing.inputSummary ??= event.inputSummary;

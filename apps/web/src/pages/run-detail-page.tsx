@@ -5,6 +5,7 @@ import {
 } from '../features/attempt-inspector';
 import type { UseAttemptInspectorOptions } from '../features/attempt-inspector';
 import { RunDetailView, useRunDetail } from '../features/run-detail';
+import type { UseRunDetailOptions } from '../features/run-detail';
 import { useRouter } from '../router';
 
 function RunAttemptInspectorSlot(options: UseAttemptInspectorOptions) {
@@ -15,14 +16,20 @@ function RunAttemptInspectorSlot(options: UseAttemptInspectorOptions) {
 export interface RunDetailPageProps {
   readonly runId: RunId;
   readonly attemptId: AttemptId | null;
+  readonly mobileSidebar?: UseRunDetailOptions['mobileSidebar'];
 }
 
 /** `/runs/:id` 与 `/runs/:id/attempts/:attemptId` 运行详情薄路由编排。 */
-export function RunDetailPage({ runId, attemptId }: RunDetailPageProps) {
+export function RunDetailPage({
+  runId,
+  attemptId,
+  mobileSidebar,
+}: RunDetailPageProps) {
   const { push } = useRouter();
   const { viewModel, callbacks } = useRunDetail({
     runId,
     selectedAttemptId: attemptId,
+    mobileSidebar,
   });
 
   const activeAttemptId = attemptId ?? viewModel.defaultAttemptId;

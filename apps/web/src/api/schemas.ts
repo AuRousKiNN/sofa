@@ -250,7 +250,10 @@ export const reviewFindingSchema = z.object({
 export type ReviewFinding = z.infer<typeof reviewFindingSchema>;
 
 export const reviewAxisSchema = z.object({
-  report: z.string(),
+  report: z
+    .string()
+    .nullish()
+    .transform((value) => value ?? ''),
   summary: z.string(),
   findings: z.array(reviewFindingSchema),
 });

@@ -1,6 +1,7 @@
 export type {
   RunDetailCallbacks,
   RunDetailDiagnosticState,
+  RunDetailInvalidQueryViewModel,
   RunDetailProps,
   RunDetailViewModel,
   RunHeaderViewModel,

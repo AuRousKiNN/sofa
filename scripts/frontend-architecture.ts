@@ -2,16 +2,17 @@ import { dirname, relative, resolve, sep } from 'node:path';
 import ts from 'typescript';
 import type { ArchitectureDiagnostic } from './architecture.js';
 
-const ALLOWED_EXTERNAL_DEPENDENCIES = new Set<string>([
-  'react',
-  'react-dom',
-  'react-dom/client',
-  'lucide-react',
-  'zod',
-  'react-markdown',
-  'remark-gfm',
-  '@fontsource-variable/jetbrains-mono',
-]);
+export const ALLOWED_EXTERNAL_DEPENDENCIES: ReadonlySet<string> =
+  new Set<string>([
+    'react',
+    'react-dom',
+    'react-dom/client',
+    'lucide-react',
+    'zod',
+    'react-markdown',
+    'remark-gfm',
+    '@fontsource-variable/jetbrains-mono',
+  ]);
 
 const FORBIDDEN_DOMAIN_DOM_GLOBALS = new Set<string>([
   'window',

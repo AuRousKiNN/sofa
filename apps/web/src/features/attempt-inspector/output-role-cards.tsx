@@ -137,24 +137,24 @@ function ReviewAxisCard({
         </ul>
       ) : null}
 
-      <CollapsibleCard
-        title={`${axis.label} 详细审查报告`}
-        subtitle="Markdown"
-        open={axis.reportExpanded}
-        onOpenChange={() => onToggleReport(axis.key)}
-        actions={
-          axis.report.trim().length > 0 ? (
+      {axis.report.trim().length > 0 ? (
+        <CollapsibleCard
+          title={`${axis.label} 详细审查报告`}
+          subtitle="Markdown"
+          open={axis.reportExpanded}
+          onOpenChange={() => onToggleReport(axis.key)}
+          actions={
             <CopyButton
               text={axis.report}
               label="复制报告"
               ariaLabel={`复制 ${axis.label} 审查报告`}
               size="xs"
             />
-          ) : undefined
-        }
-      >
-        <MarkdownView content={axis.report} emptyText="暂无详细报告" />
-      </CollapsibleCard>
+          }
+        >
+          <MarkdownView content={axis.report} emptyText="暂无详细报告" />
+        </CollapsibleCard>
+      ) : null}
     </section>
   );
 }

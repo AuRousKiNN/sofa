@@ -10,6 +10,7 @@ import { asRecord, parseTimestampMs } from './format';
 import {
   CANONICAL_STAGE_ORDER,
   getStageMeta,
+  isAttentionStatus,
   normalizeDomainStatus,
 } from './status';
 import type { DomainStatus, StageMeta } from './status';
@@ -246,11 +247,7 @@ export function selectDefaultAttemptId(detail: RunDetail): AttemptId | null {
   for (let i = chronological.length - 1; i >= 0; i -= 1) {
     const entry = chronological[i];
     if (!entry) continue;
-    if (
-      entry.status === 'failed' ||
-      entry.status === 'interrupted' ||
-      entry.status === 'rejected'
-    ) {
+    if (isAttentionStatus(entry.status)) {
       return entry.attempt.id;
     }
   }

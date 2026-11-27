@@ -5,7 +5,11 @@ import type {
   RunStatus,
   StageProgress,
 } from '../../api';
-import type { DomainStatus, StatusPresentation } from '../../domain';
+import type {
+  DomainStatus,
+  PaginationMeta,
+  StatusPresentation,
+} from '../../domain';
 import type { PageSize } from '../../router';
 
 export type RunIndexDiagnosticState =
@@ -63,13 +67,13 @@ export interface RunIndexRowViewModel {
   readonly simulatedUsage: boolean;
 }
 
-export interface RunIndexPaginationViewModel {
-  readonly page: number;
-  readonly pageSize: PageSize;
-  readonly total: number;
-  readonly totalPages: number;
-  readonly canPrevPage: boolean;
-  readonly canNextPage: boolean;
+export interface RunIndexFilterOption<T extends string> {
+  readonly value: T;
+  readonly label: string;
+}
+
+export interface RunIndexPaginationViewModel extends PaginationMeta<PageSize> {
+  readonly pageSizeOptions: readonly PageSize[];
 }
 
 export interface RunIndexFiltersViewModel {
@@ -77,6 +81,8 @@ export interface RunIndexFiltersViewModel {
   readonly acceptance: AcceptanceStatus | null;
   readonly workflow: string | null;
   readonly q: string;
+  readonly statusOptions: readonly RunIndexFilterOption<RunStatus>[];
+  readonly acceptanceOptions: readonly RunIndexFilterOption<AcceptanceStatus>[];
   readonly workflowOptions: readonly string[];
 }
 

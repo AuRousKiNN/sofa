@@ -20,7 +20,7 @@ import {
   shouldSuggestStderr,
 } from '../../domain';
 import type { LogChunkProgress } from '../../domain';
-import { usePolling } from '../../state';
+import { usePolling, usePollingActivity } from '../../state';
 import type {
   AttemptInspectorCallbacks,
   CommandLogsTabViewModel,
@@ -74,12 +74,23 @@ export function useCommandLogs({
   const [initialLoadedKey, setInitialLoadedKey] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
 
+  const { hidden, globalPaused, refreshTick } = usePollingActivity();
+
   const prevAttemptIdRef = useRef<AttemptId | null>(attemptId);
   const requestSeqRef = useRef<number>(0);
-  const manualControllerRef = useRef<AbortController | null>(null);
+  const inFlightControllerRef = useRef<AbortController | null>(null);
+  const inFlightKindRef = useRef<'initial' | 'batch' | null>(null);
   const manualBusyRef = useRef<boolean>(false);
   const progressRef = useRef<LogChunkProgress>(progress);
   progressRef.current = progress;
+  const initialLoadedKeyRef = useRef<string | null>(initialLoadedKey);
+  initialLoadedKeyRef.current = initialLoadedKey;
+  const pendingInitialRecoveryRef = useRef<string | null>(null);
+  const hiddenRef = useRef<boolean>(hidden);
+  hiddenRef.current = hidden;
+  const prevGlobalPausedRef = useRef<boolean>(globalPaused);
+  const prevHiddenRef = useRef<boolean>(hidden);
+  const lastRefreshTickRef = useRef<number>(refreshTick);
 
   // 切换尝试时重置命令选择、输出流与 Follow tail 状态
   useEffect(() => {
@@ -139,12 +150,47 @@ export function useCommandLogs({
   const activeLogKeyRef = useRef<string | null>(activeLogKey);
   activeLogKeyRef.current = activeLogKey;
 
-  const abortManualRequests = useCallback(() => {
+  const abortInFlightRequests = useCallback(() => {
     requestSeqRef.current += 1;
-    manualControllerRef.current?.abort();
-    manualControllerRef.current = null;
+    const controller = inFlightControllerRef.current;
+    if (controller !== null) {
+      inFlightControllerRef.current = null;
+      controller.abort();
+    }
+    inFlightKindRef.current = null;
     manualBusyRef.current = false;
   }, []);
+
+  const abortForSuspension = useCallback(() => {
+    const keySnapshot = activeLogKeyRef.current;
+    if (
+      keySnapshot !== null &&
+      initialLoadedKeyRef.current !== keySnapshot &&
+      inFlightKindRef.current === 'initial'
+    ) {
+      pendingInitialRecoveryRef.current = keySnapshot;
+    }
+    abortInFlightRequests();
+    setLoading(false);
+  }, [abortInFlightRequests]);
+
+  // 独立响应 globalPaused 变化：进入全局暂停时中止在途请求并标记未完成的首块以待恢复
+  useEffect(() => {
+    const wasPaused = prevGlobalPausedRef.current;
+    prevGlobalPausedRef.current = globalPaused;
+    if (!wasPaused && globalPaused) {
+      abortForSuspension();
+    }
+  }, [abortForSuspension, globalPaused]);
+
+  // 独立响应 hidden 变化：即便已处于全局暂停态，切后台仍立即中止手动触发的在途请求
+  useEffect(() => {
+    const wasHidden = prevHiddenRef.current;
+    prevHiddenRef.current = hidden;
+    if (!wasHidden && hidden) {
+      abortForSuspension();
+    }
+  }, [abortForSuspension, hidden]);
 
   const fetchAndApplyChunk = useCallback(
     async ({
@@ -191,7 +237,11 @@ export function useCommandLogs({
       const nextProg =
         mode === 'tail'
           ? nextLogTailState(baseProgress, chunk, limit)
-          : nextLogBatchState(baseProgress, chunk, limit);
+          : nextLogBatchState({
+              state: baseProgress,
+              chunk,
+              requestedLimit: limit,
+            });
       progressRef.current = nextProg;
       if (replaceText) {
         setText(chunk.text);
@@ -204,15 +254,90 @@ export function useCommandLogs({
     [runId, stream],
   );
 
+  const runManagedLogRequest = useCallback(
+    async ({
+      kind,
+      task,
+    }: {
+      readonly kind: 'initial' | 'batch';
+      readonly task: (context: {
+        readonly seq: number;
+        readonly signal: AbortSignal;
+      }) => Promise<void>;
+    }): Promise<void> => {
+      abortInFlightRequests();
+      const controller = new AbortController();
+      inFlightControllerRef.current = controller;
+      inFlightKindRef.current = kind;
+      manualBusyRef.current = true;
+      const seq = ++requestSeqRef.current;
+      setLoading(true);
+      setError(null);
+
+      try {
+        await task({ seq, signal: controller.signal });
+      } catch (cause) {
+        if (
+          controller.signal.aborted ||
+          seq !== requestSeqRef.current ||
+          isAbortError(cause)
+        ) {
+          return;
+        }
+        setError(formatApiErrorMessage(cause, '读取命令日志失败'));
+      } finally {
+        if (inFlightControllerRef.current === controller) {
+          inFlightControllerRef.current = null;
+          inFlightKindRef.current = null;
+          manualBusyRef.current = false;
+        }
+        if (!controller.signal.aborted && seq === requestSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [abortInFlightRequests],
+  );
+
+  const startInitialChunkLoad = useCallback(
+    (keySnapshot: string, commandId: CommandId) => {
+      void runManagedLogRequest({
+        kind: 'initial',
+        task: async ({ seq, signal }) => {
+          pendingInitialRecoveryRef.current = null;
+          const applied = await fetchAndApplyChunk({
+            command: commandId,
+            offset: 0,
+            limit: LOG_CHUNK_BYTES,
+            baseProgress: createInitialLogProgress(),
+            mode: 'batch',
+            replaceText: true,
+            keySnapshot,
+            seq,
+            signal,
+          });
+          if (applied === null) return;
+          setError(null);
+          initialLoadedKeyRef.current = keySnapshot;
+          setInitialLoadedKey(keySnapshot);
+          pendingInitialRecoveryRef.current = null;
+        },
+      });
+    },
+    [fetchAndApplyChunk, runManagedLogRequest],
+  );
+
   // 切换尝试、命令、流、退出日志 Tab 或卸载时中止在途请求并重置状态
   useEffect(() => {
-    abortManualRequests();
+    abortInFlightRequests();
     setText('');
     const initial = createInitialLogProgress();
     progressRef.current = initial;
     setProgress(initial);
     setError(null);
+    initialLoadedKeyRef.current = null;
     setInitialLoadedKey(null);
+    pendingInitialRecoveryRef.current = null;
 
     if (
       !enabled ||
@@ -224,67 +349,54 @@ export function useCommandLogs({
       return;
     }
 
-    const controller = new AbortController();
-    manualControllerRef.current = controller;
-    manualBusyRef.current = true;
-    const seq = ++requestSeqRef.current;
-    const keySnapshot = activeLogKey;
-    setLoading(true);
+    if (hiddenRef.current) {
+      pendingInitialRecoveryRef.current = activeLogKey;
+      setLoading(false);
+      return () => {
+        abortInFlightRequests();
+      };
+    }
 
-    void (async () => {
-      try {
-        const applied = await fetchAndApplyChunk({
-          command: effectiveCommandId,
-          offset: 0,
-          limit: LOG_CHUNK_BYTES,
-          baseProgress: createInitialLogProgress(),
-          mode: 'batch',
-          replaceText: true,
-          keySnapshot,
-          seq,
-          signal: controller.signal,
-        });
-        if (applied === null) return;
-        setError(null);
-        setInitialLoadedKey(keySnapshot);
-      } catch (cause) {
-        if (
-          controller.signal.aborted ||
-          seq !== requestSeqRef.current ||
-          isAbortError(cause)
-        ) {
-          return;
-        }
-        setError(formatApiErrorMessage(cause, '读取命令日志失败'));
-      } finally {
-        if (manualControllerRef.current === controller) {
-          manualControllerRef.current = null;
-          manualBusyRef.current = false;
-        }
-        if (!controller.signal.aborted && seq === requestSeqRef.current) {
-          setLoading(false);
-        }
-      }
-    })();
+    startInitialChunkLoad(activeLogKey, effectiveCommandId);
 
     return () => {
-      controller.abort();
-      if (manualControllerRef.current === controller) {
-        manualControllerRef.current = null;
-        manualBusyRef.current = false;
-      }
-      requestSeqRef.current += 1;
+      abortInFlightRequests();
     };
   }, [
-    abortManualRequests,
+    abortInFlightRequests,
     activeLogKey,
     attemptId,
     effectiveCommandId,
     enabled,
-    fetchAndApplyChunk,
     reloadNonce,
-    runId,
-    stream,
+    startInitialChunkLoad,
+  ]);
+
+  // 首块初始化因暂停/切后台被中止后，恢复前台且取消暂停或暂停态点击顶栏刷新时自动补发首块
+  useEffect(() => {
+    const manualRefreshTriggered = refreshTick > lastRefreshTickRef.current;
+    lastRefreshTickRef.current = refreshTick;
+
+    if (
+      activeLogKey === null ||
+      effectiveCommandId === null ||
+      initialLoadedKeyRef.current === activeLogKey ||
+      pendingInitialRecoveryRef.current !== activeLogKey ||
+      inFlightControllerRef.current !== null
+    ) {
+      return;
+    }
+
+    if (!hidden && (!globalPaused || manualRefreshTriggered)) {
+      startInitialChunkLoad(activeLogKey, effectiveCommandId);
+    }
+  }, [
+    activeLogKey,
+    effectiveCommandId,
+    globalPaused,
+    hidden,
+    refreshTick,
+    startInitialChunkLoad,
   ]);
 
   const runChunkedBatch = useCallback(
@@ -292,83 +404,70 @@ export function useCommandLogs({
       const keySnapshot = activeLogKeyRef.current;
       if (
         !enabled ||
+        hiddenRef.current ||
         attemptId === null ||
         effectiveCommandId === null ||
-        keySnapshot === null ||
-        manualBusyRef.current
+        keySnapshot === null
       ) {
         return;
       }
 
-      const controller = new AbortController();
-      manualControllerRef.current = controller;
-      manualBusyRef.current = true;
-      const seq = ++requestSeqRef.current;
-      setLoading(true);
-      setError(null);
+      await runManagedLogRequest({
+        kind: 'batch',
+        task: async ({ seq, signal }) => {
+          let workingProgress =
+            mode === 'continue' || mode === 'to-end'
+              ? resetLogBatchCounter(progressRef.current)
+              : progressRef.current;
+          if (mode === 'continue' || mode === 'to-end') {
+            progressRef.current = workingProgress;
+            setProgress(workingProgress);
+          }
 
-      let workingProgress =
-        mode === 'continue' || mode === 'to-end'
-          ? resetLogBatchCounter(progressRef.current)
-          : progressRef.current;
-      if (mode === 'continue' || mode === 'to-end') {
-        progressRef.current = workingProgress;
-        setProgress(workingProgress);
-      }
+          if (mode === 'single') {
+            await fetchAndApplyChunk({
+              command: effectiveCommandId,
+              offset: workingProgress.offset,
+              limit: LOG_CHUNK_BYTES,
+              baseProgress: workingProgress,
+              mode: 'batch',
+              replaceText: false,
+              keySnapshot,
+              seq,
+              signal,
+            });
+            return;
+          }
 
-      try {
-        if (mode === 'single') {
-          await fetchAndApplyChunk({
-            command: effectiveCommandId,
-            offset: workingProgress.offset,
-            limit: LOG_CHUNK_BYTES,
-            baseProgress: workingProgress,
-            mode: 'batch',
-            replaceText: false,
-            keySnapshot,
-            seq,
-            signal: controller.signal,
-          });
-          return;
-        }
-
-        while (canContinueBatchLoad(workingProgress)) {
-          const limit = nextBatchChunkLimit(workingProgress.batchBytesLoaded);
-          if (limit <= 0) break;
-          const nextProg = await fetchAndApplyChunk({
-            command: effectiveCommandId,
-            offset: workingProgress.offset,
-            limit,
-            baseProgress: workingProgress,
-            mode: 'batch',
-            replaceText: false,
-            keySnapshot,
-            seq,
-            signal: controller.signal,
-          });
-          if (nextProg === null) return;
-          workingProgress = nextProg;
-        }
-      } catch (cause) {
-        if (
-          controller.signal.aborted ||
-          seq !== requestSeqRef.current ||
-          isAbortError(cause)
-        ) {
-          return;
-        }
-        setError(formatApiErrorMessage(cause, '读取命令日志失败'));
-      } finally {
-        if (manualControllerRef.current === controller) {
-          manualControllerRef.current = null;
-          manualBusyRef.current = false;
-        }
-        if (!controller.signal.aborted && seq === requestSeqRef.current) {
-          setLoading(false);
-        }
-      }
+          while (canContinueBatchLoad(workingProgress)) {
+            const limit = nextBatchChunkLimit({
+              batchBytesLoaded: workingProgress.batchBytesLoaded,
+            });
+            if (limit <= 0) break;
+            const nextProg = await fetchAndApplyChunk({
+              command: effectiveCommandId,
+              offset: workingProgress.offset,
+              limit,
+              baseProgress: workingProgress,
+              mode: 'batch',
+              replaceText: false,
+              keySnapshot,
+              seq,
+              signal,
+            });
+            if (nextProg === null) return;
+            workingProgress = nextProg;
+          }
+        },
+      });
     },
-    [attemptId, effectiveCommandId, enabled, fetchAndApplyChunk],
+    [
+      attemptId,
+      effectiveCommandId,
+      enabled,
+      fetchAndApplyChunk,
+      runManagedLogRequest,
+    ],
   );
 
   const tailEnabled =

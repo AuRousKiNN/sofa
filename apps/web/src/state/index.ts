@@ -1,5 +1,14 @@
-export { PollingProvider, usePollingControl } from './polling-context';
-export type { PollingControlValue, PollingStatus } from './polling-context';
+export {
+  PollingProvider,
+  usePollingActivity,
+  usePollingControl,
+} from './polling-context';
+export type {
+  PollingActivityOptions,
+  PollingActivityState,
+  PollingControlValue,
+  PollingStatus,
+} from './polling-context';
 export { ProjectsProvider, useProjects } from './projects-context';
 export type { ProjectsContextValue } from './projects-context';
 export { RunCatalogProvider, useRunCatalog } from './run-catalog-context';

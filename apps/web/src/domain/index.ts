@@ -89,6 +89,7 @@ export {
   LOG_CHUNK_BYTES,
   canContinueBatchLoad,
   createInitialLogProgress,
+  deriveCommandExecutionStatus,
   isCommandFailed,
   isProbeCommand,
   nextBatchChunkLimit,
@@ -98,7 +99,7 @@ export {
   selectDefaultLogCommandId,
   shouldSuggestStderr,
 } from './logs';
-export type { LogChunkProgress } from './logs';
+export type { CommandExecutionStatus, LogChunkProgress } from './logs';
 
 export {
   buildPaginationMeta,

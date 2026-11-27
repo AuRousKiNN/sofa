@@ -1,147 +1,37 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
-import type { TestContext } from 'node:test';
-import { compileFunction } from 'node:vm';
-import { build } from 'esbuild';
-import * as react from 'react';
-import type * as ReactDomClient from 'react-dom/client';
-import { Window } from 'happy-dom';
+import type { Window } from 'happy-dom';
+import type * as React from 'react';
+import {
+  isRecord,
+  loadBundledModule,
+  mountReactDom,
+} from './fixtures/web-test-harness.ts';
 
 type DispatchableElement = {
   dispatchEvent(event: unknown): boolean;
 };
 
-const cjsRequire = createRequire(import.meta.url);
+type FeatureComponent = React.FC<Record<string, unknown>>;
 
-function getExternals(): Map<string, unknown> {
-  return new Map<string, unknown>([
-    ['react', cjsRequire('react')],
-    ['react/jsx-runtime', cjsRequire('react/jsx-runtime')],
-    ['react-dom', cjsRequire('react-dom')],
-    ['react-dom/client', cjsRequire('react-dom/client')],
-  ]);
+function isShellViewModule(
+  value: unknown,
+): value is { readonly ShellView: FeatureComponent } {
+  return isRecord(value) && typeof value.ShellView === 'function';
 }
 
-async function loadFeatureModule<T>(entryPoint: string): Promise<T> {
-  const externals = getExternals();
-  const result = await build({
-    entryPoints: [resolve(entryPoint)],
-    write: false,
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    jsx: 'automatic',
-    external: [...externals.keys()],
-  });
-  const output = result.outputFiles[0];
-  assert.ok(output, `expected bundled output for ${entryPoint}`);
-  const fn = compileFunction(output.text, ['require', 'module', 'exports']) as (
-    load: (specifier: string) => unknown,
-    module: { exports: unknown },
-    exports: unknown,
-  ) => void;
-  const mod: { exports: unknown } = { exports: {} };
-  fn(
-    (specifier: string) => {
-      assert.ok(externals.has(specifier), `未声明的测试外部依赖: ${specifier}`);
-      return externals.get(specifier);
-    },
-    mod,
-    mod.exports,
-  );
-  return mod.exports as T;
+function isRunIndexViewModule(
+  value: unknown,
+): value is { readonly RunIndexView: FeatureComponent } {
+  return isRecord(value) && typeof value.RunIndexView === 'function';
 }
 
-function mountDom(t: TestContext) {
-  const win = new Window({ url: 'http://localhost/' });
-  const keys = [
-    'window',
-    'document',
-    'navigator',
-    'location',
-    'history',
-    'Event',
-    'InputEvent',
-    'MouseEvent',
-    'KeyboardEvent',
-    'CustomEvent',
-    'HTMLElement',
-    'HTMLInputElement',
-    'HTMLSelectElement',
-    'Element',
-    'Node',
-  ] as const;
-  const previous = new Map<string, PropertyDescriptor | undefined>();
-  for (const key of keys) {
-    previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, {
-      configurable: true,
-      writable: true,
-      value: Reflect.get(win, key),
-    });
-  }
-  const previousAct = Object.getOwnPropertyDescriptor(
-    globalThis,
-    'IS_REACT_ACT_ENVIRONMENT',
-  );
-  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', {
-    configurable: true,
-    writable: true,
-    value: true,
-  });
-
-  const container = win.document.createElement('div');
-  win.document.body.appendChild(container);
-  const reactDomClient = cjsRequire(
-    'react-dom/client',
-  ) as typeof ReactDomClient;
-  const root = reactDomClient.createRoot(container);
-
-  let unmounted = false;
-  const unmount = (): void => {
-    if (unmounted) return;
-    unmounted = true;
-    react.act(() => {
-      root.unmount();
-    });
-  };
-
-  t.after(async () => {
-    unmount();
-    await win.happyDOM.close();
-    for (const key of keys) {
-      const desc = previous.get(key);
-      if (desc) {
-        Object.defineProperty(globalThis, key, desc);
-      } else {
-        Reflect.deleteProperty(globalThis, key);
-      }
-    }
-    if (previousAct) {
-      Object.defineProperty(
-        globalThis,
-        'IS_REACT_ACT_ENVIRONMENT',
-        previousAct,
-      );
-    } else {
-      Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
-    }
-  });
-
-  return {
-    window: win,
-    document: win.document,
-    container,
-    render: (element: react.ReactElement) => {
-      react.act(() => {
-        root.render(element);
-      });
-    },
-    unmount,
-  };
+function isRunDetailViewModule(
+  value: unknown,
+): value is { readonly RunDetailView: FeatureComponent } {
+  return isRecord(value) && typeof value.RunDetailView === 'function';
 }
 
 function setInputValue(
@@ -262,10 +152,12 @@ function createShellHeader(
 }
 
 await test('ShellView renders TopBar, grouped Project Switcher Combobox, Workspace Sub-Filter, Polling Pill, and Cross-Project Checkout Banner', async (t) => {
-  const dom = mountDom(t);
-  const { ShellView } = await loadFeatureModule<{
-    ShellView: react.FC<Record<string, unknown>>;
-  }>('apps/web/src/features/shell/index.ts');
+  const dom = mountReactDom(t);
+  const { ShellView } = await loadBundledModule({
+    entryPoint: 'apps/web/src/features/shell/index.ts',
+    externals: dom.externals,
+    guard: isShellViewModule,
+  });
 
   const events: string[] = [];
   const callbacks = {
@@ -292,12 +184,39 @@ await test('ShellView renders TopBar, grouped Project Switcher Combobox, Workspa
   };
 
   dom.render(
-    react.createElement(
+    dom.createElement(
       ShellView,
-      { header: createShellHeader(), callbacks },
-      react.createElement('div', { 'data-testid': 'shell-body' }, '内容区'),
+      {
+        header: createShellHeader(),
+        callbacks,
+        leadingSlot: dom.createElement(
+          'button',
+          {
+            type: 'button',
+            'aria-label': '打开运行目录',
+            onClick: () => {
+              events.push('leading-slot-toggle');
+            },
+          },
+          '目录',
+        ),
+      },
+      dom.createElement('div', { 'data-testid': 'shell-body' }, '内容区'),
     ),
   );
+
+  // Leading slot renders inside <header> for narrow-screen drawer trigger
+  const headerLeadingBtn = dom.container.querySelector(
+    'header button[aria-label="打开运行目录"]',
+  );
+  assert.ok(headerLeadingBtn);
+  dom.act(() => {
+    headerLeadingBtn.dispatchEvent(
+      new dom.window.MouseEvent('click', { bubbles: true }),
+    );
+  });
+  assert.ok(events.includes('leading-slot-toggle'));
+  events.length = 0;
 
   // Brand home link
   const homeLink = dom.container.querySelector('a[href="/?pageSize=25"]');
@@ -313,7 +232,7 @@ await test('ShellView renders TopBar, grouped Project Switcher Combobox, Workspa
     'button[aria-label="立即刷新"]',
   );
   assert.ok(refreshBtn);
-  react.act(() => {
+  dom.act(() => {
     refreshBtn.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true }),
     );
@@ -323,7 +242,7 @@ await test('ShellView renders TopBar, grouped Project Switcher Combobox, Workspa
     'button[aria-label="暂停自动轮询"]',
   );
   assert.ok(pauseBtn);
-  react.act(() => {
+  dom.act(() => {
     pauseBtn.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true }),
     );
@@ -339,7 +258,7 @@ await test('ShellView renders TopBar, grouped Project Switcher Combobox, Workspa
   assert.equal(trigger.getAttribute('role'), 'combobox');
   assert.equal(trigger.getAttribute('aria-expanded'), 'false');
 
-  react.act(() => {
+  dom.act(() => {
     trigger.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true }),
     );
@@ -365,13 +284,13 @@ await test('ShellView renders TopBar, grouped Project Switcher Combobox, Workspa
     'input[aria-label="筛选项目"]',
   );
   assert.ok(searchInput);
-  react.act(() => {
+  dom.act(() => {
     setInputValue(dom.window, searchInput, 'Alpha/');
   });
   assert.ok(events.includes('search:Alpha/'));
 
   // Clicking project option calls onSelectProject
-  react.act(() => {
+  dom.act(() => {
     checkoutOption.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }),
     );
@@ -384,7 +303,7 @@ await test('ShellView renders TopBar, grouped Project Switcher Combobox, Workspa
   );
   assert.ok(wtOption);
   assert.match(wtOption.textContent ?? '', /\/Users\/\.\.\.\/alpha\/wt-fix/);
-  react.act(() => {
+  dom.act(() => {
     wtOption.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }),
     );
@@ -393,7 +312,7 @@ await test('ShellView renders TopBar, grouped Project Switcher Combobox, Workspa
 
   // Cross-project ?checkout= banner with one-click clear
   dom.render(
-    react.createElement(ShellView, {
+    dom.createElement(ShellView, {
       header: createShellHeader({
         selectedProject: null,
         allProjectsSelected: true,
@@ -415,7 +334,7 @@ await test('ShellView renders TopBar, grouped Project Switcher Combobox, Workspa
     'a[aria-label="清除路径历史筛选"]',
   );
   assert.ok(clearLink);
-  react.act(() => {
+  dom.act(() => {
     clearLink.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }),
     );
@@ -484,6 +403,7 @@ function createRunIndexViewModel(
     pagination: {
       page: 2,
       pageSize: 25,
+      pageSizeOptions: [10, 25, 50, 100],
       total: 80,
       totalPages: 4,
       canPrevPage: true,
@@ -494,6 +414,16 @@ function createRunIndexViewModel(
       acceptance: null,
       workflow: null,
       q: '',
+      statusOptions: [
+        { value: 'running', label: '运行中' },
+        { value: 'completed', label: '已完成' },
+        { value: 'interrupted', label: '已中断' },
+      ],
+      acceptanceOptions: [
+        { value: 'passed', label: '已通过' },
+        { value: 'failed', label: '未通过' },
+        { value: 'unknown', label: '未知' },
+      ],
       workflowOptions: ['deliver', 'plan'],
     },
     scope: {
@@ -509,10 +439,12 @@ function createRunIndexViewModel(
 }
 
 await test('RunIndexView renders compact table, client quick filters, scope strip, pagination, and graded diagnostic states', async (t) => {
-  const dom = mountDom(t);
-  const { RunIndexView } = await loadFeatureModule<{
-    RunIndexView: react.FC<Record<string, unknown>>;
-  }>('apps/web/src/features/run-index/index.ts');
+  const dom = mountReactDom(t);
+  const { RunIndexView } = await loadBundledModule({
+    entryPoint: 'apps/web/src/features/run-index/index.ts',
+    externals: dom.externals,
+    guard: isRunIndexViewModule,
+  });
 
   const events: string[] = [];
   const callbacks = {
@@ -556,7 +488,7 @@ await test('RunIndexView renders compact table, client quick filters, scope stri
 
   const navigated: string[] = [];
   dom.render(
-    react.createElement(RunIndexView, {
+    dom.createElement(RunIndexView, {
       viewModel: createRunIndexViewModel(),
       callbacks,
       onNavigate: (href: string) => {
@@ -598,7 +530,7 @@ await test('RunIndexView renders compact table, client quick filters, scope stri
   // Plain left-click calls onNavigate; Cmd/Ctrl-click or middle-click does not intercept
   const lastCellLink = cells[6]?.querySelector('a');
   assert.ok(lastCellLink);
-  react.act(() => {
+  dom.act(() => {
     lastCellLink.dispatchEvent(
       new dom.window.MouseEvent('click', {
         bubbles: true,
@@ -609,7 +541,7 @@ await test('RunIndexView renders compact table, client quick filters, scope stri
     );
   });
   assert.deepEqual(navigated, []);
-  react.act(() => {
+  dom.act(() => {
     lastCellLink.dispatchEvent(
       new dom.window.MouseEvent('click', {
         bubbles: true,
@@ -638,7 +570,7 @@ await test('RunIndexView renders compact table, client quick filters, scope stri
     (b.textContent ?? '').includes('切至 100 条/页'),
   );
   assert.ok(switch100Btn);
-  react.act(() => {
+  dom.act(() => {
     switch100Btn.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true }),
     );
@@ -648,7 +580,7 @@ await test('RunIndexView renders compact table, client quick filters, scope stri
     (b.textContent ?? '').includes('重置筛选'),
   );
   assert.ok(resetBtn);
-  react.act(() => {
+  dom.act(() => {
     resetBtn.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true }),
     );
@@ -659,7 +591,7 @@ await test('RunIndexView renders compact table, client quick filters, scope stri
     'select[aria-label="按执行状态筛选"]',
   );
   assert.ok(statusSelect);
-  react.act(() => {
+  dom.act(() => {
     setSelectValue(dom.window, statusSelect, 'running');
   });
 
@@ -667,7 +599,7 @@ await test('RunIndexView renders compact table, client quick filters, scope stri
     'input[aria-label="在当前页搜索运行"]',
   );
   assert.ok(searchInput);
-  react.act(() => {
+  dom.act(() => {
     setInputValue(dom.window, searchInput, 'eslint');
   });
 
@@ -676,7 +608,7 @@ await test('RunIndexView renders compact table, client quick filters, scope stri
     'button[aria-label="下一页"]',
   );
   assert.ok(nextPageBtn);
-  react.act(() => {
+  dom.act(() => {
     nextPageBtn.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true }),
     );
@@ -686,7 +618,7 @@ await test('RunIndexView renders compact table, client quick filters, scope stri
     'select[aria-label="每页条数"]',
   );
   assert.ok(pageSizeSelect);
-  react.act(() => {
+  dom.act(() => {
     setSelectValue(dom.window, pageSizeSelect, '50');
   });
 
@@ -699,7 +631,7 @@ await test('RunIndexView renders compact table, client quick filters, scope stri
 
   // Graded diagnostic states: invalid-query & empty-scope
   dom.render(
-    react.createElement(RunIndexView, {
+    dom.createElement(RunIndexView, {
       viewModel: createRunIndexViewModel({
         diagnostic: {
           kind: 'invalid-query',
@@ -716,7 +648,7 @@ await test('RunIndexView renders compact table, client quick filters, scope stri
   );
   const resetInvalidLink = dom.container.querySelector('a[href="/"]');
   assert.ok(resetInvalidLink);
-  react.act(() => {
+  dom.act(() => {
     resetInvalidLink.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }),
     );
@@ -724,7 +656,7 @@ await test('RunIndexView renders compact table, client quick filters, scope stri
   assert.ok(events.includes('reset-invalid-query'));
 
   dom.render(
-    react.createElement(RunIndexView, {
+    dom.createElement(RunIndexView, {
       viewModel: createRunIndexViewModel({
         diagnostic: {
           kind: 'empty-scope',
@@ -740,7 +672,7 @@ await test('RunIndexView renders compact table, client quick filters, scope stri
   );
   const clearScopeLink = dom.container.querySelector('a[href="/?pageSize=25"]');
   assert.ok(clearScopeLink);
-  react.act(() => {
+  dom.act(() => {
     clearScopeLink.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }),
     );
@@ -758,15 +690,12 @@ function createRunDetailViewModel(
 
   return {
     diagnostic: { kind: 'ready' },
+    invalidQuery: null,
     refreshing: false,
     runId,
     selectedAttemptId: attemptRunning,
     defaultAttemptId: attemptRunning,
     detail: null,
-    selectedStage: null,
-    selectedAttempt: null,
-    sameRoundGates: [],
-    stageAttempts: [],
     header: {
       runId,
       shortId: 'run_abcd',
@@ -901,11 +830,10 @@ function createRunDetailViewModel(
         },
       ],
       collapsed: false,
-      defaultAttemptId: attemptRunning,
-      selectedAttemptId: attemptRunning,
     },
     sidebar: {
-      open: false,
+      desktopOpen: true,
+      mobileOpen: false,
       q: '',
       loading: false,
       error: null,
@@ -957,10 +885,12 @@ function createRunDetailViewModel(
 }
 
 await test('RunDetailView renders collapsible sidebar with pinned current item, summary header, Plan B stage matrix, and inspectorSlot', async (t) => {
-  const dom = mountDom(t);
-  const { RunDetailView } = await loadFeatureModule<{
-    RunDetailView: react.FC<Record<string, unknown>>;
-  }>('apps/web/src/features/run-detail/index.ts');
+  const dom = mountReactDom(t);
+  const { RunDetailView } = await loadBundledModule({
+    entryPoint: 'apps/web/src/features/run-detail/index.ts',
+    externals: dom.externals,
+    guard: isRunDetailViewModule,
+  });
 
   const events: string[] = [];
   const callbacks = {
@@ -973,11 +903,11 @@ await test('RunDetailView renders collapsible sidebar with pinned current item, 
     onToggleMatrixCollapsed: () => {
       events.push('toggle-matrix');
     },
-    onToggleSidebar: () => {
-      events.push('toggle-sidebar');
+    onToggleDesktopSidebar: () => {
+      events.push('toggle-desktop-sidebar');
     },
-    onCloseSidebar: () => {
-      events.push('close-sidebar');
+    onCloseMobileSidebar: () => {
+      events.push('close-mobile-sidebar');
     },
     onSidebarSearchChange: (q: string) => {
       events.push(`sidebar-q:${q}`);
@@ -985,26 +915,25 @@ await test('RunDetailView renders collapsible sidebar with pinned current item, 
     onSidebarPageChange: (page: number) => {
       events.push(`sidebar-page:${page}`);
     },
+    onResetInvalidQuery: () => {
+      events.push('reset-invalid-query');
+    },
     onRefresh: () => {
       events.push('refresh');
     },
   };
 
   const openVm = createRunDetailViewModel();
-  const openSidebar = openVm['sidebar'] as Record<string, unknown>;
   const detailNavigated: string[] = [];
 
   dom.render(
-    react.createElement(RunDetailView, {
-      viewModel: {
-        ...openVm,
-        sidebar: { ...openSidebar, open: true },
-      },
+    dom.createElement(RunDetailView, {
+      viewModel: openVm,
       callbacks,
       onNavigate: (href: string) => {
         detailNavigated.push(href);
       },
-      inspectorSlot: react.createElement(
+      inspectorSlot: dom.createElement(
         'section',
         { 'data-testid': 'mock-inspector-slot' },
         '阶段尝试检验器插槽',
@@ -1012,26 +941,34 @@ await test('RunDetailView renders collapsible sidebar with pinned current item, 
     }),
   );
 
-  // Desktop sidebar is open: <aside> rendered with desktop collapse button
+  // Desktop sidebar defaults to open (<aside> rendered), narrow drawer defaults to closed (no dialog, no main-area drawer trigger)
   const desktopAside = dom.container.querySelector(
     'aside[aria-label="运行目录"]',
   );
   assert.ok(desktopAside);
+  assert.equal(
+    dom.container.querySelector('[role="dialog"][aria-label="运行目录抽屉"]'),
+    null,
+  );
+  assert.equal(
+    dom.container.querySelector('button[aria-label="打开运行目录"]'),
+    null,
+  );
   const desktopCollapseBtn = desktopAside.querySelector(
     'button[aria-label="收起运行目录"]',
   );
   assert.ok(desktopCollapseBtn);
-  react.act(() => {
+  dom.act(() => {
     desktopCollapseBtn.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true }),
     );
   });
 
-  // Sidebar: back to home, pinned item, search, pager, mobile drawer toggle
+  // Sidebar: back to home, pinned item, search, pager
   const backLink = desktopAside.querySelector('a[href="/?pageSize=25"]');
   assert.ok(backLink);
   assert.match(backLink.textContent ?? '', /返回首页/);
-  react.act(() => {
+  dom.act(() => {
     backLink.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }),
     );
@@ -1043,7 +980,7 @@ await test('RunDetailView renders collapsible sidebar with pinned current item, 
     'input[aria-label="筛选运行目录"]',
   );
   assert.ok(sidebarSearch);
-  react.act(() => {
+  dom.act(() => {
     setInputValue(dom.window, sidebarSearch, '矩阵');
   });
 
@@ -1051,18 +988,8 @@ await test('RunDetailView renders collapsible sidebar with pinned current item, 
     'button[aria-label="目录下一页"]',
   );
   assert.ok(sidebarNext);
-  react.act(() => {
+  dom.act(() => {
     sidebarNext.dispatchEvent(
-      new dom.window.MouseEvent('click', { bubbles: true }),
-    );
-  });
-
-  const drawerToggle = dom.container.querySelector(
-    'button[aria-label="打开运行目录"]',
-  );
-  assert.ok(drawerToggle);
-  react.act(() => {
-    drawerToggle.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true }),
     );
   });
@@ -1086,7 +1013,7 @@ await test('RunDetailView renders collapsible sidebar with pinned current item, 
   );
   assert.ok(interruptedCell);
   assert.equal(interruptedCell.getAttribute('data-status'), 'interrupted');
-  react.act(() => {
+  dom.act(() => {
     interruptedCell.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }),
     );
@@ -1103,7 +1030,7 @@ await test('RunDetailView renders collapsible sidebar with pinned current item, 
     (b) => (b.textContent ?? '').includes('收起矩阵'),
   );
   assert.ok(collapseMatrixBtn);
-  react.act(() => {
+  dom.act(() => {
     collapseMatrixBtn.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true }),
     );
@@ -1118,19 +1045,24 @@ await test('RunDetailView renders collapsible sidebar with pinned current item, 
 
   assert.ok(events.includes('sidebar-q:矩阵'));
   assert.ok(events.includes('sidebar-page:2'));
-  assert.ok(events.includes('toggle-sidebar'));
+  assert.ok(events.includes('toggle-desktop-sidebar'));
   assert.ok(events.includes('attempt:att_interrupted_2'));
   assert.ok(events.includes('toggle-matrix'));
 
-  // Collapsed sidebar & collapsed matrix state: desktop aside hidden, desktop expand button shown
+  // Collapsed desktop sidebar, open mobile drawer, collapsed matrix, and non-destructive invalidQuery banner
   const vm = createRunDetailViewModel();
-  const matrix = vm['matrix'] as Record<string, unknown>;
-  assert.ok(matrix);
+  assert.ok(isRecord(vm.matrix));
+  assert.ok(isRecord(vm.sidebar));
   dom.render(
-    react.createElement(RunDetailView, {
+    dom.createElement(RunDetailView, {
       viewModel: {
         ...vm,
-        matrix: { ...matrix, collapsed: true },
+        invalidQuery: {
+          issues: ['page 必须为正整数'],
+          resetHref: '/',
+        },
+        matrix: { ...vm.matrix, collapsed: true },
+        sidebar: { ...vm.sidebar, desktopOpen: false, mobileOpen: true },
       },
       callbacks,
     }),
@@ -1139,18 +1071,35 @@ await test('RunDetailView renders collapsible sidebar with pinned current item, 
     dom.container.querySelector('aside[aria-label="运行目录"]'),
     null,
   );
+  const mobileDrawer = dom.container.querySelector(
+    '[role="dialog"][aria-label="运行目录抽屉"]',
+  );
+  assert.ok(mobileDrawer);
+  const mobileCloseBtn = mobileDrawer.querySelector(
+    'button[aria-label="关闭运行目录"]',
+  );
+  assert.ok(mobileCloseBtn);
+  dom.act(() => {
+    mobileCloseBtn.dispatchEvent(
+      new dom.window.MouseEvent('click', { bubbles: true }),
+    );
+  });
+  assert.ok(events.includes('close-mobile-sidebar'));
+
   const desktopExpandBtn = dom.container.querySelector(
     'button[aria-label="展开运行目录"]',
   );
   assert.ok(desktopExpandBtn);
-  const prevToggleCount = events.filter((e) => e === 'toggle-sidebar').length;
-  react.act(() => {
+  const prevToggleCount = events.filter(
+    (e) => e === 'toggle-desktop-sidebar',
+  ).length;
+  dom.act(() => {
     desktopExpandBtn.dispatchEvent(
       new dom.window.MouseEvent('click', { bubbles: true }),
     );
   });
   assert.equal(
-    events.filter((e) => e === 'toggle-sidebar').length,
+    events.filter((e) => e === 'toggle-desktop-sidebar').length,
     prevToggleCount + 1,
   );
   assert.equal(
@@ -1158,6 +1107,23 @@ await test('RunDetailView renders collapsible sidebar with pinned current item, 
     null,
   );
   assert.match(dom.container.textContent ?? '', /展开矩阵/);
+
+  // Main-area non-destructive invalid query banner + reset-to-home link
+  const invalidBanner = dom.container.querySelector(
+    '[data-testid="detail-invalid-query-banner"]',
+  );
+  assert.ok(invalidBanner);
+  assert.match(invalidBanner.textContent ?? '', /page 必须为正整数/);
+  assert.match(dom.container.textContent ?? '', /实现方案 B 轮次阶段状态矩阵/);
+  const resetHomeLink = invalidBanner.querySelector('a[href="/"]');
+  assert.ok(resetHomeLink);
+  assert.match(resetHomeLink.textContent ?? '', /重置为首页/);
+  dom.act(() => {
+    resetHomeLink.dispatchEvent(
+      new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }),
+    );
+  });
+  assert.ok(events.includes('reset-invalid-query'));
 });
 
 await test('Pure presentation view sources enforce Props-driven boundaries, zero hardcoded hex colors, and no cross-feature imports', () => {
@@ -1189,7 +1155,7 @@ await test('Pure presentation view sources enforce Props-driven boundaries, zero
     );
     assert.doesNotMatch(
       source,
-      /^\s*import\s+(?!type\b).*from\s+['"]\.\.\/\.\.\/(api|state|router)/m,
+      /^\s*import\s+(?!type\b).*from\s+['"]\.\.\/\.\.\/(state|api|router)/m,
       `forbidden runtime api/state/router import found in ${relPath}`,
     );
     assert.doesNotMatch(

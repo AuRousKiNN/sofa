@@ -15,22 +15,23 @@ export interface RunSidebarProps {
   readonly sidebar: RunSidebarViewModel;
   readonly onSearchChange: (q: string) => void;
   readonly onPageChange: (page: number) => void;
-  readonly onClose: () => void;
-  readonly onToggle?: (() => void) | undefined;
+  readonly onToggleDesktop: () => void;
+  readonly onCloseMobile: () => void;
   readonly onNavigate?: ((href: string) => void) | undefined;
 }
 
 /**
  * 运行详情页左侧可折叠运行目录窄栏：
  * - 返回首页链接、目录搜索框、3 行紧凑条目骨架、直链顶部“当前查看”置顶高亮项、底部紧凑翻页器
- * - 桌面端（`>= 1024px`）与窄屏（`< 1024px`）均响应 `sidebar.open`，支持收起/展开切换
+ * - 桌面端（`>= 1024px`）默认展开，响应 `sidebar.desktopOpen` 一键收起/展开
+ * - 窄屏（`< 1024px`）默认收起为抽屉，响应 `sidebar.mobileOpen`（由顶栏按钮触发）
  */
 export function RunSidebar({
   sidebar,
   onSearchChange,
   onPageChange,
-  onClose,
-  onToggle,
+  onToggleDesktop,
+  onCloseMobile,
   onNavigate,
 }: RunSidebarProps) {
   function handleNavigate(
@@ -42,230 +43,236 @@ export function RunSidebar({
     event.preventDefault();
     onNavigate(href);
     if (closeDrawer) {
-      onClose();
+      onCloseMobile();
     }
   }
 
-  const handleDesktopCollapse = onToggle ?? onClose;
-
-  const sidebarContent = (
-    <div className="flex h-full flex-col bg-surface">
-      <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-3 py-2">
-        <a
-          href={sidebar.backToIndexHref}
-          onClick={(event) => {
-            handleNavigate(event, sidebar.backToIndexHref, true);
-          }}
-          className="inline-flex items-center gap-1.5 rounded-sm px-1.5 py-1 text-table font-medium text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink-primary"
-        >
-          <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5" />
-          <span>返回首页</span>
-        </a>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            aria-label="收起运行目录"
-            title="收起运行目录"
-            onClick={handleDesktopCollapse}
-            className="hidden h-7 w-7 items-center justify-center rounded-sm text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink-primary lg:inline-flex cursor-pointer"
-          >
-            <PanelLeftClose aria-hidden="true" className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            aria-label="关闭运行目录"
-            onClick={onClose}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink-primary lg:hidden cursor-pointer"
-          >
-            <X aria-hidden="true" className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
-
-      <div className="border-b border-border-subtle p-2.5">
-        <div className="relative">
-          <Search
-            aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
-          />
-          <input
-            type="search"
-            value={sidebar.q}
-            aria-label="筛选运行目录"
-            placeholder="筛选当前页目录..."
-            onChange={(event) => {
-              onSearchChange(event.target.value);
-            }}
-            className="h-8 w-full rounded-sm border border-border-default bg-surface-subtle pr-2.5 pl-8 text-table text-ink-primary placeholder:text-ink-muted focus:border-accent focus:bg-surface focus:outline-none"
-          />
-        </div>
-      </div>
-
-      <div className="flex-1 space-y-1.5 overflow-y-auto p-2">
-        {sidebar.invalidQueryIssues.length > 0 ? (
-          <div
-            role="alert"
-            className="rounded-sm border border-danger-border bg-danger-bg px-2.5 py-2 text-meta text-danger-text"
-          >
-            目录查询参数无效，已暂停加载列表。
-          </div>
-        ) : null}
-
-        {sidebar.error !== null ? (
-          <div
-            role="alert"
-            className="rounded-sm border border-danger-border bg-danger-bg px-2.5 py-2 text-meta text-danger-text"
-          >
-            {sidebar.error}
-          </div>
-        ) : null}
-
-        {sidebar.loading && sidebar.items.length === 0 ? (
-          <div className="space-y-2 p-1">
-            <div className="h-16 animate-pulse rounded-sm bg-surface-inset" />
-            <div className="h-16 animate-pulse rounded-sm bg-surface-inset" />
-            <div className="h-16 animate-pulse rounded-sm bg-surface-inset" />
-          </div>
-        ) : null}
-
-        {!sidebar.loading &&
-        sidebar.error === null &&
-        sidebar.items.length === 0 ? (
-          <p className="px-2 py-4 text-center text-meta text-ink-muted">
-            当前目录无匹配运行
-          </p>
-        ) : null}
-
-        {sidebar.items.map((item) => (
+  function renderSidebarContent(isMobileDrawer: boolean) {
+    return (
+      <div className="flex h-full flex-col bg-surface">
+        <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-3 py-2">
           <a
-            key={`${item.pinned ? 'pinned-' : ''}${item.runId}`}
-            href={item.href}
-            aria-current={item.active ? 'page' : undefined}
-            data-pinned={item.pinned ? 'true' : undefined}
+            href={sidebar.backToIndexHref}
             onClick={(event) => {
-              handleNavigate(event, item.href, true);
+              handleNavigate(event, sidebar.backToIndexHref, isMobileDrawer);
             }}
-            className={cn(
-              'block rounded-sm border px-2.5 py-2 transition-colors',
-              item.active
-                ? 'border-accent bg-accent-soft'
-                : 'border-border-subtle bg-surface hover:border-border-default hover:bg-surface-hover/50',
-            )}
+            className="inline-flex items-center gap-1.5 rounded-sm px-1.5 py-1 text-table font-medium text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink-primary"
           >
-            {item.pinned && item.pinnedLabel !== null ? (
-              <div className="mb-1 flex items-center gap-1 text-micro font-medium text-accent">
-                <Pin aria-hidden="true" className="h-3 w-3" />
-                <span>{item.pinnedLabel}</span>
-              </div>
-            ) : null}
-
-            {/* Line 1: status + workflow + elapsed */}
-            <div className="flex items-center justify-between gap-1.5">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <StatusPill presentation={item.statusPresentation} size="sm" />
-                <span className="truncate font-mono text-micro text-ink-secondary">
-                  {item.workflow}
-                </span>
-              </div>
-              <span className="shrink-0 font-mono text-micro text-ink-muted tabular-nums">
-                {item.elapsedLabel}
-              </span>
-            </div>
-
-            {/* Line 2: title + optional shortId */}
-            <div className="mt-1 flex items-baseline gap-1.5">
-              <span className="min-w-0 flex-1 truncate text-table font-medium text-ink-primary">
-                {item.title}
-              </span>
-              {item.showShortId ? (
-                <span className="shrink-0 font-mono text-micro text-ink-muted tabular-nums">
-                  {item.shortId}
-                </span>
-              ) : null}
-            </div>
-
-            {/* Line 3: stage progress + acceptance + project */}
-            <div className="mt-1.5 flex items-center justify-between gap-1.5 text-micro text-ink-muted">
-              <div className="flex items-center gap-1.5">
-                <span className="font-mono tabular-nums">
-                  {item.stageProgressText}
-                </span>
-                <StatusPill
-                  presentation={item.acceptancePresentation}
-                  size="sm"
-                  showDot={false}
-                />
-              </div>
-              <span
-                title={item.projectLabel}
-                className="min-w-0 truncate whitespace-pre"
-              >
-                {item.projectLabel}
-              </span>
-            </div>
+            <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5" />
+            <span>返回首页</span>
           </a>
-        ))}
-      </div>
+          <div className="flex items-center gap-1">
+            {!isMobileDrawer ? (
+              <button
+                type="button"
+                aria-label="收起运行目录"
+                title="收起运行目录"
+                onClick={onToggleDesktop}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink-primary cursor-pointer"
+              >
+                <PanelLeftClose aria-hidden="true" className="h-4 w-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label="关闭运行目录"
+                onClick={onCloseMobile}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink-primary cursor-pointer"
+              >
+                <X aria-hidden="true" className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        </div>
 
-      <div className="flex items-center justify-between gap-2 border-t border-border-subtle bg-surface-subtle px-2.5 py-2 text-meta text-ink-secondary">
-        <span className="tabular-nums">
-          {sidebar.pagination.page} /{' '}
-          {Math.max(1, sidebar.pagination.totalPages)}
-        </span>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            aria-label="目录上一页"
-            disabled={!sidebar.pagination.canPrevPage}
-            onClick={() => {
-              onPageChange(sidebar.pagination.page - 1);
-            }}
-            className={cn(
-              'inline-flex h-6 w-6 items-center justify-center rounded-sm border transition-colors',
-              sidebar.pagination.canPrevPage
-                ? 'border-border-default bg-surface text-ink-primary hover:bg-surface-hover cursor-pointer'
-                : 'border-border-subtle bg-surface-subtle text-ink-muted cursor-not-allowed',
-            )}
-          >
-            <ChevronLeft aria-hidden="true" className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            aria-label="目录下一页"
-            disabled={!sidebar.pagination.canNextPage}
-            onClick={() => {
-              onPageChange(sidebar.pagination.page + 1);
-            }}
-            className={cn(
-              'inline-flex h-6 w-6 items-center justify-center rounded-sm border transition-colors',
-              sidebar.pagination.canNextPage
-                ? 'border-border-default bg-surface text-ink-primary hover:bg-surface-hover cursor-pointer'
-                : 'border-border-subtle bg-surface-subtle text-ink-muted cursor-not-allowed',
-            )}
-          >
-            <ChevronRight aria-hidden="true" className="h-3.5 w-3.5" />
-          </button>
+        <div className="border-b border-border-subtle p-2.5">
+          <div className="relative">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
+            />
+            <input
+              type="search"
+              value={sidebar.q}
+              aria-label="筛选运行目录"
+              placeholder="筛选当前页目录..."
+              onChange={(event) => {
+                onSearchChange(event.target.value);
+              }}
+              className="h-8 w-full rounded-sm border border-border-default bg-surface-subtle pr-2.5 pl-8 text-table text-ink-primary placeholder:text-ink-muted focus:border-accent focus:bg-surface focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="flex-1 space-y-1.5 overflow-y-auto p-2">
+          {sidebar.invalidQueryIssues.length > 0 ? (
+            <div
+              role="alert"
+              className="rounded-sm border border-danger-border bg-danger-bg px-2.5 py-2 text-meta text-danger-text"
+            >
+              目录查询参数无效，已暂停加载列表。
+            </div>
+          ) : null}
+
+          {sidebar.error !== null ? (
+            <div
+              role="alert"
+              className="rounded-sm border border-danger-border bg-danger-bg px-2.5 py-2 text-meta text-danger-text"
+            >
+              {sidebar.error}
+            </div>
+          ) : null}
+
+          {sidebar.loading && sidebar.items.length === 0 ? (
+            <div className="space-y-2 p-1">
+              <div className="h-16 animate-pulse rounded-sm bg-surface-inset" />
+              <div className="h-16 animate-pulse rounded-sm bg-surface-inset" />
+              <div className="h-16 animate-pulse rounded-sm bg-surface-inset" />
+            </div>
+          ) : null}
+
+          {!sidebar.loading &&
+          sidebar.error === null &&
+          sidebar.items.length === 0 ? (
+            <p className="px-2 py-4 text-center text-meta text-ink-muted">
+              当前目录无匹配运行
+            </p>
+          ) : null}
+
+          {sidebar.items.map((item) => (
+            <a
+              key={`${item.pinned ? 'pinned-' : ''}${item.runId}`}
+              href={item.href}
+              aria-current={item.active ? 'page' : undefined}
+              data-pinned={item.pinned ? 'true' : undefined}
+              onClick={(event) => {
+                handleNavigate(event, item.href, isMobileDrawer);
+              }}
+              className={cn(
+                'block rounded-sm border px-2.5 py-2 transition-colors',
+                item.active
+                  ? 'border-accent bg-accent-soft'
+                  : 'border-border-subtle bg-surface hover:border-border-default hover:bg-surface-hover/50',
+              )}
+            >
+              {item.pinned && item.pinnedLabel !== null ? (
+                <div className="mb-1 flex items-center gap-1 text-micro font-medium text-accent">
+                  <Pin aria-hidden="true" className="h-3 w-3" />
+                  <span>{item.pinnedLabel}</span>
+                </div>
+              ) : null}
+
+              {/* Line 1: status + workflow + elapsed */}
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <StatusPill
+                    presentation={item.statusPresentation}
+                    size="sm"
+                  />
+                  <span className="truncate font-mono text-micro text-ink-secondary">
+                    {item.workflow}
+                  </span>
+                </div>
+                <span className="shrink-0 font-mono text-micro text-ink-muted tabular-nums">
+                  {item.elapsedLabel}
+                </span>
+              </div>
+
+              {/* Line 2: title + optional shortId */}
+              <div className="mt-1 flex items-baseline gap-1.5">
+                <span className="min-w-0 flex-1 truncate text-table font-medium text-ink-primary">
+                  {item.title}
+                </span>
+                {item.showShortId ? (
+                  <span className="shrink-0 font-mono text-micro text-ink-muted tabular-nums">
+                    {item.shortId}
+                  </span>
+                ) : null}
+              </div>
+
+              {/* Line 3: stage progress + acceptance + project */}
+              <div className="mt-1.5 flex items-center justify-between gap-1.5 text-micro text-ink-muted">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono tabular-nums">
+                    {item.stageProgressText}
+                  </span>
+                  <StatusPill
+                    presentation={item.acceptancePresentation}
+                    size="sm"
+                    showDot={false}
+                  />
+                </div>
+                <span
+                  title={item.projectLabel}
+                  className="min-w-0 truncate whitespace-pre"
+                >
+                  {item.projectLabel}
+                </span>
+              </div>
+            </a>
+          ))}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 border-t border-border-subtle bg-surface-subtle px-2.5 py-2 text-meta text-ink-secondary">
+          <span className="tabular-nums">
+            {sidebar.pagination.page} /{' '}
+            {Math.max(1, sidebar.pagination.totalPages)}
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              aria-label="目录上一页"
+              disabled={!sidebar.pagination.canPrevPage}
+              onClick={() => {
+                onPageChange(sidebar.pagination.page - 1);
+              }}
+              className={cn(
+                'inline-flex h-6 w-6 items-center justify-center rounded-sm border transition-colors',
+                sidebar.pagination.canPrevPage
+                  ? 'border-border-default bg-surface text-ink-primary hover:bg-surface-hover cursor-pointer'
+                  : 'border-border-subtle bg-surface-subtle text-ink-muted cursor-not-allowed',
+              )}
+            >
+              <ChevronLeft aria-hidden="true" className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="目录下一页"
+              disabled={!sidebar.pagination.canNextPage}
+              onClick={() => {
+                onPageChange(sidebar.pagination.page + 1);
+              }}
+              className={cn(
+                'inline-flex h-6 w-6 items-center justify-center rounded-sm border transition-colors',
+                sidebar.pagination.canNextPage
+                  ? 'border-border-default bg-surface text-ink-primary hover:bg-surface-hover cursor-pointer'
+                  : 'border-border-subtle bg-surface-subtle text-ink-muted cursor-not-allowed',
+              )}
+            >
+              <ChevronRight aria-hidden="true" className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       </div>
-    </div>
-  );
+    );
+  }
 
   return (
     <>
       {/* Desktop (>= 1024px) collapsible narrow sidebar */}
-      {sidebar.open ? (
+      {sidebar.desktopOpen ? (
         <aside
           aria-label="运行目录"
           className="hidden w-72 shrink-0 border-r border-border-subtle lg:block"
         >
           <div className="sticky top-12 h-[calc(100vh-3rem)]">
-            {sidebarContent}
+            {renderSidebarContent(false)}
           </div>
         </aside>
       ) : null}
 
       {/* Mobile (< 1024px) slide-over drawer */}
-      {sidebar.open ? (
+      {sidebar.mobileOpen ? (
         <div
           role="dialog"
           aria-modal="true"
@@ -274,11 +281,11 @@ export function RunSidebar({
         >
           <div
             aria-hidden="true"
-            onClick={onClose}
+            onClick={onCloseMobile}
             className="fixed inset-0 bg-ink-primary/25"
           />
           <div className="relative z-10 h-full w-80 max-w-[85vw] border-r border-border-default bg-surface shadow-[var(--shadow-popover)]">
-            {sidebarContent}
+            {renderSidebarContent(true)}
           </div>
         </div>
       ) : null}

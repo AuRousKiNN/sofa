@@ -2,12 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchRunDetail, formatApiErrorMessage, isApiError } from '../../api';
 import type {
   ApiErrorKind,
-  AttemptDetail,
   AttemptId,
   RunDetail,
   RunId,
   RunSummary,
-  StageDetail,
 } from '../../api';
 import {
   buildPaginationMeta,
@@ -19,7 +17,6 @@ import {
   formatDurationMs,
   formatTimestamp,
   formatTokens,
-  getRoundGateStages,
   getStageMeta,
   getStatusPresentation,
   nonEmptyString,
@@ -29,13 +26,14 @@ import {
   summarizeUsage,
   truncatePathMiddle,
 } from '../../domain';
-import type { MatrixAttemptEntry, StageMatrix } from '../../domain';
+import type { StageMatrix } from '../../domain';
 import { useRouter } from '../../router';
 import type { RouteTarget } from '../../router';
 import { usePolling, useRunCatalog } from '../../state';
 import type {
   RunDetailCallbacks,
   RunDetailDiagnosticState,
+  RunDetailInvalidQueryViewModel,
   RunDetailViewModel,
   RunHeaderViewModel,
   RunSidebarItemViewModel,
@@ -95,14 +93,21 @@ function buildHeaderViewModel(detail: RunDetail): RunHeaderViewModel {
   };
 }
 
-function buildMatrixViewModel(
-  runId: RunId,
-  matrix: StageMatrix,
-  selectedAttemptId: AttemptId | null,
-  defaultAttemptId: AttemptId | null,
-  collapsed: boolean,
-  hrefFor: (target: RouteTarget) => string,
-): StageMatrixViewModel {
+interface BuildMatrixViewModelParams {
+  readonly runId: RunId;
+  readonly matrix: StageMatrix;
+  readonly selectedAttemptId: AttemptId | null;
+  readonly collapsed: boolean;
+  readonly hrefFor: (target: RouteTarget) => string;
+}
+
+function buildMatrixViewModel({
+  runId,
+  matrix,
+  selectedAttemptId,
+  collapsed,
+  hrefFor,
+}: BuildMatrixViewModelParams): StageMatrixViewModel {
   const rows: StageMatrixRowViewModel[] = matrix.rounds.map((row) => {
     const cells: Record<string, StageMatrixCellViewModel> = {};
     for (const [key, cell] of Object.entries(row.cells)) {
@@ -147,8 +152,62 @@ function buildMatrixViewModel(
     columns: matrix.columns,
     rows,
     collapsed,
-    defaultAttemptId,
-    selectedAttemptId,
+  };
+}
+
+interface BuildSidebarItemParams {
+  readonly runId: RunId;
+  readonly request: unknown;
+  readonly specification: string | null;
+  readonly status: RunDetail['status'];
+  readonly acceptance: RunDetail['acceptance'];
+  readonly workflow: string;
+  readonly project: string | null;
+  readonly checkout: string;
+  readonly elapsedMs: number | null;
+  readonly completedStages: number;
+  readonly totalStages: number;
+  readonly pinned: boolean;
+  readonly active: boolean;
+  readonly href: string;
+}
+
+function buildSidebarItem({
+  runId,
+  request,
+  specification,
+  status,
+  acceptance,
+  workflow,
+  project,
+  checkout,
+  elapsedMs,
+  completedStages,
+  totalStages,
+  pinned,
+  active,
+  href,
+}: BuildSidebarItemParams): RunSidebarItemViewModel {
+  const requestSummary = extractRequestSummary(request, specification);
+  const short = shortId(runId);
+
+  return {
+    runId,
+    shortId: short,
+    pinned,
+    pinnedLabel: pinned ? '当前查看' : null,
+    active,
+    href,
+    status: normalizeDomainStatus(status),
+    statusPresentation: getStatusPresentation(status, 'execution'),
+    workflow,
+    projectLabel: project ?? truncatePathMiddle(checkout, 24),
+    elapsedLabel: formatDurationMs(elapsedMs),
+    title: requestSummary ?? short,
+    showShortId: requestSummary !== null,
+    stageProgressText: `${completedStages}/${totalStages} 阶段`,
+    acceptance: normalizeDomainStatus(acceptance),
+    acceptancePresentation: getStatusPresentation(acceptance, 'judgment'),
   };
 }
 
@@ -157,38 +216,28 @@ function summaryToSidebarItem(
   currentRunId: RunId,
   href: string,
 ): RunSidebarItemViewModel {
-  const requestSummary = extractRequestSummary(run.request, run.specification);
-  const short = shortId(run.id);
-
-  return {
+  return buildSidebarItem({
     runId: run.id,
-    shortId: short,
+    request: run.request,
+    specification: run.specification,
+    status: run.status,
+    acceptance: run.acceptance,
+    workflow: run.workflow,
+    project: run.project,
+    checkout: run.checkout,
+    elapsedMs: run.elapsedMs,
+    completedStages: run.stageProgress.completed,
+    totalStages: run.stageProgress.total,
     pinned: false,
-    pinnedLabel: null,
     active: run.id === currentRunId,
     href,
-    status: normalizeDomainStatus(run.status),
-    statusPresentation: getStatusPresentation(run.status, 'execution'),
-    workflow: run.workflow,
-    projectLabel: run.project ?? truncatePathMiddle(run.checkout, 24),
-    elapsedLabel: formatDurationMs(run.elapsedMs),
-    title: requestSummary ?? short,
-    showShortId: requestSummary !== null,
-    stageProgressText: `${run.stageProgress.completed}/${run.stageProgress.total} 阶段`,
-    acceptance: normalizeDomainStatus(run.acceptance),
-    acceptancePresentation: getStatusPresentation(run.acceptance, 'judgment'),
-  };
+  });
 }
 
 function detailToPinnedSidebarItem(
   detail: RunDetail,
   href: string,
 ): RunSidebarItemViewModel {
-  const requestSummary = extractRequestSummary(
-    detail.request,
-    detail.specification,
-  );
-  const short = shortId(detail.id);
   const completedStages = detail.stages.filter(
     (stage) => stage.status === 'completed',
   ).length;
@@ -198,32 +247,33 @@ function detailToPinnedSidebarItem(
     nowMs: detail.status === 'running' ? Date.now() : undefined,
   });
 
-  return {
+  return buildSidebarItem({
     runId: detail.id,
-    shortId: short,
+    request: detail.request,
+    specification: detail.specification,
+    status: detail.status,
+    acceptance: detail.acceptance,
+    workflow: detail.workflow,
+    project: detail.project,
+    checkout: detail.checkout,
+    elapsedMs,
+    completedStages,
+    totalStages: detail.stages.length,
     pinned: true,
-    pinnedLabel: '当前查看',
     active: true,
     href,
-    status: normalizeDomainStatus(detail.status),
-    statusPresentation: getStatusPresentation(detail.status, 'execution'),
-    workflow: detail.workflow,
-    projectLabel: detail.project ?? truncatePathMiddle(detail.checkout, 24),
-    elapsedLabel: formatDurationMs(elapsedMs),
-    title: requestSummary ?? short,
-    showShortId: requestSummary !== null,
-    stageProgressText: `${completedStages}/${detail.stages.length} 阶段`,
-    acceptance: normalizeDomainStatus(detail.acceptance),
-    acceptancePresentation: getStatusPresentation(
-      detail.acceptance,
-      'judgment',
-    ),
-  };
+  });
+}
+
+export interface MobileSidebarControl {
+  readonly open: boolean;
+  readonly onClose: () => void;
 }
 
 export interface UseRunDetailOptions {
   readonly runId: RunId;
   readonly selectedAttemptId: AttemptId | null;
+  readonly mobileSidebar?: MobileSidebarControl | undefined;
 }
 
 export interface UseRunDetailResult {
@@ -241,12 +291,15 @@ export interface UseRunDetailResult {
 export function useRunDetail({
   runId,
   selectedAttemptId,
+  mobileSidebar,
 }: UseRunDetailOptions): UseRunDetailResult {
   const { route, hrefFor, push, replace } = useRouter();
   const catalog = useRunCatalog();
 
   const [matrixCollapsed, setMatrixCollapsed] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
+  const mobileSidebarOpen = mobileSidebar?.open ?? false;
+  const controlledOnCloseMobileSidebar = mobileSidebar?.onClose;
 
   const lastErrorRef = useRef<{
     readonly runId: RunId;
@@ -311,6 +364,7 @@ export function useRunDetail({
 
   useEffect(() => {
     if (
+      route.query.valid &&
       route.target.kind === 'run' &&
       route.target.runId === runId &&
       selectedAttemptId === null &&
@@ -330,6 +384,7 @@ export function useRunDetail({
     detail,
     hrefFor,
     replace,
+    route.query.valid,
     route.target,
     runId,
     selectedAttemptId,
@@ -371,6 +426,22 @@ export function useRunDetail({
     return { kind: 'ready' };
   }, [detail, detailError, runId]);
 
+  const resetQueryHref = useMemo(
+    () => hrefFor({ kind: 'runs' }, { resetQuery: true }),
+    [hrefFor],
+  );
+
+  const invalidQuery = useMemo<RunDetailInvalidQueryViewModel | null>(
+    () =>
+      !route.query.valid
+        ? {
+            issues: route.query.issues,
+            resetHref: resetQueryHref,
+          }
+        : null,
+    [resetQueryHref, route.query],
+  );
+
   const header = useMemo<RunHeaderViewModel | null>(
     () => (detail ? buildHeaderViewModel(detail) : null),
     [detail],
@@ -378,58 +449,14 @@ export function useRunDetail({
 
   const matrix = useMemo<StageMatrixViewModel | null>(() => {
     if (!detail || !rawMatrix) return null;
-    return buildMatrixViewModel(
+    return buildMatrixViewModel({
       runId,
-      rawMatrix,
+      matrix: rawMatrix,
       selectedAttemptId,
-      defaultAttemptId,
-      matrixCollapsed,
+      collapsed: matrixCollapsed,
       hrefFor,
-    );
-  }, [
-    defaultAttemptId,
-    detail,
-    hrefFor,
-    matrixCollapsed,
-    rawMatrix,
-    runId,
-    selectedAttemptId,
-  ]);
-
-  const selectedStageAndAttempt = useMemo<{
-    stage: StageDetail | null;
-    attempt: AttemptDetail | null;
-    stageAttempts: readonly MatrixAttemptEntry[];
-  }>(() => {
-    if (!detail || !selectedAttemptId) {
-      return { stage: null, attempt: null, stageAttempts: [] };
-    }
-    for (const stage of detail.stages) {
-      const attempt = stage.attempts.find(
-        (entry) => entry.id === selectedAttemptId,
-      );
-      if (attempt) {
-        const roundRow = rawMatrix?.rounds.find(
-          (row) => row.round === stage.round,
-        );
-        const cell = roundRow?.cells[stage.key];
-        return {
-          stage,
-          attempt,
-          stageAttempts: cell?.attempts ?? [],
-        };
-      }
-    }
-    return { stage: null, attempt: null, stageAttempts: [] };
-  }, [detail, rawMatrix, selectedAttemptId]);
-
-  const sameRoundGates = useMemo(
-    () =>
-      detail && selectedStageAndAttempt.stage
-        ? getRoundGateStages(detail, selectedStageAndAttempt.stage.round)
-        : [],
-    [detail, selectedStageAndAttempt.stage],
-  );
+    });
+  }, [detail, hrefFor, matrixCollapsed, rawMatrix, runId, selectedAttemptId]);
 
   const sidebar = useMemo<RunSidebarViewModel>(() => {
     const runsPage = catalog.runsPage;
@@ -464,7 +491,8 @@ export function useRunDetail({
     });
 
     return {
-      open: sidebarOpen,
+      desktopOpen: desktopSidebarOpen,
+      mobileOpen: mobileSidebarOpen,
       q: route.query.client.q,
       loading: catalog.loading,
       error:
@@ -481,13 +509,14 @@ export function useRunDetail({
     catalog.invalidQueryIssues,
     catalog.loading,
     catalog.runsPage,
+    desktopSidebarOpen,
     detail,
     hrefFor,
+    mobileSidebarOpen,
     route.query.client,
     route.query.server.page,
     route.query.server.pageSize,
     runId,
-    sidebarOpen,
   ]);
 
   const currentRunTarget = useCallback(
@@ -514,13 +543,13 @@ export function useRunDetail({
     setMatrixCollapsed((prev) => !prev);
   }, []);
 
-  const onToggleSidebar = useCallback(() => {
-    setSidebarOpen((prev) => !prev);
+  const onToggleDesktopSidebar = useCallback(() => {
+    setDesktopSidebarOpen((prev) => !prev);
   }, []);
 
-  const onCloseSidebar = useCallback(() => {
-    setSidebarOpen(false);
-  }, []);
+  const onCloseMobileSidebar = useCallback(() => {
+    controlledOnCloseMobileSidebar?.();
+  }, [controlledOnCloseMobileSidebar]);
 
   const onSidebarSearchChange = useCallback(
     (q: string) => {
@@ -547,6 +576,10 @@ export function useRunDetail({
     ],
   );
 
+  const onResetInvalidQuery = useCallback(() => {
+    replace(resetQueryHref);
+  }, [replace, resetQueryHref]);
+
   const onRefresh = useCallback(() => {
     refreshDetail();
     catalog.refresh();
@@ -555,15 +588,12 @@ export function useRunDetail({
   const viewModel = useMemo<RunDetailViewModel>(
     () => ({
       diagnostic,
+      invalidQuery,
       refreshing: detailLoading && detail !== null,
       runId,
       selectedAttemptId,
       defaultAttemptId,
       detail,
-      selectedStage: selectedStageAndAttempt.stage,
-      selectedAttempt: selectedStageAndAttempt.attempt,
-      sameRoundGates,
-      stageAttempts: selectedStageAndAttempt.stageAttempts,
       header,
       matrix,
       sidebar,
@@ -574,13 +604,10 @@ export function useRunDetail({
       detailLoading,
       diagnostic,
       header,
+      invalidQuery,
       matrix,
       runId,
-      sameRoundGates,
       selectedAttemptId,
-      selectedStageAndAttempt.attempt,
-      selectedStageAndAttempt.stage,
-      selectedStageAndAttempt.stageAttempts,
       sidebar,
     ],
   );
@@ -590,21 +617,23 @@ export function useRunDetail({
       onSelectAttempt,
       onSelectDefaultAttempt,
       onToggleMatrixCollapsed,
-      onToggleSidebar,
-      onCloseSidebar,
+      onToggleDesktopSidebar,
+      onCloseMobileSidebar,
       onSidebarSearchChange,
       onSidebarPageChange,
+      onResetInvalidQuery,
       onRefresh,
     }),
     [
-      onCloseSidebar,
+      onCloseMobileSidebar,
       onRefresh,
+      onResetInvalidQuery,
       onSelectAttempt,
       onSelectDefaultAttempt,
       onSidebarPageChange,
       onSidebarSearchChange,
+      onToggleDesktopSidebar,
       onToggleMatrixCollapsed,
-      onToggleSidebar,
     ],
   );
 

@@ -14,6 +14,7 @@ import { ProjectSwitcher } from './project-switcher';
 export function ShellView({
   header,
   callbacks,
+  leadingSlot,
   onNavigate,
   children,
 }: ShellProps) {
@@ -48,6 +49,7 @@ export function ShellView({
       <header className="sticky top-0 z-30 border-b border-border-subtle bg-surface">
         <div className="flex h-12 items-center justify-between gap-3 px-4">
           <div className="flex min-w-0 items-center gap-3">
+            {leadingSlot}
             <a
               href={header.homeHref}
               onClick={handleHomeClick}

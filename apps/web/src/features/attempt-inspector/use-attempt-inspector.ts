@@ -116,12 +116,14 @@ export function useAttemptInspector({
             detail: readyData.detail,
             runDetail,
             agentRecord,
+            eventCount: mergedEvents.length,
             reviewReportExpanded,
             retroReportExpanded,
           })
         : null,
     [
       agentRecord,
+      mergedEvents.length,
       readyData,
       retroReportExpanded,
       reviewReportExpanded,

@@ -2,6 +2,7 @@ import { Filter, RotateCcw, Search } from 'lucide-react';
 import type { AcceptanceStatus, RunStatus } from '../../api';
 import type { PageSize } from '../../router';
 import type {
+  RunIndexFilterOption,
   RunIndexFiltersViewModel,
   RunIndexScopeViewModel,
 } from './contracts';
@@ -21,26 +22,11 @@ export interface RunIndexToolbarProps {
   readonly onResetFilters: () => void;
 }
 
-function parseRunStatusFilter(value: string): RunStatus | null {
-  switch (value) {
-    case 'running':
-    case 'completed':
-    case 'interrupted':
-      return value;
-    default:
-      return null;
-  }
-}
-
-function parseAcceptanceFilter(value: string): AcceptanceStatus | null {
-  switch (value) {
-    case 'passed':
-    case 'failed':
-    case 'unknown':
-      return value;
-    default:
-      return null;
-  }
+function parseFilterOption<T extends string>(
+  value: string,
+  options: readonly RunIndexFilterOption<T>[],
+): T | null {
+  return options.find((option) => option.value === value)?.value ?? null;
 }
 
 /**
@@ -87,28 +73,36 @@ export function RunIndexToolbar({
           aria-label="按执行状态筛选"
           value={filters.status ?? ''}
           onChange={(event) => {
-            onStatusFilterChange(parseRunStatusFilter(event.target.value));
+            onStatusFilterChange(
+              parseFilterOption(event.target.value, filters.statusOptions),
+            );
           }}
           className="h-8 rounded-sm border border-border-default bg-surface px-2.5 text-table text-ink-primary focus:border-accent focus:outline-none"
         >
           <option value="">全部状态</option>
-          <option value="running">运行中</option>
-          <option value="completed">已完成</option>
-          <option value="interrupted">已中断</option>
+          {filters.statusOptions.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
         </select>
 
         <select
           aria-label="按实现验收筛选"
           value={filters.acceptance ?? ''}
           onChange={(event) => {
-            onAcceptanceFilterChange(parseAcceptanceFilter(event.target.value));
+            onAcceptanceFilterChange(
+              parseFilterOption(event.target.value, filters.acceptanceOptions),
+            );
           }}
           className="h-8 rounded-sm border border-border-default bg-surface px-2.5 text-table text-ink-primary focus:border-accent focus:outline-none"
         >
           <option value="">全部验收</option>
-          <option value="passed">已通过</option>
-          <option value="failed">未通过</option>
-          <option value="unknown">未知</option>
+          {filters.acceptanceOptions.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
         </select>
 
         <select

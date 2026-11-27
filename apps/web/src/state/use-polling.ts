@@ -7,8 +7,7 @@ import {
   useState,
 } from 'react';
 import { isAbortError } from '../api';
-import { PollingRegistryContext } from './polling-context';
-import { readDocumentHidden, subscribeVisibilityChange } from './visibility';
+import { PollingRegistryContext, usePollingActivity } from './polling-context';
 
 export type IntervalResolver<T> =
   number | false | ((data: T | null) => number | false);
@@ -40,6 +39,7 @@ function resolveInterval<T>(
  * 串行自适应轮询 Hook：
  * - 上轮 finally 后调度下一次 setTimeout，防止慢请求重叠
  * - 页面隐藏或全局暂停时中止在途请求并停止调度，恢复可见后立即刷新
+ * - 全局暂停且页面可见时，手动触发刷新可执行单次请求，完成后保持暂停态
  * - 依赖变更、手动刷新或卸载时 abort 旧请求并通过 requestSeq 防止乱序写入
  * - 静默忽略 AbortError
  */
@@ -58,7 +58,6 @@ export function usePolling<T>({
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [localRefreshTick, setLocalRefreshTick] = useState<number>(0);
-  const [localHidden, setLocalHidden] = useState<boolean>(readDocumentHidden);
 
   const requestSeqRef = useRef<number>(0);
   const latestDataRef = useRef<T | null>(null);
@@ -75,22 +74,26 @@ export function usePolling<T>({
   }, [onSuccess]);
 
   useEffect(() => {
-    if (registry !== null) return;
-    return subscribeVisibilityChange(setLocalHidden);
-  }, [registry]);
-
-  useEffect(() => {
     return () => {
       registry?.removePoller(pollerId);
     };
   }, [pollerId, registry]);
 
-  const hidden = registry ? registry.hidden : localHidden;
-  const globalPaused = registry ? registry.paused : false;
-  const externalRefreshTick = registry ? registry.refreshTick : 0;
-  const isPaused = hidden || (pauseWhenGlobalPaused && globalPaused);
+  const {
+    hidden,
+    isPaused,
+    refreshTick: externalRefreshTick,
+  } = usePollingActivity({ pauseWhenGlobalPaused });
+  const lastExternalRefreshTickRef = useRef<number>(externalRefreshTick);
+  const lastLocalRefreshTickRef = useRef<number>(localRefreshTick);
 
   useEffect(() => {
+    const manualRefreshTriggered =
+      externalRefreshTick > lastExternalRefreshTickRef.current ||
+      localRefreshTick > lastLocalRefreshTickRef.current;
+    lastExternalRefreshTickRef.current = externalRefreshTick;
+    lastLocalRefreshTickRef.current = localRefreshTick;
+
     if (prevFetcherRef.current !== fetcher) {
       prevFetcherRef.current = fetcher;
       if (resetOnFetcherChange) {
@@ -100,7 +103,9 @@ export function usePolling<T>({
       }
     }
 
-    if (!enabled || isPaused) {
+    const singleManualRefresh = isPaused && manualRefreshTriggered;
+
+    if (!enabled || hidden || (isPaused && !manualRefreshTriggered)) {
       registry?.setPollerInterval(pollerId, false);
       setLoading(false);
       return;
@@ -110,10 +115,14 @@ export function usePolling<T>({
     let timer: ReturnType<typeof setTimeout> | undefined;
     let activeController: AbortController | null = null;
 
-    registry?.setPollerInterval(
-      pollerId,
-      resolveInterval(intervalMsRef.current, latestDataRef.current),
-    );
+    if (singleManualRefresh) {
+      registry?.setPollerInterval(pollerId, false);
+    } else {
+      registry?.setPollerInterval(
+        pollerId,
+        resolveInterval(intervalMsRef.current, latestDataRef.current),
+      );
+    }
 
     const runCycle = async () => {
       if (disposed) return;
@@ -153,15 +162,17 @@ export function usePolling<T>({
         }
         if (!disposed && seq === requestSeqRef.current) {
           setLoading(false);
-          const nextDelay = resolveInterval(
-            intervalMsRef.current,
-            latestDataRef.current,
-          );
-          registry?.setPollerInterval(pollerId, nextDelay);
-          if (nextDelay !== false) {
-            timer = setTimeout(() => {
-              void runCycle();
-            }, nextDelay);
+          if (!singleManualRefresh) {
+            const nextDelay = resolveInterval(
+              intervalMsRef.current,
+              latestDataRef.current,
+            );
+            registry?.setPollerInterval(pollerId, nextDelay);
+            if (nextDelay !== false) {
+              timer = setTimeout(() => {
+                void runCycle();
+              }, nextDelay);
+            }
           }
         }
       }
@@ -182,6 +193,7 @@ export function usePolling<T>({
     enabled,
     externalRefreshTick,
     fetcher,
+    hidden,
     isPaused,
     localRefreshTick,
     pollerId,

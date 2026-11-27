@@ -84,6 +84,7 @@ export interface ShellCallbacks {
 export interface ShellProps {
   readonly header: ShellHeaderViewModel;
   readonly callbacks: ShellCallbacks;
+  readonly leadingSlot?: ReactNode;
   readonly onNavigate?: ((href: string) => void) | undefined;
   readonly children?: ReactNode;
 }

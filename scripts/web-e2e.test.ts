@@ -631,28 +631,29 @@ await test('E2E 冒烟 2：直链 /runs/:id 与尝试直链、矩阵切换与 UR
       0,
       '非法查询参数下不得向 /api/runs 发起目录请求',
     );
-    detailInvalidQueryApp.clickButton('展开运行目录');
     await detailInvalidQueryApp.waitFor(
       () =>
+        detailInvalidQueryApp.text().includes('查询参数无效（400）') &&
         detailInvalidQueryApp
           .text()
           .includes('目录查询参数无效，已暂停加载列表'),
-      { label: '等待详情路由侧边栏展示非法参数拦截提示' },
+      { label: '等待详情路由主区与默认展开的侧边栏展示非法参数拦截提示' },
     );
 
     detailHold.resolve();
     await detailInvalidQueryApp.waitFor(
       () =>
         detailInvalidQueryApp.currentPath() ===
-          `/runs/${runId}/attempts/${reviewerRound0AttemptId}` &&
-        detailInvalidQueryApp.text().includes('第 0 轮拒绝'),
-      { label: '等待详情加载完成并自动聚焦默认尝试' },
+          `/runs/${runId}?page=0&unknown=1` &&
+        detailInvalidQueryApp.text().includes('第 0 轮拒绝') &&
+        detailInvalidQueryApp.text().includes('查询参数无效（400）') &&
+        detailInvalidQueryApp.text().includes('重置为首页'),
+      { label: '等待详情加载完成并保留非法查询参数横幅与重置入口' },
     );
-    assert.ok(
-      detailCatalogSearches.every(
-        (search) => !search.includes('page=0') && !search.includes('unknown=1'),
-      ),
-      `不得向 /api/runs 发起带非法参数的请求，实际请求: ${detailCatalogSearches.join(', ')}`,
+    assert.equal(
+      detailCatalogSearches.length,
+      0,
+      `非法查询参数下不得静默改写 URL 或向 /api/runs 发起请求，实际请求: ${detailCatalogSearches.join(', ')}`,
     );
     assert.equal(detailInvalidQueryApp.uncaughtErrors.length, 0);
   } finally {
@@ -660,7 +661,7 @@ await test('E2E 冒烟 2：直链 /runs/:id 与尝试直链、矩阵切换与 UR
     await detailInvalidQueryApp.dispose();
   }
 
-  // 2c) 尝试直链 /runs/:id/attempts/:attemptId?page=0&unknown=1：全程拦截 /api/runs 且展示目录非法参数提示，详情区仍正常渲染
+  // 2c) 尝试直链 /runs/:id/attempts/:attemptId?page=0&unknown=1：全程拦截 /api/runs，主区顶部可见非破坏性错误提示与“重置为首页”恢复入口，详情区仍正常渲染
   let attemptRouteCatalogCalls = 0;
   const attemptInvalidQueryApp = await mountWebApp(t, {
     url: baseUrl,
@@ -672,18 +673,23 @@ await test('E2E 冒烟 2：直链 /runs/:id 与尝试直链、矩阵切换与 UR
   });
   try {
     await attemptInvalidQueryApp.waitFor(
-      () => attemptInvalidQueryApp.text().includes('第 0 轮拒绝'),
-      { label: '等待带非法查询参数的尝试直链渲染详情' },
-    );
-    attemptInvalidQueryApp.clickButton('展开运行目录');
-    await attemptInvalidQueryApp.waitFor(
       () =>
+        attemptInvalidQueryApp.text().includes('第 0 轮拒绝') &&
+        attemptInvalidQueryApp.text().includes('查询参数无效（400）') &&
         attemptInvalidQueryApp
           .text()
           .includes('目录查询参数无效，已暂停加载列表'),
-      { label: '等待尝试直链侧边目录展示非法查询拦截提示' },
+      { label: '等待带非法查询参数的尝试直链渲染详情与主区错误提示条' },
     );
     assert.equal(attemptRouteCatalogCalls, 0);
+
+    attemptInvalidQueryApp.clickLink({ matcher: '重置为首页' });
+    await attemptInvalidQueryApp.waitFor(
+      () =>
+        attemptInvalidQueryApp.currentPath() === '/' &&
+        attemptInvalidQueryApp.text().includes('验证矩阵与路由联动'),
+      { label: '等待点击详情页重置为首页后恢复运行列表' },
+    );
     assert.equal(attemptInvalidQueryApp.uncaughtErrors.length, 0);
   } finally {
     await attemptInvalidQueryApp.dispose();
@@ -704,6 +710,22 @@ await test('E2E 冒烟 2：直链 /runs/:id 与尝试直链、矩阵切换与 UR
     );
     assert.match(detailApp.text(), /基准/);
     assert.match(detailApp.text(), /第 1 轮/);
+
+    // 桌面端目录栏默认展开，可一键收起与展开；窄屏抽屉开关位于顶栏并可打开/关闭抽屉
+    assert.ok(detailApp.text().includes('返回首页'));
+    detailApp.clickButton('收起运行目录');
+    await detailApp.waitFor(() => detailApp.text().includes('展开运行目录'), {
+      label: '等待桌面端收起运行目录',
+    });
+    detailApp.clickButton('展开运行目录');
+    await detailApp.waitFor(() => !detailApp.text().includes('展开运行目录'), {
+      label: '等待桌面端重新展开运行目录',
+    });
+    detailApp.clickButton('打开运行目录');
+    await detailApp.waitFor(() => detailApp.text().includes('返回首页'), {
+      label: '等待顶栏开关打开窄屏目录抽屉',
+    });
+    detailApp.clickButton('关闭运行目录');
 
     // 点击方案 B 矩阵中的第 0 轮 builder 单元格 -> pushState 同步 URL 并切换检验器
     detailApp.clickLink({ matcher: /基准 Builder/ });

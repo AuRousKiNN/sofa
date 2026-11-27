@@ -194,15 +194,15 @@ export function AttemptInspector({
           onSelectAttempt={callbacks.onSelectAttempt}
         />
 
+        {viewModel.errorBanner !== null ? (
+          <PinnedErrorBanner banner={viewModel.errorBanner} />
+        ) : null}
+
         <InspectorTabs
           tabs={viewModel.tabs}
           onSelectTab={callbacks.onSelectTab}
         />
       </div>
-
-      {viewModel.errorBanner !== null ? (
-        <PinnedErrorBanner banner={viewModel.errorBanner} />
-      ) : null}
 
       <div
         role="tabpanel"

@@ -3,7 +3,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { checkFrontend } from './frontend-architecture.ts';
+import {
+  ALLOWED_EXTERNAL_DEPENDENCIES,
+  checkFrontend,
+} from './frontend-architecture.ts';
+import { assertAllowedDependenciesConsistency } from './fixtures/web-app.ts';
 
 function createTempFrontend(
   t: { after(fn: () => void): void },
@@ -183,4 +187,14 @@ await test('checkFrontend 拦截 domain 嵌套目录的外部依赖、DOM 全局
     ),
     '应拦截 domain 嵌套目录出现 .tsx 文件',
   );
+});
+
+await test('ALLOWED_EXTERNAL_DEPENDENCIES 作为单一权威白名单与无头测试夹具保持一致', () => {
+  assert.ok(ALLOWED_EXTERNAL_DEPENDENCIES.size > 0);
+  assert.doesNotThrow(() => {
+    assertAllowedDependenciesConsistency(ALLOWED_EXTERNAL_DEPENDENCIES);
+  });
+  assert.throws(() => {
+    assertAllowedDependenciesConsistency(new Set(['react']));
+  }, /未在 ALLOWED_EXTERNAL_DEPENDENCIES 中登记/);
 });

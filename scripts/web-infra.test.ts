@@ -11,93 +11,63 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { compileFunction } from 'node:vm';
-import { build } from 'esbuild';
-import * as react from 'react';
-import * as reactDom from 'react-dom';
-import * as reactDomClient from 'react-dom/client';
-import * as reactJsxRuntime from 'react/jsx-runtime';
+import type * as React from 'react';
 import * as zod from 'zod';
-import { Window } from 'happy-dom';
 import { openHistory } from '../dist/modules/history/index.js';
 import { serveHistory } from '../dist/modules/web/index.js';
+import {
+  isRecord,
+  loadBundledModule,
+  mountReactDom,
+} from './fixtures/web-test-harness.ts';
 
-const externals = new Map<string, unknown>([
-  ['react', react],
-  ['react/jsx-runtime', reactJsxRuntime],
-  ['react-dom', reactDom],
-  ['react-dom/client', reactDomClient],
-  ['zod', zod],
-]);
+const WEB_SRC_ROOT = resolve('apps/web/src');
+const API_ONLY_EXTERNALS: ReadonlyMap<string, unknown> = new Map<
+  string,
+  unknown
+>([['zod', zod]]);
 
-async function loadWebModule<T>(entryPoint: string): Promise<T> {
-  const result = await build({
-    entryPoints: [resolve(entryPoint)],
-    write: false,
-    bundle: true,
-    format: 'cjs',
-    platform: 'node',
-    jsx: 'automatic',
-    external: [...externals.keys()],
-  });
-  const output = result.outputFiles[0];
-  assert.ok(output, `expected bundled output for ${entryPoint}`);
-  const fn = compileFunction(output.text, ['require', 'module', 'exports']) as (
-    load: (specifier: string) => unknown,
-    module: { exports: unknown },
-    exports: unknown,
-  ) => void;
-  const mod: { exports: unknown } = { exports: {} };
-  fn(
-    (specifier: string) => {
-      assert.ok(externals.has(specifier), `未声明的测试外部依赖: ${specifier}`);
-      return externals.get(specifier);
-    },
-    mod,
-    mod.exports,
-  );
-  return mod.exports as T;
+function createInfraExternals(
+  reactExternals: ReadonlyMap<string, unknown>,
+): ReadonlyMap<string, unknown> {
+  return new Map<string, unknown>([...reactExternals, ['zod', zod]]);
 }
 
-async function loadCombinedWebModules<T>(
-  entries: Record<string, string>,
-): Promise<T> {
-  const contents = Object.entries(entries)
-    .map(
-      ([key, filePath]) =>
-        `export * as ${key} from ${JSON.stringify(resolve(filePath))};`,
-    )
-    .join('\n');
-  const result = await build({
-    stdin: {
-      contents,
-      resolveDir: resolve('.'),
-      loader: 'ts',
-    },
-    write: false,
-    bundle: true,
-    format: 'cjs',
-    platform: 'node',
-    jsx: 'automatic',
-    external: [...externals.keys()],
-  });
-  const output = result.outputFiles[0];
-  assert.ok(output, 'expected combined bundled output');
-  const fn = compileFunction(output.text, ['require', 'module', 'exports']) as (
-    load: (specifier: string) => unknown,
-    module: { exports: unknown },
-    exports: unknown,
-  ) => void;
-  const mod: { exports: unknown } = { exports: {} };
-  fn(
-    (specifier: string) => {
-      assert.ok(externals.has(specifier), `未声明的测试外部依赖: ${specifier}`);
-      return externals.get(specifier);
-    },
-    mod,
-    mod.exports,
+interface ReactHooksRuntime {
+  readonly useState: typeof React.useState;
+  readonly useCallback: typeof React.useCallback;
+}
+
+function isReactHooksRuntime(value: unknown): value is ReactHooksRuntime {
+  return (
+    isRecord(value) &&
+    typeof value.useState === 'function' &&
+    typeof value.useCallback === 'function'
   );
-  return mod.exports as T;
+}
+
+function getReactHooks(
+  externals: ReadonlyMap<string, unknown>,
+): ReactHooksRuntime {
+  const reactModule: unknown = externals.get('react');
+  if (!isReactHooksRuntime(reactModule)) {
+    assert.fail('react 运行时缺少 useState 或 useCallback 导出');
+  }
+  return reactModule;
+}
+
+function requireCaptured<T>(
+  box: { readonly current: T | null },
+  label: string,
+): T {
+  assert.ok(box.current !== null, `expected ${label} to be captured`);
+  return box.current;
+}
+
+function hasParseMethod(
+  value: unknown,
+): value is { readonly parse: (input: unknown) => unknown } {
+  return isRecord(value) && typeof value.parse === 'function';
 }
 
 async function startTestServer(
@@ -233,10 +203,84 @@ interface ApiModule {
     nextOffset: number;
     text: string;
   }>;
+  attemptDetailResponseSchema: {
+    parse: (input: unknown) => {
+      runId: string;
+      attempt: { id: string; result: unknown };
+    };
+  };
+  agentRecordSchema: {
+    parse: (input: unknown) => {
+      role: string;
+      settings: { model?: string };
+      actual: { model?: unknown; modelProvider?: unknown } | null;
+      result:
+        | {
+            role: 'reviewer';
+            summary: string;
+            approved: boolean;
+            standards: {
+              report: string;
+              summary: string;
+              findings: Array<{
+                finding: string;
+                evidence: string[];
+                blocking: boolean;
+              }>;
+            };
+            spec: {
+              report: string;
+              summary: string;
+              findings: Array<{
+                finding: string;
+                evidence: string[];
+                blocking: boolean;
+              }>;
+            };
+          }
+        | { role: 'scout' | 'planner' | 'decomposer' | 'builder' | 'retro' }
+        | null;
+    };
+  };
+}
+
+function isApiModule(value: unknown): value is ApiModule {
+  return (
+    isRecord(value) &&
+    typeof value.isApiError === 'function' &&
+    typeof value.isAbortError === 'function' &&
+    typeof value.formatApiErrorMessage === 'function' &&
+    typeof value.isRunId === 'function' &&
+    typeof value.parseRunId === 'function' &&
+    typeof value.isAttemptId === 'function' &&
+    typeof value.parseAttemptId === 'function' &&
+    typeof value.isCommandId === 'function' &&
+    typeof value.parseCommandId === 'function' &&
+    typeof value.fetchProjects === 'function' &&
+    typeof value.fetchRuns === 'function' &&
+    typeof value.fetchRunDetail === 'function' &&
+    typeof value.fetchAttemptDetail === 'function' &&
+    typeof value.fetchRunEvents === 'function' &&
+    typeof value.fetchLogCommands === 'function' &&
+    typeof value.fetchLogChunk === 'function' &&
+    hasParseMethod(value.attemptDetailResponseSchema) &&
+    hasParseMethod(value.agentRecordSchema)
+  );
+}
+
+async function loadApiModule(): Promise<ApiModule> {
+  return loadBundledModule({
+    entryPoint: 'apps/web/src/api/index.ts',
+    externals: API_ONLY_EXTERNALS,
+    stubAssets: false,
+    sourceRoot: WEB_SRC_ROOT,
+    isAllowedSourcePackage: (specifier) => API_ONLY_EXTERNALS.has(specifier),
+    guard: isApiModule,
+  });
 }
 
 await test('L1 API 客户端解析 6 组只读接口并兼容 v2 历史与错误分级', async (t) => {
-  const api = await loadWebModule<ApiModule>('apps/web/src/api/index.ts');
+  const api = await loadApiModule();
   const root = mkdtempSync(join(tmpdir(), 'sofa-web-api-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
@@ -486,79 +530,6 @@ await test('L1 API 客户端解析 6 组只读接口并兼容 v2 历史与错误
   );
 });
 
-function withHappyDom(t: TestContext, url = 'http://127.0.0.1:4173/') {
-  const dom = new Window({ url });
-  const keys = [
-    'window',
-    'document',
-    'navigator',
-    'location',
-    'history',
-    'PopStateEvent',
-    'Event',
-    'MouseEvent',
-    'HTMLElement',
-    'Element',
-    'Node',
-  ] as const;
-  const previous = new Map<string, PropertyDescriptor | undefined>();
-  for (const key of keys) {
-    previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, {
-      configurable: true,
-      writable: true,
-      value: Reflect.get(dom, key),
-    });
-  }
-  const previousAct = Object.getOwnPropertyDescriptor(
-    globalThis,
-    'IS_REACT_ACT_ENVIRONMENT',
-  );
-  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', {
-    configurable: true,
-    writable: true,
-    value: true,
-  });
-
-  const roots: reactDomClient.Root[] = [];
-  t.after(() => {
-    for (const root of roots.reverse()) {
-      react.act(() => {
-        root.unmount();
-      });
-    }
-    dom.close();
-    for (const key of keys) {
-      const desc = previous.get(key);
-      if (desc) Object.defineProperty(globalThis, key, desc);
-      else Reflect.deleteProperty(globalThis, key);
-    }
-    if (previousAct) {
-      Object.defineProperty(
-        globalThis,
-        'IS_REACT_ACT_ENVIRONMENT',
-        previousAct,
-      );
-    } else {
-      Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
-    }
-  });
-
-  return {
-    dom,
-    mount: (node: react.ReactNode) => {
-      const container = dom.document.createElement('div');
-      dom.document.body.appendChild(container);
-      const root = reactDomClient.createRoot(container);
-      roots.push(root);
-      react.act(() => {
-        root.render(node);
-      });
-      return container;
-    },
-  };
-}
-
 interface RouterModule {
   parseLocation: (
     pathname: string,
@@ -612,20 +583,44 @@ interface RouterModule {
     push: (href: string) => void;
     replace: (href: string) => void;
   };
-  Link: react.ComponentType<{
+  Link: React.ComponentType<{
     to:
       | { kind: 'runs' }
       | { kind: 'run'; runId: string }
       | { kind: 'attempt'; runId: string; attemptId: string };
     resetQuery?: boolean;
-    children?: react.ReactNode;
+    children?: React.ReactNode;
   }>;
 }
 
-await test('L2 路由与 URL 状态支持三条路由、zod 预校验短路、保留空格区分身份与 Link 导航', async (t) => {
-  const router = await loadWebModule<RouterModule>(
-    'apps/web/src/router/index.ts',
+function isRouterModule(value: unknown): value is RouterModule {
+  return (
+    isRecord(value) &&
+    typeof value.parseLocation === 'function' &&
+    typeof value.buildHref === 'function' &&
+    typeof value.useRouter === 'function' &&
+    typeof value.Link === 'function'
   );
+}
+
+async function loadRouterModule(
+  externals: ReadonlyMap<string, unknown>,
+): Promise<RouterModule> {
+  return loadBundledModule({
+    entryPoint: 'apps/web/src/router/index.ts',
+    externals,
+    stubAssets: false,
+    sourceRoot: WEB_SRC_ROOT,
+    isAllowedSourcePackage: (specifier) => externals.has(specifier),
+    guard: isRouterModule,
+  });
+}
+
+await test('L2 路由与 URL 状态支持三条路由、zod 预校验短路、保留空格区分身份与 Link 导航', async (t) => {
+  const dom = mountReactDom(t, {
+    url: 'http://127.0.0.1:4173/?projectKind=explicit&project=Shop',
+  });
+  const router = await loadRouterModule(createInfraExternals(dom.externals));
 
   // 1. 合法路径与筛选参数解析（含大小写敏感、trailing space 保留）
   const parsed = router.parseLocation(
@@ -692,23 +687,18 @@ await test('L2 路由与 URL 状态支持三条路由、zod 预校验短路、�
   }
 
   // 3. useSyncExternalStore + Link + push/replace + popstate
-  const { dom, mount } = withHappyDom(
-    t,
-    'http://127.0.0.1:4173/?projectKind=explicit&project=Shop',
-  );
-
   let latestRouter: ReturnType<RouterModule['useRouter']> | null = null;
   function Probe() {
     latestRouter = router.useRouter();
-    return react.createElement(
+    return dom.createElement(
       'div',
       null,
-      react.createElement(
+      dom.createElement(
         router.Link,
         { to: { kind: 'run', runId: 'r-9' } },
         'go run',
       ),
-      react.createElement(
+      dom.createElement(
         'span',
         { 'data-testid': 'route-kind' },
         latestRouter.route.target.kind,
@@ -716,47 +706,49 @@ await test('L2 路由与 URL 状态支持三条路由、zod 预校验短路、�
     );
   }
 
-  const container = mount(react.createElement(Probe));
+  dom.render(dom.createElement(Probe));
 
-  const anchor = container.querySelector('a');
+  const anchor = dom.container.querySelector('a');
   assert.ok(anchor);
   assert.equal(
     anchor.getAttribute('href'),
     '/runs/r-9?projectKind=explicit&project=Shop',
   );
   assert.equal(
-    container.querySelector('[data-testid="route-kind"]')?.textContent,
+    dom.container.querySelector('[data-testid="route-kind"]')?.textContent,
     'runs',
   );
 
-  react.act(() => {
+  dom.act(() => {
     anchor.dispatchEvent(
-      new dom.MouseEvent('click', { bubbles: true, cancelable: true }),
+      new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }),
     );
   });
   assert.equal(dom.window.location.pathname, '/runs/r-9');
   assert.equal(
-    container.querySelector('[data-testid="route-kind"]')?.textContent,
+    dom.container.querySelector('[data-testid="route-kind"]')?.textContent,
     'run',
   );
 
-  react.act(() => {
+  dom.act(() => {
     latestRouter?.replace(
       '/runs/r-9/attempts/a-1?projectKind=explicit&project=Shop',
     );
   });
   assert.equal(dom.window.location.pathname, '/runs/r-9/attempts/a-1');
   assert.equal(
-    container.querySelector('[data-testid="route-kind"]')?.textContent,
+    dom.container.querySelector('[data-testid="route-kind"]')?.textContent,
     'attempt',
   );
 
-  react.act(() => {
+  dom.act(() => {
     dom.window.history.back();
   });
-  await new Promise((r) => setTimeout(r, 20));
+  await dom.act(async () => {
+    await new Promise((r) => setTimeout(r, 20));
+  });
   assert.equal(
-    container.querySelector('[data-testid="route-kind"]')?.textContent,
+    dom.container.querySelector('[data-testid="route-kind"]')?.textContent,
     'runs',
   );
 });
@@ -773,7 +765,7 @@ interface StateModule {
     loading: boolean;
     refresh: () => void;
   };
-  PollingProvider: react.ComponentType<{ children?: react.ReactNode }>;
+  PollingProvider: React.ComponentType<{ children?: React.ReactNode }>;
   usePollingControl: () => {
     paused: boolean;
     status: 'live' | 'idle' | 'paused';
@@ -784,7 +776,7 @@ interface StateModule {
     togglePaused: () => void;
     triggerRefresh: () => void;
   };
-  ProjectsProvider: react.ComponentType<{ children?: react.ReactNode }>;
+  ProjectsProvider: React.ComponentType<{ children?: React.ReactNode }>;
   useProjects: () => {
     projects: Array<{
       kind: 'explicit' | 'checkout';
@@ -801,7 +793,7 @@ interface StateModule {
     error: unknown;
     refresh: () => void;
   };
-  RunCatalogProvider: react.ComponentType<{ children?: react.ReactNode }>;
+  RunCatalogProvider: React.ComponentType<{ children?: React.ReactNode }>;
   useRunCatalog: () => {
     runsPage: {
       page: number;
@@ -816,9 +808,78 @@ interface StateModule {
   };
 }
 
+interface CombinedInfraModules {
+  readonly router: RouterModule;
+  readonly state: StateModule;
+  readonly api: ApiModule;
+}
+
+function isStateModule(value: unknown): value is StateModule {
+  return (
+    isRecord(value) &&
+    typeof value.usePolling === 'function' &&
+    typeof value.PollingProvider === 'function' &&
+    typeof value.usePollingControl === 'function' &&
+    typeof value.ProjectsProvider === 'function' &&
+    typeof value.useProjects === 'function' &&
+    typeof value.RunCatalogProvider === 'function' &&
+    typeof value.useRunCatalog === 'function'
+  );
+}
+
+function isCombinedInfraModules(value: unknown): value is CombinedInfraModules {
+  return (
+    isRecord(value) &&
+    isRouterModule(value.router) &&
+    isStateModule(value.state) &&
+    isApiModule(value.api)
+  );
+}
+
+async function loadStateModule(
+  externals: ReadonlyMap<string, unknown>,
+): Promise<StateModule> {
+  return loadBundledModule({
+    entryPoint: 'apps/web/src/state/index.ts',
+    externals,
+    stubAssets: false,
+    sourceRoot: WEB_SRC_ROOT,
+    isAllowedSourcePackage: (specifier) => externals.has(specifier),
+    guard: isStateModule,
+  });
+}
+
+async function loadCombinedInfraModules(
+  externals: ReadonlyMap<string, unknown>,
+): Promise<CombinedInfraModules> {
+  const entryDir = mkdtempSync(join(tmpdir(), 'sofa-web-infra-entry-'));
+  const entryFile = join(entryDir, 'combined.ts');
+  const contents = [
+    `export * as router from ${JSON.stringify(resolve('apps/web/src/router/index.ts'))};`,
+    `export * as state from ${JSON.stringify(resolve('apps/web/src/state/index.ts'))};`,
+    `export * as api from ${JSON.stringify(resolve('apps/web/src/api/index.ts'))};`,
+  ].join('\n');
+  writeFileSync(entryFile, contents, 'utf8');
+  try {
+    return await loadBundledModule({
+      entryPoint: entryFile,
+      externals,
+      stubAssets: false,
+      sourceRoot: WEB_SRC_ROOT,
+      isAllowedSourcePackage: (specifier) => externals.has(specifier),
+      guard: isCombinedInfraModules,
+      errorMessage:
+        'combined router/state/api module exports did not match expected shape',
+    });
+  } finally {
+    rmSync(entryDir, { recursive: true, force: true });
+  }
+}
+
 await test('L2 usePolling 支持串行调度、AbortController 取消、requestSeq 防乱序、hidden 暂停与静默 AbortError', async (t) => {
-  const state = await loadWebModule<StateModule>('apps/web/src/state/index.ts');
-  const { dom, mount } = withHappyDom(t, 'http://127.0.0.1:4173/');
+  const dom = mountReactDom(t, { url: 'http://127.0.0.1:4173/' });
+  const { useState, useCallback } = getReactHooks(dom.externals);
+  const state = await loadStateModule(createInfraExternals(dom.externals));
 
   let hidden = false;
   Object.defineProperty(dom.document, 'hidden', {
@@ -842,9 +903,9 @@ await test('L2 usePolling 支持串行调度、AbortController 取消、requestS
   let setKeyExternally: ((k: string) => void) | null = null;
 
   function Harness() {
-    const [key, setKey] = react.useState('k1');
+    const [key, setKey] = useState('k1');
     setKeyExternally = setKey;
-    const fetcher = react.useCallback(
+    const fetcher = useCallback(
       (signal: AbortSignal) => {
         signals.push(signal);
         return new Promise<string>((resolve, reject) => {
@@ -862,26 +923,26 @@ await test('L2 usePolling 支持串行调度、AbortController 取消、requestS
       resetOnFetcherChange: true,
     });
     latestRef.current = result;
-    return react.createElement('div', null, result.data ?? 'empty');
+    return dom.createElement('div', null, result.data ?? 'empty');
   }
 
-  mount(react.createElement(Harness));
+  dom.render(dom.createElement(Harness));
   assert.equal(signals.length, 1);
   assert.equal(signals[0]?.aborted, false);
 
   // 切换 fetcher (k1 -> k2)：旧请求应立即 abort，且旧响应即使非 AbortError 也会被 requestSeq 丢弃
-  react.act(() => {
+  dom.act(() => {
     setKeyExternally?.('k2');
   });
   assert.equal(signals[0]?.aborted, true);
   assert.equal(signals.length, 2);
 
-  await react.act(async () => {
+  await dom.act(async () => {
     resolvers[1]?.resolve('second-ok');
     await Promise.resolve();
   });
   // 模拟乱序晚到的第 1 次响应（绕过 AbortError 检验 requestSeq）
-  await react.act(async () => {
+  await dom.act(async () => {
     resolvers[0]?.resolve('stale-first');
     await Promise.resolve();
   });
@@ -889,18 +950,18 @@ await test('L2 usePolling 支持串行调度、AbortController 取消、requestS
   assert.equal(latestRef.current?.error, null);
 
   // 串行调度：等待超过 40ms 才应发出第 3 次请求
-  await react.act(async () => {
+  await dom.act(async () => {
     await new Promise((r) => setTimeout(r, 60));
   });
   assert.equal(signals.length, 3);
 
   // document.hidden = true 时中止在途请求并暂停
   hidden = true;
-  react.act(() => {
-    dom.document.dispatchEvent(new dom.Event('visibilitychange'));
+  dom.act(() => {
+    dom.document.dispatchEvent(new dom.window.Event('visibilitychange'));
   });
   assert.equal(signals[2]?.aborted, true);
-  await react.act(async () => {
+  await dom.act(async () => {
     await new Promise((r) => setTimeout(r, 70));
   });
   assert.equal(signals.length, 3);
@@ -908,11 +969,11 @@ await test('L2 usePolling 支持串行调度、AbortController 取消、requestS
 
   // 切回可见立即刷新
   hidden = false;
-  react.act(() => {
-    dom.document.dispatchEvent(new dom.Event('visibilitychange'));
+  dom.act(() => {
+    dom.document.dispatchEvent(new dom.window.Event('visibilitychange'));
   });
   assert.equal(signals.length, 4);
-  await react.act(async () => {
+  await dom.act(async () => {
     resolvers[3]?.resolve('resumed-ok');
     await Promise.resolve();
   });
@@ -920,16 +981,6 @@ await test('L2 usePolling 支持串行调度、AbortController 取消、requestS
 });
 
 await test('L2 共享状态层：非法 URL 短路、客户端筛选不重拉、自适应轮询与 503 自动恢复', async (t) => {
-  const { router, state, api } = await loadCombinedWebModules<{
-    router: RouterModule;
-    state: StateModule;
-    api: ApiModule;
-  }>({
-    router: 'apps/web/src/router/index.ts',
-    state: 'apps/web/src/state/index.ts',
-    api: 'apps/web/src/api/index.ts',
-  });
-
   const root = mkdtempSync(join(tmpdir(), 'sofa-web-state-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const dbPath = join(root, 'history.db');
@@ -951,51 +1002,68 @@ await test('L2 共享状态层：非法 URL 短路、客户端筛选不重拉、
     globalThis.fetch = originalFetch;
   });
 
-  const { mount } = withHappyDom(t, `${url}/?page=0`);
+  const dom = mountReactDom(t, { url: `${url}/?page=0` });
+  const { router, state, api } = await loadCombinedInfraModules(
+    createInfraExternals(dom.externals),
+  );
 
-  let pollingCtrl: ReturnType<StateModule['usePollingControl']> | null = null;
-  let projectsCtx: ReturnType<StateModule['useProjects']> | null = null;
-  let catalogCtx: ReturnType<StateModule['useRunCatalog']> | null = null;
-  let routerCtrl: ReturnType<RouterModule['useRouter']> | null = null;
+  const pollingCtrlRef: {
+    current: ReturnType<StateModule['usePollingControl']> | null;
+  } = { current: null };
+  const projectsCtxRef: {
+    current: ReturnType<StateModule['useProjects']> | null;
+  } = { current: null };
+  const catalogCtxRef: {
+    current: ReturnType<StateModule['useRunCatalog']> | null;
+  } = { current: null };
+  const routerCtrlRef: {
+    current: ReturnType<RouterModule['useRouter']> | null;
+  } = { current: null };
 
   function AppProbe() {
-    routerCtrl = router.useRouter();
-    pollingCtrl = state.usePollingControl();
-    projectsCtx = state.useProjects();
-    catalogCtx = state.useRunCatalog();
-    return react.createElement('div', null, 'probe');
+    routerCtrlRef.current = router.useRouter();
+    pollingCtrlRef.current = state.usePollingControl();
+    projectsCtxRef.current = state.useProjects();
+    catalogCtxRef.current = state.useRunCatalog();
+    return dom.createElement('div', null, 'probe');
   }
 
-  mount(
-    react.createElement(
+  dom.render(
+    dom.createElement(
       state.PollingProvider,
       null,
-      react.createElement(
+      dom.createElement(
         state.ProjectsProvider,
         null,
-        react.createElement(
+        dom.createElement(
           state.RunCatalogProvider,
           null,
-          react.createElement(AppProbe),
+          dom.createElement(AppProbe),
         ),
       ),
     ),
   );
 
   // 等待首轮请求完成
-  await react.act(async () => {
+  await dom.act(async () => {
     await new Promise((r) => setTimeout(r, 80));
   });
 
   // 1. 非法 URL (?page=0) 短路 /api/runs，不发请求
-  assert.ok(catalogCtx!.invalidQueryIssues.length > 0);
+  assert.ok(
+    requireCaptured(catalogCtxRef, 'catalogCtx').invalidQueryIssues.length > 0,
+  );
   assert.equal(
     requestedPaths.filter((p) => p.startsWith('/api/runs')).length,
     0,
   );
   // /api/projects 应拿到 503 unavailable
-  assert.ok(api.isApiError(projectsCtx!.error));
-  assert.equal(projectsCtx!.error.kind, 'unavailable');
+  const initialProjectsError = requireCaptured(
+    projectsCtxRef,
+    'projectsCtx',
+  ).error;
+  assert.ok(api.isApiError(initialProjectsError));
+  assert.equal(initialProjectsError.kind, 'unavailable');
 
   // 2. 创建数据库（含 1 条 running 运行），切到合法 URL 后恢复 200 且切至 1500ms live 轮询
   const history = openHistory(dbPath);
@@ -1014,36 +1082,41 @@ await test('L2 共享状态层：非法 URL 短路、客户端筛选不重拉、
     history.close();
   }
 
-  react.act(() => {
-    routerCtrl!.push('/?page=1&pageSize=25');
+  dom.act(() => {
+    requireCaptured(routerCtrlRef, 'routerCtrl').push('/?page=1&pageSize=25');
   });
-  await react.act(async () => {
+  await dom.act(async () => {
     await new Promise((r) => setTimeout(r, 80));
   });
-  react.act(() => {
-    pollingCtrl!.triggerRefresh();
+  dom.act(() => {
+    requireCaptured(pollingCtrlRef, 'pollingCtrl').triggerRefresh();
   });
-  await react.act(async () => {
+  await dom.act(async () => {
     await new Promise((r) => setTimeout(r, 80));
   });
 
-  assert.deepEqual(catalogCtx!.invalidQueryIssues, []);
-  assert.equal(catalogCtx!.error, null);
-  assert.equal(catalogCtx!.runsPage?.total, 1);
-  assert.equal(projectsCtx!.error, null);
-  assert.equal(projectsCtx!.explicitProjects.length, 1);
-  assert.ok(projectsCtx!.findProject({ kind: 'explicit', id: 'Alpha' }));
-  assert.equal(pollingCtrl!.status, 'live');
-  assert.equal(pollingCtrl!.activeIntervalMs, 1500);
+  const liveCatalog = requireCaptured(catalogCtxRef, 'catalogCtx');
+  const liveProjects = requireCaptured(projectsCtxRef, 'projectsCtx');
+  const livePolling = requireCaptured(pollingCtrlRef, 'pollingCtrl');
+  assert.deepEqual(liveCatalog.invalidQueryIssues, []);
+  assert.equal(liveCatalog.error, null);
+  assert.equal(liveCatalog.runsPage?.total, 1);
+  assert.equal(liveProjects.error, null);
+  assert.equal(liveProjects.explicitProjects.length, 1);
+  assert.ok(liveProjects.findProject({ kind: 'explicit', id: 'Alpha' }));
+  assert.equal(livePolling.status, 'live');
+  assert.equal(livePolling.activeIntervalMs, 1500);
 
   // 3. 仅改变客户端快捷筛选 (?status=running&q=live) 不触发 /api/runs 重拉
   const runsFetchCountBeforeClientFilter = requestedPaths.filter((p) =>
     p.startsWith('/api/runs'),
   ).length;
-  react.act(() => {
-    routerCtrl!.push('/?status=running&q=live');
+  dom.act(() => {
+    requireCaptured(routerCtrlRef, 'routerCtrl').push(
+      '/?status=running&q=live',
+    );
   });
-  await react.act(async () => {
+  await dom.act(async () => {
     await new Promise((r) => setTimeout(r, 50));
   });
   const runsFetchCountAfterClientFilter = requestedPaths.filter((p) =>
@@ -1068,19 +1141,279 @@ await test('L2 共享状态层：非法 URL 短路、客户端筛选不重拉、
   } finally {
     historyDone.close();
   }
-  react.act(() => {
-    pollingCtrl!.triggerRefresh();
+  dom.act(() => {
+    requireCaptured(pollingCtrlRef, 'pollingCtrl').triggerRefresh();
   });
-  await react.act(async () => {
+  await dom.act(async () => {
     await new Promise((r) => setTimeout(r, 80));
   });
-  assert.equal(pollingCtrl!.status, 'idle');
-  assert.equal(pollingCtrl!.activeIntervalMs, 10_000);
+  const idlePolling = requireCaptured(pollingCtrlRef, 'pollingCtrl');
+  assert.equal(idlePolling.status, 'idle');
+  assert.equal(idlePolling.activeIntervalMs, 10_000);
 
   // 5. 手动暂停切为 paused
-  react.act(() => {
-    pollingCtrl!.pause();
+  dom.act(() => {
+    requireCaptured(pollingCtrlRef, 'pollingCtrl').pause();
   });
-  assert.equal(pollingCtrl!.paused, true);
-  assert.equal(pollingCtrl!.status, 'paused');
+  const pausedPolling = requireCaptured(pollingCtrlRef, 'pollingCtrl');
+  assert.equal(pausedPolling.paused, true);
+  assert.equal(pausedPolling.status, 'paused');
+});
+
+await test('L1 历史 reviewer 记录缺失 report 或 report 为 null 时仍可通过契约解析', async (t) => {
+  const api = await loadApiModule();
+  const root = mkdtempSync(join(tmpdir(), 'sofa-web-legacy-reviewer-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const dbPath = join(root, 'history.db');
+  const history = openHistory(dbPath);
+  let attemptId: string;
+  try {
+    history.start({
+      runId: 'run-legacy-review',
+      executionId: 'exec-legacy-review',
+      checkout: '/repo/legacy',
+      project: 'Legacy',
+      workflow: 'review',
+      request: { version: 2, text: 'Review legacy run' },
+      config: {},
+      specification: null,
+    });
+    const stage = history.beginStage(
+      'run-legacy-review',
+      'exec-legacy-review',
+      'reviewer',
+      1,
+    );
+    attemptId = stage.attemptId;
+    history.finishStage(stage, {
+      status: 'completed',
+      result: {
+        role: 'reviewer',
+        input: 'review changes',
+        instructions: 'check standards and spec',
+        settings: { model: 'gpt-5.4' },
+        executable: 'codex',
+        version: '1.0.0',
+        threadId: 'th-legacy',
+        actual: { model: 'gpt-5.4', modelProvider: 'openai' },
+        turns: [{ reply: '{}', validationError: null }],
+        usage: { total: { totalTokens: 42 } },
+        result: {
+          role: 'reviewer',
+          summary: '存在规范与规格问题',
+          approved: false,
+          standards: {
+            summary: '缺少空值保护',
+            findings: [
+              {
+                finding: '未校验边界输入',
+                evidence: ['src/foo.ts:12'],
+                blocking: true,
+              },
+            ],
+          },
+          spec: {
+            report: null,
+            summary: '缺少重试提示',
+            findings: [
+              {
+                finding: '失败状态未提示重试',
+                evidence: ['issue #38'],
+                blocking: false,
+              },
+            ],
+          },
+        },
+        protection: { checked: true, violations: [] },
+        error: null,
+      },
+    });
+  } finally {
+    history.close();
+  }
+
+  const baseUrl = await startTestServer(t, dbPath);
+  withBaseFetch(t, baseUrl);
+
+  const ac = new AbortController();
+  const detail = await api.fetchAttemptDetail(
+    {
+      runId: api.parseRunId('run-legacy-review'),
+      attemptId: api.parseAttemptId(attemptId),
+    },
+    ac.signal,
+  );
+  const parsedDetail = api.attemptDetailResponseSchema.parse(detail);
+  const record = api.agentRecordSchema.parse(parsedDetail.attempt.result);
+
+  assert.equal(record.role, 'reviewer');
+  assert.equal(record.settings.model, 'gpt-5.4');
+  assert.equal(record.actual?.model, 'gpt-5.4');
+  assert.equal(record.actual?.modelProvider, 'openai');
+  assert.ok(record.result && record.result.role === 'reviewer');
+  assert.equal(record.result.summary, '存在规范与规格问题');
+  assert.equal(record.result.approved, false);
+  assert.equal(record.result.standards.report, '');
+  assert.equal(record.result.standards.summary, '缺少空值保护');
+  assert.deepEqual(record.result.standards.findings, [
+    {
+      finding: '未校验边界输入',
+      evidence: ['src/foo.ts:12'],
+      blocking: true,
+    },
+  ]);
+  assert.equal(record.result.spec.report, '');
+  assert.equal(record.result.spec.summary, '缺少重试提示');
+  assert.deepEqual(record.result.spec.findings, [
+    {
+      finding: '失败状态未提示重试',
+      evidence: ['issue #38'],
+      blocking: false,
+    },
+  ]);
+});
+
+await test('L2 usePolling 全局暂停后支持单次手动刷新、保持暂停态并在卸载时中止在途请求', async (t) => {
+  const dom = mountReactDom(t, { url: 'http://127.0.0.1:4173/' });
+  const { useState, useCallback } = getReactHooks(dom.externals);
+  const state = await loadStateModule(createInfraExternals(dom.externals));
+
+  let hidden = false;
+  Object.defineProperty(dom.document, 'hidden', {
+    configurable: true,
+    get: () => hidden,
+  });
+
+  const signals: AbortSignal[] = [];
+  const resolvers: Array<{
+    resolve: (v: string) => void;
+    reject: (e: unknown) => void;
+  }> = [];
+  const latestRef: {
+    current: {
+      data: string | null;
+      error: unknown;
+      loading: boolean;
+      refresh: () => void;
+    } | null;
+  } = { current: null };
+  const pollingCtrlRef: {
+    current: ReturnType<StateModule['usePollingControl']> | null;
+  } = { current: null };
+  let setMountedExternally: ((mounted: boolean) => void) | null = null;
+
+  function PollerProbe() {
+    const fetcher = useCallback((signal: AbortSignal) => {
+      signals.push(signal);
+      return new Promise<string>((resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          reject(new DOMException('Aborted', 'AbortError'));
+        });
+        resolvers.push({ resolve, reject });
+      });
+    }, []);
+    const result = state.usePolling({
+      intervalMs: 40,
+      fetcher,
+    });
+    latestRef.current = result;
+    return dom.createElement('div', null, result.data ?? 'empty');
+  }
+
+  function Harness() {
+    const [mounted, setMounted] = useState(true);
+    setMountedExternally = setMounted;
+    pollingCtrlRef.current = state.usePollingControl();
+    return mounted ? dom.createElement(PollerProbe) : null;
+  }
+
+  dom.render(
+    dom.createElement(state.PollingProvider, null, dom.createElement(Harness)),
+  );
+
+  // 首轮请求完成
+  assert.equal(signals.length, 1);
+  await dom.act(async () => {
+    resolvers[0]?.resolve('initial');
+    await Promise.resolve();
+  });
+  assert.equal(latestRef.current?.data, 'initial');
+
+  // 切入全局暂停态本身不触发额外请求，且不再调度定时轮询
+  dom.act(() => {
+    requireCaptured(pollingCtrlRef, 'pollingCtrl').pause();
+  });
+  assert.equal(requireCaptured(pollingCtrlRef, 'pollingCtrl').paused, true);
+  assert.equal(requireCaptured(pollingCtrlRef, 'pollingCtrl').status, 'paused');
+  assert.equal(signals.length, 1);
+
+  await dom.act(async () => {
+    await new Promise((r) => setTimeout(r, 70));
+  });
+  assert.equal(signals.length, 1);
+
+  // 暂停态触发顶栏全局立即刷新：发出一次请求，完成后不恢复定时轮询
+  dom.act(() => {
+    requireCaptured(pollingCtrlRef, 'pollingCtrl').triggerRefresh();
+  });
+  assert.equal(signals.length, 2);
+  assert.equal(signals[1]?.aborted, false);
+  await dom.act(async () => {
+    resolvers[1]?.resolve('manual-global');
+    await Promise.resolve();
+  });
+  assert.equal(latestRef.current?.data, 'manual-global');
+  assert.equal(latestRef.current?.loading, false);
+  assert.equal(requireCaptured(pollingCtrlRef, 'pollingCtrl').paused, true);
+  assert.equal(requireCaptured(pollingCtrlRef, 'pollingCtrl').status, 'paused');
+
+  await dom.act(async () => {
+    await new Promise((r) => setTimeout(r, 70));
+  });
+  assert.equal(signals.length, 2);
+
+  // 暂停态触发局部 refresh()：同样仅执行单次请求，完成后保持暂停
+  dom.act(() => {
+    latestRef.current?.refresh();
+  });
+  assert.equal(signals.length, 3);
+  await dom.act(async () => {
+    resolvers[2]?.resolve('manual-local');
+    await Promise.resolve();
+  });
+  assert.equal(latestRef.current?.data, 'manual-local');
+
+  await dom.act(async () => {
+    await new Promise((r) => setTimeout(r, 70));
+  });
+  assert.equal(signals.length, 3);
+
+  // 页面 hidden 时即使手动触发刷新也不发起请求；恢复可见后仍保持暂停态
+  hidden = true;
+  dom.act(() => {
+    dom.document.dispatchEvent(new dom.window.Event('visibilitychange'));
+  });
+  dom.act(() => {
+    requireCaptured(pollingCtrlRef, 'pollingCtrl').triggerRefresh();
+  });
+  assert.equal(signals.length, 3);
+
+  hidden = false;
+  dom.act(() => {
+    dom.document.dispatchEvent(new dom.window.Event('visibilitychange'));
+  });
+  assert.equal(signals.length, 3);
+
+  // 暂停态发起单次手动刷新后，在途阶段卸载组件仍中止请求
+  dom.act(() => {
+    requireCaptured(pollingCtrlRef, 'pollingCtrl').triggerRefresh();
+  });
+  assert.equal(signals.length, 4);
+  assert.equal(signals[3]?.aborted, false);
+
+  dom.act(() => {
+    setMountedExternally?.(false);
+  });
+  assert.equal(signals[3]?.aborted, true);
 });

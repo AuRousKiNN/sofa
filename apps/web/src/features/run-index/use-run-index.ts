@@ -17,15 +17,29 @@ import {
   summarizeUsage,
   truncatePathMiddle,
 } from '../../domain';
-import { DEFAULT_CLIENT_FILTER, useRouter } from '../../router';
+import { DEFAULT_CLIENT_FILTER, PAGE_SIZES, useRouter } from '../../router';
 import type { PageSize } from '../../router';
 import { useRunCatalog } from '../../state';
 import type {
   RunIndexCallbacks,
   RunIndexDiagnosticState,
+  RunIndexFilterOption,
+  RunIndexPaginationViewModel,
   RunIndexRowViewModel,
   RunIndexViewModel,
 } from './contracts';
+
+const RUN_STATUS_OPTIONS = [
+  { value: 'running', label: '运行中' },
+  { value: 'completed', label: '已完成' },
+  { value: 'interrupted', label: '已中断' },
+] as const satisfies readonly RunIndexFilterOption<RunStatus>[];
+
+const ACCEPTANCE_OPTIONS = [
+  { value: 'passed', label: '已通过' },
+  { value: 'failed', label: '未通过' },
+  { value: 'unknown', label: '未知' },
+] as const satisfies readonly RunIndexFilterOption<AcceptanceStatus>[];
 
 function toRowViewModel(run: RunSummary, href: string): RunIndexRowViewModel {
   const requestSummary = extractRequestSummary(run.request, run.specification);
@@ -137,13 +151,15 @@ export function useRunIndex(): UseRunIndexResult {
     [hrefFor],
   );
 
-  const pagination = useMemo(
-    () =>
-      buildPaginationMeta({
+  const pagination = useMemo<RunIndexPaginationViewModel>(
+    () => ({
+      ...buildPaginationMeta({
         page: runsPage?.page ?? serverFilter.page,
         pageSize: serverFilter.pageSize,
         total: runsPage?.total ?? 0,
       }),
+      pageSizeOptions: PAGE_SIZES,
+    }),
     [runsPage?.page, runsPage?.total, serverFilter.page, serverFilter.pageSize],
   );
 
@@ -304,6 +320,8 @@ export function useRunIndex(): UseRunIndexResult {
         acceptance: clientFilter.acceptance,
         workflow: clientFilter.workflow,
         q: clientFilter.q,
+        statusOptions: RUN_STATUS_OPTIONS,
+        acceptanceOptions: ACCEPTANCE_OPTIONS,
         workflowOptions,
       },
       scope: {

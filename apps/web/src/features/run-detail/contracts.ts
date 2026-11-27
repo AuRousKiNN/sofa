@@ -1,18 +1,15 @@
 import type { ReactNode } from 'react';
 import type {
-  AttemptDetail,
   AttemptId,
   ProjectKind,
   RunDetail,
   RunId,
-  StageDetail,
   StageId,
 } from '../../api';
 import type {
   DomainStatus,
   MatrixAttemptEntry,
   PaginationMeta,
-  RoundGateStageSummary,
   StageMeta,
   StatusPresentation,
   UsageSummary,
@@ -89,8 +86,6 @@ export interface StageMatrixViewModel {
   readonly columns: readonly StageMeta[];
   readonly rows: readonly StageMatrixRowViewModel[];
   readonly collapsed: boolean;
-  readonly defaultAttemptId: AttemptId | null;
-  readonly selectedAttemptId: AttemptId | null;
 }
 
 export interface RunSidebarItemViewModel {
@@ -115,7 +110,8 @@ export interface RunSidebarItemViewModel {
 export type RunSidebarPaginationViewModel = PaginationMeta<PageSize>;
 
 export interface RunSidebarViewModel {
-  readonly open: boolean;
+  readonly desktopOpen: boolean;
+  readonly mobileOpen: boolean;
   readonly q: string;
   readonly loading: boolean;
   readonly error: string | null;
@@ -125,17 +121,19 @@ export interface RunSidebarViewModel {
   readonly pagination: RunSidebarPaginationViewModel;
 }
 
+export interface RunDetailInvalidQueryViewModel {
+  readonly issues: readonly string[];
+  readonly resetHref: string;
+}
+
 export interface RunDetailViewModel {
   readonly diagnostic: RunDetailDiagnosticState;
+  readonly invalidQuery: RunDetailInvalidQueryViewModel | null;
   readonly refreshing: boolean;
   readonly runId: RunId;
   readonly selectedAttemptId: AttemptId | null;
   readonly defaultAttemptId: AttemptId | null;
   readonly detail: RunDetail | null;
-  readonly selectedStage: StageDetail | null;
-  readonly selectedAttempt: AttemptDetail | null;
-  readonly sameRoundGates: readonly RoundGateStageSummary[];
-  readonly stageAttempts: readonly MatrixAttemptEntry[];
   readonly header: RunHeaderViewModel | null;
   readonly matrix: StageMatrixViewModel | null;
   readonly sidebar: RunSidebarViewModel;
@@ -145,10 +143,11 @@ export interface RunDetailCallbacks {
   readonly onSelectAttempt: (attemptId: AttemptId) => void;
   readonly onSelectDefaultAttempt: () => void;
   readonly onToggleMatrixCollapsed: () => void;
-  readonly onToggleSidebar: () => void;
-  readonly onCloseSidebar: () => void;
+  readonly onToggleDesktopSidebar: () => void;
+  readonly onCloseMobileSidebar: () => void;
   readonly onSidebarSearchChange: (q: string) => void;
   readonly onSidebarPageChange: (page: number) => void;
+  readonly onResetInvalidQuery: () => void;
   readonly onRefresh: () => void;
 }
 

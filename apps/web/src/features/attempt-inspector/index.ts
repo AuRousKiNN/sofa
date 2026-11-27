@@ -4,6 +4,7 @@ export type {
   AttemptInspectorProps,
   AttemptInspectorViewModel,
   BuilderProtectionViolationViewModel,
+  CommandExecutionStatus,
   CommandLogsTabViewModel,
   DecomposerTaskViewModel,
   EventItemViewModel,

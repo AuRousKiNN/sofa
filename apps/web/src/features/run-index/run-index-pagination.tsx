@@ -9,21 +9,12 @@ export interface RunIndexPaginationProps {
   readonly onPageSizeChange: (pageSize: PageSize) => void;
 }
 
-const PAGE_SIZE_OPTIONS: readonly PageSize[] = [10, 25, 50, 100];
-
-function parsePageSize(value: string): PageSize | null {
-  switch (value) {
-    case '10':
-      return 10;
-    case '25':
-      return 25;
-    case '50':
-      return 50;
-    case '100':
-      return 100;
-    default:
-      return null;
-  }
+function parsePageSize(
+  value: string,
+  options: readonly PageSize[],
+): PageSize | null {
+  const numeric = Number(value);
+  return options.find((size) => size === numeric) ?? null;
 }
 
 /**
@@ -67,14 +58,17 @@ export function RunIndexPagination({
             aria-label="每页条数"
             value={String(pagination.pageSize)}
             onChange={(event) => {
-              const nextSize = parsePageSize(event.target.value);
+              const nextSize = parsePageSize(
+                event.target.value,
+                pagination.pageSizeOptions,
+              );
               if (nextSize !== null) {
                 onPageSizeChange(nextSize);
               }
             }}
             className="h-7 rounded-sm border border-border-default bg-surface px-2 text-table text-ink-primary tabular-nums focus:border-accent focus:outline-none"
           >
-            {PAGE_SIZE_OPTIONS.map((size) => (
+            {pagination.pageSizeOptions.map((size) => (
               <option key={size} value={String(size)}>
                 {size} 条
               </option>
