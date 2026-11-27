@@ -12,6 +12,34 @@ export default defineConfig(({ mode }) => {
       outDir: '../../dist/web',
       emptyOutDir: true,
       assetsInlineLimit: 0,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor-react',
+                test: /node_modules\/(?:react|react-dom|scheduler)\//,
+                priority: 30,
+              },
+              {
+                name: 'vendor-markdown',
+                test: /node_modules\/(?:react-markdown|remark-[^/]+|rehype-[^/]+|unified|micromark[^/]*|mdast-[^/]+|hast-[^/]+|unist-[^/]+|vfile[^/]*|property-information|html-url-attributes|devlop|bail|trough|is-plain-obj|comma-separated-tokens|space-separated-tokens|ccount|escape-string-regexp|markdown-table|decode-named-character-reference|character-entities[^/]*|trim-lines|estree-[^/]+|zwitch|longest-streak)\//,
+                priority: 25,
+              },
+              {
+                name: 'vendor-icons',
+                test: /node_modules\/lucide-react\//,
+                priority: 20,
+              },
+              {
+                name: 'vendor-zod',
+                test: /node_modules\/zod\//,
+                priority: 15,
+              },
+            ],
+          },
+        },
+      },
     },
     server: {
       proxy: {

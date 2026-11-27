@@ -112,3 +112,75 @@ await test('checkFrontend 拦截分层逆向导入、跨特性域横向导入与
     '应拦截导入未登记分层目录',
   );
 });
+
+await test('checkFrontend 拦截 domain 嵌套目录的外部依赖、DOM 全局引用与 .tsx 文件，同时放行纯领域代码', (t) => {
+  const root = createTempFrontend(t, {
+    'api/schemas.ts': `export type RunSummary = { id: string; document: string };\n`,
+    'domain/nested/pure.ts': [
+      `import type { RunSummary } from '../../api/schemas';`,
+      `export interface SafeShape {`,
+      `  readonly document: string;`,
+      `  readonly node: Node | null;`,
+      `}`,
+      `export type ElementRef = Element | null;`,
+      `export function formatSafe(run: RunSummary, location: string): { document: string; location: string } {`,
+      `  const history = run.id;`,
+      `  return { document: run.document, location: \`\${location}:\${history}\` };`,
+      `}`,
+      ``,
+    ].join('\n'),
+    'domain/nested/impure.ts': [
+      `import { useState } from 'react';`,
+      `export function readDom() {`,
+      `  const title = document.title;`,
+      `  const win = globalThis.window;`,
+      `  return { useState, title, win };`,
+      `}`,
+      ``,
+    ].join('\n'),
+    'domain/nested/view.tsx': `export const View = () => <div />;\n`,
+  });
+
+  const diagnostics = checkFrontend(root);
+  const pureDiagnostics = diagnostics.filter((d) =>
+    d.file.endsWith('domain/nested/pure.ts'),
+  );
+  assert.deepEqual(
+    pureDiagnostics,
+    [],
+    '正常 domain 嵌套代码（含 import type 自 api、属性访问、字面量 key、类型注解与局部变量）应完全放行',
+  );
+
+  const impureDiagnostics = diagnostics.filter((d) =>
+    d.file.endsWith('domain/nested/impure.ts'),
+  );
+  assert.ok(
+    impureDiagnostics.some(
+      (d) => d.code === 'frontend-layer' && d.message.includes('react'),
+    ),
+    '应拦截 domain 嵌套目录导入 react',
+  );
+  assert.ok(
+    impureDiagnostics.some(
+      (d) => d.code === 'frontend-layer' && d.message.includes('document'),
+    ),
+    '应拦截 domain 嵌套目录读取 document.title',
+  );
+  assert.ok(
+    impureDiagnostics.some(
+      (d) =>
+        d.code === 'frontend-layer' && d.message.includes('globalThis.window'),
+    ),
+    '应拦截 domain 嵌套目录读取 globalThis.window',
+  );
+
+  assert.ok(
+    diagnostics.some(
+      (d) =>
+        d.code === 'frontend-layer' &&
+        d.file.endsWith('domain/nested/view.tsx') &&
+        d.message.includes('.tsx'),
+    ),
+    '应拦截 domain 嵌套目录出现 .tsx 文件',
+  );
+});

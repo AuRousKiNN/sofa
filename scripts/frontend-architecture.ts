@@ -13,6 +13,34 @@ const ALLOWED_EXTERNAL_DEPENDENCIES = new Set<string>([
   '@fontsource-variable/jetbrains-mono',
 ]);
 
+const FORBIDDEN_DOMAIN_DOM_GLOBALS = new Set<string>([
+  'window',
+  'document',
+  'navigator',
+  'location',
+  'history',
+  'localStorage',
+  'sessionStorage',
+  'HTMLElement',
+  'HTMLInputElement',
+  'HTMLSelectElement',
+  'HTMLTextAreaElement',
+  'HTMLAnchorElement',
+  'HTMLButtonElement',
+  'Element',
+  'SVGElement',
+  'Node',
+  'Document',
+  'Window',
+  'DOMParser',
+  'CustomEvent',
+  'Event',
+  'MouseEvent',
+  'KeyboardEvent',
+  'InputEvent',
+  'PopStateEvent',
+]);
+
 type FrontendDiagnosticCode =
   'frontend-boundary' | 'frontend-layer' | 'frontend-cycle';
 
@@ -192,6 +220,272 @@ function checkLayerViolation(options: {
   }
 }
 
+function collectBindingNames(name: ts.BindingName, names: Set<string>): void {
+  if (ts.isIdentifier(name)) {
+    names.add(name.text);
+    return;
+  }
+  for (const element of name.elements) {
+    if (ts.isBindingElement(element)) {
+      collectBindingNames(element.name, names);
+    }
+  }
+}
+
+function collectStatementDeclarations(
+  statements: readonly ts.Statement[],
+  names: Set<string>,
+): void {
+  for (const statement of statements) {
+    if (ts.isVariableStatement(statement)) {
+      for (const declaration of statement.declarationList.declarations) {
+        collectBindingNames(declaration.name, names);
+      }
+    } else if (
+      (ts.isFunctionDeclaration(statement) ||
+        ts.isClassDeclaration(statement) ||
+        ts.isEnumDeclaration(statement)) &&
+      statement.name
+    ) {
+      names.add(statement.name.text);
+    } else if (ts.isImportDeclaration(statement) && statement.importClause) {
+      const clause = statement.importClause;
+      if (clause.name) names.add(clause.name.text);
+      if (clause.namedBindings) {
+        if (ts.isNamespaceImport(clause.namedBindings)) {
+          names.add(clause.namedBindings.name.text);
+        } else {
+          for (const element of clause.namedBindings.elements) {
+            names.add(element.name.text);
+          }
+        }
+      }
+    }
+  }
+}
+
+function isInsideTypeContext(node: ts.Node): boolean {
+  let current: ts.Node | undefined = node.parent;
+  while (current !== undefined) {
+    if (
+      ts.isTypeNode(current) ||
+      ts.isInterfaceDeclaration(current) ||
+      ts.isTypeAliasDeclaration(current) ||
+      ts.isTypeParameterDeclaration(current)
+    ) {
+      return true;
+    }
+    current = current.parent;
+  }
+  return false;
+}
+
+function isNonValueIdentifier(node: ts.Identifier): boolean {
+  const parent = node.parent;
+  if (ts.isPropertyAccessExpression(parent) && parent.name === node) {
+    return true;
+  }
+  if (ts.isQualifiedName(parent) && parent.right === node) {
+    return true;
+  }
+  if (
+    (ts.isPropertyAssignment(parent) ||
+      ts.isPropertySignature(parent) ||
+      ts.isPropertyDeclaration(parent) ||
+      ts.isMethodDeclaration(parent) ||
+      ts.isMethodSignature(parent) ||
+      ts.isGetAccessorDeclaration(parent) ||
+      ts.isSetAccessorDeclaration(parent) ||
+      ts.isEnumMember(parent)) &&
+    parent.name === node
+  ) {
+    return true;
+  }
+  if (
+    (ts.isVariableDeclaration(parent) ||
+      ts.isParameter(parent) ||
+      ts.isFunctionDeclaration(parent) ||
+      ts.isFunctionExpression(parent) ||
+      ts.isClassDeclaration(parent) ||
+      ts.isClassExpression(parent) ||
+      ts.isInterfaceDeclaration(parent) ||
+      ts.isTypeAliasDeclaration(parent) ||
+      ts.isEnumDeclaration(parent) ||
+      ts.isModuleDeclaration(parent) ||
+      ts.isTypeParameterDeclaration(parent)) &&
+    parent.name === node
+  ) {
+    return true;
+  }
+  if (
+    ts.isBindingElement(parent) &&
+    (parent.name === node || parent.propertyName === node)
+  ) {
+    return true;
+  }
+  if (
+    ts.isImportClause(parent) ||
+    ts.isImportSpecifier(parent) ||
+    ts.isNamespaceImport(parent) ||
+    ts.isExportSpecifier(parent)
+  ) {
+    return true;
+  }
+  if (
+    (ts.isLabeledStatement(parent) || ts.isBreakOrContinueStatement(parent)) &&
+    parent.label === node
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isDeclaredInScope(
+  scopeStack: readonly ReadonlySet<string>[],
+  name: string,
+): boolean {
+  for (let index = scopeStack.length - 1; index >= 0; index -= 1) {
+    if (scopeStack[index]?.has(name)) return true;
+  }
+  return false;
+}
+
+function checkDomainDomGlobals(options: {
+  readonly source: ts.SourceFile;
+  readonly report: (
+    code: FrontendDiagnosticCode,
+    node: ts.Node,
+    message: string,
+  ) => void;
+}): void {
+  const { source, report } = options;
+  const scopeStack: Set<string>[] = [];
+
+  function withScope(names: Set<string>, fn: () => void): void {
+    scopeStack.push(names);
+    fn();
+    scopeStack.pop();
+  }
+
+  function visitNode(node: ts.Node): void {
+    if (ts.isSourceFile(node)) {
+      const scope = new Set<string>();
+      collectStatementDeclarations(node.statements, scope);
+      withScope(scope, () => {
+        ts.forEachChild(node, visitNode);
+      });
+      return;
+    }
+
+    if (ts.isBlock(node) || ts.isModuleBlock(node)) {
+      const scope = new Set<string>();
+      collectStatementDeclarations(node.statements, scope);
+      withScope(scope, () => {
+        ts.forEachChild(node, visitNode);
+      });
+      return;
+    }
+
+    if (
+      ts.isFunctionDeclaration(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isArrowFunction(node) ||
+      ts.isMethodDeclaration(node) ||
+      ts.isConstructorDeclaration(node) ||
+      ts.isGetAccessorDeclaration(node) ||
+      ts.isSetAccessorDeclaration(node)
+    ) {
+      const scope = new Set<string>();
+      if (
+        (ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node)) &&
+        node.name
+      ) {
+        scope.add(node.name.text);
+      }
+      for (const parameter of node.parameters) {
+        collectBindingNames(parameter.name, scope);
+      }
+      withScope(scope, () => {
+        ts.forEachChild(node, visitNode);
+      });
+      return;
+    }
+
+    if (
+      ts.isForStatement(node) ||
+      ts.isForInStatement(node) ||
+      ts.isForOfStatement(node)
+    ) {
+      const scope = new Set<string>();
+      if (node.initializer && ts.isVariableDeclarationList(node.initializer)) {
+        for (const declaration of node.initializer.declarations) {
+          collectBindingNames(declaration.name, scope);
+        }
+      }
+      withScope(scope, () => {
+        ts.forEachChild(node, visitNode);
+      });
+      return;
+    }
+
+    if (ts.isCatchClause(node)) {
+      const scope = new Set<string>();
+      if (node.variableDeclaration) {
+        collectBindingNames(node.variableDeclaration.name, scope);
+      }
+      withScope(scope, () => {
+        ts.forEachChild(node, visitNode);
+      });
+      return;
+    }
+
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'globalThis' &&
+      FORBIDDEN_DOMAIN_DOM_GLOBALS.has(node.name.text) &&
+      !isDeclaredInScope(scopeStack, 'globalThis') &&
+      !isInsideTypeContext(node)
+    ) {
+      report(
+        'frontend-layer',
+        node,
+        `领域层 domain/ 禁止引用浏览器 DOM 全局对象：globalThis.${node.name.text}`,
+      );
+    } else if (
+      ts.isElementAccessExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'globalThis' &&
+      ts.isStringLiteralLike(node.argumentExpression) &&
+      FORBIDDEN_DOMAIN_DOM_GLOBALS.has(node.argumentExpression.text) &&
+      !isDeclaredInScope(scopeStack, 'globalThis') &&
+      !isInsideTypeContext(node)
+    ) {
+      report(
+        'frontend-layer',
+        node,
+        `领域层 domain/ 禁止引用浏览器 DOM 全局对象：globalThis.${node.argumentExpression.text}`,
+      );
+    } else if (
+      ts.isIdentifier(node) &&
+      FORBIDDEN_DOMAIN_DOM_GLOBALS.has(node.text) &&
+      !isNonValueIdentifier(node) &&
+      !isInsideTypeContext(node) &&
+      !isDeclaredInScope(scopeStack, node.text)
+    ) {
+      report(
+        'frontend-layer',
+        node,
+        `领域层 domain/ 禁止引用浏览器 DOM 全局对象：${node.text}`,
+      );
+    }
+
+    ts.forEachChild(node, visitNode);
+  }
+
+  visitNode(source);
+}
+
 function resolveRelativeTarget(options: {
   readonly fromFile: string;
   readonly specifier: string;
@@ -241,6 +535,10 @@ export function checkFrontend(root: string): ArchitectureDiagnostic[] {
           source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
         message,
       });
+    }
+
+    if (fromLayer.kind === 'domain' && filePath.endsWith('.tsx')) {
+      report('frontend-layer', source, '领域层 domain/ 禁止包含 .tsx 文件');
     }
 
     function visit(node: ts.Node): void {
@@ -294,6 +592,12 @@ export function checkFrontend(root: string): ArchitectureDiagnostic[] {
           }
         } else if (!isAllowedExternalDependency(name)) {
           report('frontend-boundary', node, `未声明的浏览器依赖：${name}`);
+        } else if (fromLayer.kind === 'domain') {
+          report(
+            'frontend-layer',
+            node,
+            `领域层 domain/ 禁止导入外部依赖：${name}`,
+          );
         }
       }
 
@@ -301,6 +605,9 @@ export function checkFrontend(root: string): ArchitectureDiagnostic[] {
     }
 
     visit(source);
+    if (fromLayer.kind === 'domain') {
+      checkDomainDomGlobals({ source, report });
+    }
   }
 
   const visited = new Set<string>();

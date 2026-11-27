@@ -28,4 +28,10 @@ History 的 `projects()` 从运行快照按保存的项目字段与路径汇总�
 
 页面侧栏按项目汇总导航，不展开该项目下所有工作区/工作树路径（大多数工作树为一次性创建，侧栏逐条展示会随运行增多而堆积）。项目链接清除先前工作区筛选；显式标识原样显示，隐式项目同时展示完整路径以区分同名目录。切换范围重建运行列表以重置分页并取消旧请求，运行、尝试和返回列表的链接仍保留 URL 中的 `project` 与 `checkout` 范围；直接访问仅携带 `checkout` 的旧书签时侧栏显示“路径历史”，与 CLI 的路径历史一致。
 
-影响范围为 History 查询、Web 参数解析与项目导航，不改变数据库模型、运行创建、恢复、配置或独占行为。模块级灰盒测试核对项目、计数、筛选后的运行 ID 与路径历史链接。
+## React 观测端与导航测试夹具
+
+前端观测端采用 React 19 + Tailwind CSS（`apps/web/src/`），页面与项目导航集成测试使用 React + `happy-dom` 无头挂载夹具（`scripts/fixtures/web-app.ts`）。测试夹具使用 `esbuild` 在内存中将真实前端根组件（`apps/web/src/app.tsx`）打包为 CommonJS 产物（样式与字体转为空模块、图片转为确定性占位路径），强制校验源码裸包导入仅限登记白名单，通过 `happy-dom` 独立窗口与真实 `react-dom/client` 挂载，并将 `fetch` 转发至 Web Module 启动的真实本地 HTTP 服务，不替换内部模块、不写临时文件。
+
+选择真实 `react-dom/client` 与 `happy-dom` DOM、事件和历史环境，以覆盖真实组件树、表单、标签页交互及 URL 导航，同时保持无头、确定性、零内部模块 mock 与依赖静态可检查的测试契约。
+
+影响范围限于前端观测端源码（`apps/web/src/`）及无头页面/项目导航测试夹具与用例（`scripts/fixtures/web-app.ts`、`scripts/project-navigation.test.ts` 等），不改变 History 查询合同、Web API 参数解析、数据库模型、运行创建、恢复、配置或独占行为。
