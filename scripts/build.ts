@@ -50,3 +50,17 @@ bundle(join(root, 'dist/main.js'), 'main.js');
 bundle(join(root, 'dist/background-main.js'), 'background-main.js');
 bundle(join(root, 'dist/modules/background/supervisor.js'), 'supervisor.js');
 rmSync(temporaryRoot, { recursive: true, force: true });
+
+const frontend = spawnSync(
+  process.execPath,
+  [
+    join(root, 'node_modules/vite/bin/vite.js'),
+    'build',
+    '--config',
+    'apps/web/vite.config.ts',
+  ],
+  { cwd: root, stdio: 'inherit' },
+);
+if (frontend.error) throw frontend.error;
+if (frontend.status !== 0)
+  throw new Error(`前端构建失败：${frontend.status ?? frontend.signal}`);
