@@ -1,9 +1,13 @@
+import { checkFrontend } from './frontend-architecture.js';
 import { fileURLToPath } from 'node:url';
 import { checkArchitecture } from './architecture.js';
 
 try {
   const diagnostics = checkArchitecture(
     fileURLToPath(new URL('../', import.meta.url)),
+  );
+  diagnostics.push(
+    ...checkFrontend(fileURLToPath(new URL('../', import.meta.url))),
   );
   for (const diagnostic of diagnostics) {
     console.error(

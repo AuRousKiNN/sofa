@@ -64,3 +64,22 @@ export type {
 } from './use-command-logs';
 
 export { useAttemptInspector } from './use-attempt-inspector';
+
+export { AttemptInspector } from './attempt-inspector';
+export {
+  InspectorHeader,
+  MatrixCollapseToggle,
+  PinnedErrorBanner,
+  type InspectorHeaderProps,
+  type MatrixCollapseToggleProps,
+  type PinnedErrorBannerProps,
+} from './inspector-header';
+export { InspectorTabs, type InspectorTabsProps } from './inspector-tabs';
+export { OutputTabView, type OutputTabViewProps } from './output-tab';
+export { EventsTabView, type EventsTabViewProps } from './events-tab';
+export { ModelTabView, type ModelTabViewProps } from './model-tab';
+export {
+  CommandLogsTabView,
+  type CommandLogsTabViewProps,
+} from './command-logs-tab';
+export { RawJsonTabView, type RawJsonTabViewProps } from './raw-json-tab';
