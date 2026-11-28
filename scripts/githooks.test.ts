@@ -216,11 +216,11 @@ await test('pre-commit 在静态检查失败时阻断提交并提示修复命令
 
   const commitRes = ctx.runGit(['commit', '-m', 'lint fails'], {
     FAKE_PNPM_EXIT: '0',
-    FAKE_PNPM_FAIL_MATCH: 'run lint',
+    FAKE_PNPM_FAIL_MATCH: 'run check:static',
   });
   assert.notEqual(commitRes.status, 0);
   assert.match(commitRes.stderr, /pnpm run format && pnpm run lint:fix/);
-  assert.deepEqual(ctx.readPnpmCalls(), ['run typecheck', 'run lint']);
+  assert.deepEqual(ctx.readPnpmCalls(), ['run check:static']);
 
   const countRes = ctx.runGit(['rev-list', '--count', 'HEAD']);
   assert.equal(countRes.stdout.trim(), '1');
@@ -237,11 +237,7 @@ await test('pre-commit 在静态检查全部通过时放行提交', (t) => {
     FAKE_PNPM_EXIT: '0',
   });
   assert.equal(commitRes.status, 0, commitRes.stderr);
-  assert.deepEqual(ctx.readPnpmCalls(), [
-    'run typecheck',
-    'run lint',
-    'run format:check',
-  ]);
+  assert.deepEqual(ctx.readPnpmCalls(), ['run check:static']);
 
   const countRes = ctx.runGit(['rev-list', '--count', 'HEAD']);
   assert.equal(countRes.stdout.trim(), '2');

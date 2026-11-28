@@ -15,7 +15,7 @@ if ! command -v pnpm >/dev/null 2>&1; then
 fi
 
 status=0
-(pnpm run typecheck && pnpm run lint && pnpm run format:check) || status=$?
+pnpm run check:static || status=$?
 if [[ "$status" -ne 0 ]]; then
   echo "[pre-commit] 静态门禁失败，请修复问题后再提交。修复指引：pnpm run format && pnpm run lint:fix" >&2
   exit "$status"
