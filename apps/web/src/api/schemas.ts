@@ -336,7 +336,7 @@ export const commandResultSchema = z.object({
   error: z.string().nullable(),
   cleanupErrors: z.array(z.string()),
   outputComplete: z.boolean(),
-  exitObserved: z.boolean(),
+  exitObserved: z.boolean().optional(),
 });
 export type CommandResult = z.infer<typeof commandResultSchema>;
 

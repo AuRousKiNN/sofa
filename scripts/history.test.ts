@@ -122,7 +122,7 @@ function object(value: unknown): Record<string, unknown> {
     value !== null && typeof value === 'object' && !Array.isArray(value),
     `应为对象：${String(value)}`,
   );
-  return value as Record<string, unknown>;
+  return Object.fromEntries(Object.entries(value));
 }
 
 function array(value: unknown): unknown[] {

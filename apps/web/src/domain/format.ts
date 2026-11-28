@@ -1,4 +1,4 @@
-import type { TokenUsageCounts } from '../api/schemas';
+import type { TokenUsageCounts } from '../api';
 
 /** 缺失统计或状态的显式中文兜底，绝不伪造为 0。 */
 export const EXPLICIT_UNKNOWN = '未知';

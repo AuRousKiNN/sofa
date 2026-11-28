@@ -4,11 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { compileFunction } from 'node:vm';
 import { openHistory } from '../dist/modules/history/index.js';
 import { serveHistory } from '../dist/modules/web/index.js';
 import { bundleHeadlessModule, mountWebApp } from './fixtures/web-app.ts';
 import type { FetchInterceptor } from './fixtures/web-app.ts';
+import {
+  evaluateBundledModule,
+  isRecord,
+} from './fixtures/web-test-harness.ts';
 
 type HistoryStore = ReturnType<typeof openHistory>;
 
@@ -223,22 +226,10 @@ function makeAgentRecord(options: {
   };
 }
 
-function evaluateBundledExports(
-  bundleText: string,
-  requireStub: (specifier: string) => unknown,
-): unknown {
-  const compiledEvaluator = compileFunction(bundleText, [
-    'require',
-    'module',
-    'exports',
-  ]);
-  const moduleRecord: { exports: unknown } = { exports: {} };
-  Reflect.apply(compiledEvaluator, undefined, [
-    requireStub,
-    moduleRecord,
-    moduleRecord.exports,
-  ]);
-  return moduleRecord.exports;
+function isAssetModuleExports(
+  value: unknown,
+): value is { readonly resolvedLogo: string } {
+  return isRecord(value) && typeof value.resolvedLogo === 'string';
 }
 
 await test('无头挂载夹具与根组件边界行为：样式/字体转空模块、图片转占位路径、拒绝未声明外部依赖，且 App 导入无 DOM 挂载副作用', async (t) => {
@@ -263,8 +254,13 @@ await test('无头挂载夹具与根组件边界行为：样式/字体转空模�
     entryPoint: assetEntry,
     sourceRoot: fixtureRoot,
   });
-  const assetExports = evaluateBundledExports(assetBundle, (specifier) => {
-    assert.fail(`样式、字体与图片不应触发运行时 require: ${specifier}`);
+  const assetExports = evaluateBundledModule({
+    bundleText: assetBundle,
+    resolveExternal: (specifier) => {
+      assert.fail(`样式、字体与图片不应触发运行时 require: ${specifier}`);
+    },
+    guard: isAssetModuleExports,
+    errorMessage: 'assets-entry 应导出字符串 resolvedLogo',
   });
   assert.deepEqual(assetExports, { resolvedLogo: '/__test_asset__/logo.png' });
 

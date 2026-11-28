@@ -57,10 +57,17 @@ else if (mode === 'other-repo') {
   if (mode === 'copy-fail') rmSync('sofa.json');
   if (mode === 'wrong-project') {
     const file = join(path, 'sofa.json');
-    const config = JSON.parse(readFileSync(file, 'utf8')) as Record<
-      string,
-      unknown
-    >;
+    const parsedConfig: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (
+      typeof parsedConfig !== 'object' ||
+      parsedConfig === null ||
+      Array.isArray(parsedConfig)
+    ) {
+      throw new Error('sofa.json 必须为 JSON 对象');
+    }
+    const config: Record<string, unknown> = Object.fromEntries(
+      Object.entries(parsedConfig),
+    );
     config.project = '另一个项目';
     writeFileSync(file, JSON.stringify(config));
   }

@@ -144,8 +144,11 @@ interface ShapingModule {
         kind: 'quality';
         passed: boolean | null;
         checks: Array<{
-          passed: boolean;
+          passed: boolean | null;
+          statusTone: string;
+          statusLabel: string;
           exitCode: number | null;
+          exitObserved: boolean;
           commandId: string | null;
         }>;
       }
@@ -660,6 +663,61 @@ await test('Seam 1 (Output & Header & Error & Model shaping): 覆盖全部角色
               exitObserved: true,
             },
           },
+          {
+            // ADR-0005 回归：缺失 item.passed 且 exitObserved === false（即使 exitCode === 0）必须为 unknown
+            name: 'unobserved-false-zero',
+            result: {
+              status: 'exited',
+              pid: 2,
+              exitCode: 0,
+              signal: null,
+              error: null,
+              cleanupErrors: [],
+              outputComplete: true,
+              exitObserved: false,
+            },
+          },
+          {
+            // ADR-0005 回归：缺失 item.passed 且 exitObserved 缺失（即使 exitCode === 0）必须为 unknown
+            name: 'unobserved-missing-zero',
+            result: {
+              status: 'exited',
+              pid: 3,
+              exitCode: 0,
+              signal: null,
+              error: null,
+              cleanupErrors: [],
+              outputComplete: true,
+            },
+          },
+          {
+            // ADR-0005 回归：缺失 item.passed 且 exitObserved === true 且 exitCode === 0 && signal === null 判定 passed
+            name: 'observed-zero-pass',
+            result: {
+              status: 'exited',
+              pid: 4,
+              exitCode: 0,
+              signal: null,
+              error: null,
+              cleanupErrors: [],
+              outputComplete: true,
+              exitObserved: true,
+            },
+          },
+          {
+            // ADR-0005 回归：缺失 item.passed 且 exitObserved === true 但被信号终止时判定 failed
+            name: 'observed-signal-fail',
+            result: {
+              status: 'failed',
+              pid: 5,
+              exitCode: 0,
+              signal: 'SIGTERM',
+              error: 'terminated',
+              cleanupErrors: [],
+              outputComplete: true,
+              exitObserved: true,
+            },
+          },
         ],
       },
     },
@@ -680,6 +738,20 @@ await test('Seam 1 (Output & Header & Error & Model shaping): 覆盖全部角色
   assert.equal(qOutput.checks[0]?.commandId, 'cmd-lint');
   assert.equal(qOutput.checks[1]?.commandId, null);
   assert.equal(qOutput.checks[2]?.commandId, null);
+  assert.equal(qOutput.checks[3]?.passed, null);
+  assert.equal(qOutput.checks[3]?.statusTone, 'neutral');
+  assert.equal(qOutput.checks[3]?.statusLabel, '未知');
+  assert.equal(qOutput.checks[3]?.exitObserved, false);
+  assert.equal(qOutput.checks[4]?.passed, null);
+  assert.equal(qOutput.checks[4]?.statusTone, 'neutral');
+  assert.equal(qOutput.checks[4]?.statusLabel, '未知');
+  assert.equal(qOutput.checks[4]?.exitObserved, false);
+  assert.equal(qOutput.checks[5]?.passed, true);
+  assert.equal(qOutput.checks[5]?.statusTone, 'success');
+  assert.equal(qOutput.checks[5]?.statusLabel, '通过');
+  assert.equal(qOutput.checks[6]?.passed, false);
+  assert.equal(qOutput.checks[6]?.statusTone, 'danger');
+  assert.equal(qOutput.checks[6]?.statusLabel, '失败');
 
   // 3. Running empty 与 Unknown result 兜底（非角色运行中阶段无事件时不可跳转事件流）
   const runningEmptyDetail = {

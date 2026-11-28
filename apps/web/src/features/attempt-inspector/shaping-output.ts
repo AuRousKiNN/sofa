@@ -202,8 +202,11 @@ function shapeOutputResult({
         const passed =
           typeof item.passed === 'boolean'
             ? item.passed
-            : item.result.exitCode === 0 && item.result.exitObserved !== false;
-        const checkStatus = passed ? 'passed' : 'failed';
+            : item.result.exitObserved === true
+              ? item.result.exitCode === 0 && item.result.signal === null
+              : null;
+        const checkStatus =
+          passed === true ? 'passed' : passed === false ? 'failed' : 'unknown';
         return {
           name: item.name,
           passed,
@@ -211,7 +214,7 @@ function shapeOutputResult({
           statusTone: getStatusTone(checkStatus),
           statusLabel: getStatusLabel(checkStatus),
           exitCode: item.result.exitCode,
-          exitObserved: item.result.exitObserved,
+          exitObserved: item.result.exitObserved === true,
           outputComplete: item.result.outputComplete,
           error: nonEmptyString(item.result.error),
           commandId: resolveQualityCommandId(item, attempt.commands),

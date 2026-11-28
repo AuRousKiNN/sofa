@@ -127,9 +127,11 @@ export interface InstallHappyDomOptions {
   readonly enableReactAct?: boolean | undefined;
 }
 
+export type HappyDomWindow = Window;
+
 export interface HappyDomSession {
-  readonly window: Window;
-  readonly document: Window['document'];
+  readonly window: HappyDomWindow;
+  readonly document: HappyDomWindow['document'];
   readonly restore: () => Promise<void>;
 }
 

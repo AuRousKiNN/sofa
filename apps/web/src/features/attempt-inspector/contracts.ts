@@ -140,7 +140,7 @@ export interface ScoutFindingViewModel {
 
 export interface QualityCheckViewModel {
   readonly name: string;
-  readonly passed: boolean;
+  readonly passed: boolean | null;
   readonly status: string;
   readonly statusTone: SemanticTone;
   readonly statusLabel: string;

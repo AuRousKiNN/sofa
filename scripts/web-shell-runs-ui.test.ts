@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
-import type { Window } from 'happy-dom';
 import type * as React from 'react';
 import {
   isRecord,
   loadBundledModule,
   mountReactDom,
 } from './fixtures/web-test-harness.ts';
+import type { HappyDomWindow } from './fixtures/web-test-harness.ts';
 
 type DispatchableElement = {
   dispatchEvent(event: unknown): boolean;
@@ -35,7 +35,7 @@ function isRunDetailViewModule(
 }
 
 function setInputValue(
-  win: Window,
+  win: HappyDomWindow,
   input: DispatchableElement,
   value: string,
 ): void {
@@ -51,7 +51,7 @@ function setInputValue(
 }
 
 function setSelectValue(
-  win: Window,
+  win: HappyDomWindow,
   select: DispatchableElement,
   value: string,
 ): void {
@@ -1126,7 +1126,7 @@ await test('RunDetailView renders collapsible sidebar with pinned current item, 
   assert.ok(events.includes('reset-invalid-query'));
 });
 
-await test('Pure presentation view sources enforce Props-driven boundaries, zero hardcoded hex colors, and no cross-feature imports', () => {
+await test('Pure presentation view sources enforce zero hardcoded hex colors, no dangerouslySetInnerHTML, and no direct fetch() calls', () => {
   const viewFiles = [
     'apps/web/src/features/shell/project-switcher.tsx',
     'apps/web/src/features/shell/polling-pill.tsx',
@@ -1152,16 +1152,6 @@ await test('Pure presentation view sources enforce Props-driven boundaries, zero
       source,
       /dangerouslySetInnerHTML/,
       `dangerouslySetInnerHTML found in ${relPath}`,
-    );
-    assert.doesNotMatch(
-      source,
-      /^\s*import\s+(?!type\b).*from\s+['"]\.\.\/\.\.\/(state|api|router)/m,
-      `forbidden runtime api/state/router import found in ${relPath}`,
-    );
-    assert.doesNotMatch(
-      source,
-      /from\s+['"]\.\.\/(shell|run-index|run-detail|attempt-inspector)/,
-      `forbidden cross-feature import found in ${relPath}`,
     );
     assert.doesNotMatch(
       source,

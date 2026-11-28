@@ -1,4 +1,4 @@
-import type { AcceptanceStatus, RunStatus, RunSummary } from '../api/schemas';
+import type { AcceptanceStatus, RunStatus, RunSummary } from '../api';
 import { extractRequestSummary } from './format';
 
 export interface RunQuickFilter {

@@ -76,9 +76,9 @@ export function QualityOutputCard({
                 key={`${idx}-${check.name}`}
                 className={cn(
                   'rounded-md border p-3 text-table',
-                  check.passed
-                    ? 'border-border-subtle bg-surface'
-                    : 'border-danger-border border-l-[3px] border-l-danger-solid bg-danger-bg/30',
+                  check.passed === false
+                    ? 'border-danger-border border-l-[3px] border-l-danger-solid bg-danger-bg/30'
+                    : 'border-border-subtle bg-surface',
                 )}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">

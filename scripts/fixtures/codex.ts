@@ -34,10 +34,236 @@ interface Step {
     Record<string, { result?: unknown; error?: unknown }>
   >;
 }
+interface CodexMessageParams {
+  itemsView?: string;
+  cursor?: string;
+  parentThreadId?: string;
+  archived?: boolean;
+  sourceKinds?: string[];
+  modelProviders?: string[];
+  capabilities?: { experimentalApi?: boolean };
+  serviceTier?: string;
+  threadId?: string;
+  config?: Record<string, unknown>;
+  developerInstructions?: string;
+  sandbox?: string;
+  permissions?: string;
+  approvalPolicy?: string;
+  approvalsReviewer?: string;
+  input?: { text: string }[];
+}
+
+interface CodexMessage {
+  id?: number;
+  method: string;
+  params: CodexMessageParams;
+  rawParams: Record<string, unknown>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((item) => typeof item === 'string')
+  );
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return (
+    isRecord(value) &&
+    Object.values(value).every((item) => typeof item === 'string')
+  );
+}
+
+function isNotificationList(
+  value: unknown,
+): value is { method: string; params: Record<string, unknown> }[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (item) =>
+        isRecord(item) &&
+        typeof item.method === 'string' &&
+        isRecord(item.params),
+    )
+  );
+}
+
+function isEvidenceMap(
+  value: unknown,
+): value is Record<
+  string,
+  Record<string, { result?: unknown; error?: unknown }>
+> {
+  return (
+    isRecord(value) &&
+    Object.values(value).every(
+      (pages) =>
+        isRecord(pages) && Object.values(pages).every((page) => isRecord(page)),
+    )
+  );
+}
+
+function isStep(value: unknown): value is Step {
+  if (!isRecord(value) || typeof value.role !== 'string') return false;
+  if (
+    value.threadError !== undefined &&
+    typeof value.threadError !== 'string'
+  ) {
+    return false;
+  }
+  if (value.threadId !== undefined && typeof value.threadId !== 'string') {
+    return false;
+  }
+  if (
+    value.approvalsReviewer !== undefined &&
+    typeof value.approvalsReviewer !== 'string'
+  ) {
+    return false;
+  }
+  if (
+    value.networkAccess !== undefined &&
+    typeof value.networkAccess !== 'boolean'
+  ) {
+    return false;
+  }
+  if (value.replies !== undefined && !Array.isArray(value.replies)) {
+    return false;
+  }
+  if (value.writes !== undefined && !isStringRecord(value.writes)) {
+    return false;
+  }
+  if (value.fail !== undefined && typeof value.fail !== 'boolean') return false;
+  if (
+    value.failAfterReply !== undefined &&
+    typeof value.failAfterReply !== 'boolean'
+  ) {
+    return false;
+  }
+  if (
+    value.exitAfterReply !== undefined &&
+    typeof value.exitAfterReply !== 'boolean'
+  ) {
+    return false;
+  }
+  if (
+    value.expectedHeadMessage !== undefined &&
+    typeof value.expectedHeadMessage !== 'string'
+  ) {
+    return false;
+  }
+  if (
+    value.notifications !== undefined &&
+    !isNotificationList(value.notifications)
+  ) {
+    return false;
+  }
+  if (
+    value.waitForFile !== undefined &&
+    typeof value.waitForFile !== 'string'
+  ) {
+    return false;
+  }
+  if (
+    value.deferredNotifications !== undefined &&
+    !isNotificationList(value.deferredNotifications)
+  ) {
+    return false;
+  }
+  if (
+    value.evidencePages !== undefined &&
+    !isEvidenceMap(value.evidencePages)
+  ) {
+    return false;
+  }
+  if (
+    value.evidenceChildren !== undefined &&
+    !isEvidenceMap(value.evidenceChildren)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function parseSteps(raw: string): Step[] {
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed) || !parsed.every(isStep)) {
+    throw new Error('SOFA_FIXTURE 必须为有效的 Step 数组');
+  }
+  return parsed;
+}
+
+function parseMessageParams(value: unknown): CodexMessageParams {
+  if (!isRecord(value)) return {};
+  const params: CodexMessageParams = {};
+  if (typeof value.itemsView === 'string') params.itemsView = value.itemsView;
+  if (typeof value.cursor === 'string') params.cursor = value.cursor;
+  if (typeof value.parentThreadId === 'string') {
+    params.parentThreadId = value.parentThreadId;
+  }
+  if (typeof value.archived === 'boolean') params.archived = value.archived;
+  if (isStringArray(value.sourceKinds)) params.sourceKinds = value.sourceKinds;
+  if (isStringArray(value.modelProviders)) {
+    params.modelProviders = value.modelProviders;
+  }
+  if (isRecord(value.capabilities)) {
+    params.capabilities = {
+      ...(typeof value.capabilities.experimentalApi === 'boolean'
+        ? { experimentalApi: value.capabilities.experimentalApi }
+        : {}),
+    };
+  }
+  if (typeof value.serviceTier === 'string') {
+    params.serviceTier = value.serviceTier;
+  }
+  if (typeof value.threadId === 'string') params.threadId = value.threadId;
+  if (isRecord(value.config)) {
+    params.config = Object.fromEntries(Object.entries(value.config));
+  }
+  if (typeof value.developerInstructions === 'string') {
+    params.developerInstructions = value.developerInstructions;
+  }
+  if (typeof value.sandbox === 'string') params.sandbox = value.sandbox;
+  if (typeof value.permissions === 'string') {
+    params.permissions = value.permissions;
+  }
+  if (typeof value.approvalPolicy === 'string') {
+    params.approvalPolicy = value.approvalPolicy;
+  }
+  if (typeof value.approvalsReviewer === 'string') {
+    params.approvalsReviewer = value.approvalsReviewer;
+  }
+  if (Array.isArray(value.input)) {
+    const items: { text: string }[] = [];
+    for (const item of value.input) {
+      if (isRecord(item) && typeof item.text === 'string') {
+        items.push({ text: item.text });
+      }
+    }
+    params.input = items;
+  }
+  return params;
+}
+
+function parseCodexMessage(line: string): CodexMessage {
+  const parsed: unknown = JSON.parse(line);
+  if (!isRecord(parsed) || typeof parsed.method !== 'string') {
+    throw new Error('Codex 夹具收到无效的 JSON-RPC 消息');
+  }
+  return {
+    ...(typeof parsed.id === 'number' ? { id: parsed.id } : {}),
+    method: parsed.method,
+    params: parseMessageParams(parsed.params),
+    rawParams: isRecord(parsed.params)
+      ? Object.fromEntries(Object.entries(parsed.params))
+      : {},
+  };
+}
+
 // 夹具文件由集成测试生成；生产输入校验由真实 CLI 执行。
-const steps = JSON.parse(
-  readFileSync(process.env.SOFA_FIXTURE ?? '', 'utf8'),
-) as Step[];
+const steps = parseSteps(readFileSync(process.env.SOFA_FIXTURE ?? '', 'utf8'));
 if (process.argv.includes('--version')) {
   console.log('codex fixture');
   process.exit(0);
@@ -52,28 +278,7 @@ function send(value: unknown) {
 }
 const lines = createInterface({ input: process.stdin });
 lines.on('line', (line) => {
-  const message = JSON.parse(line) as {
-    id?: number;
-    method: string;
-    params: {
-      itemsView?: string;
-      cursor?: string;
-      parentThreadId?: string;
-      archived?: boolean;
-      sourceKinds?: string[];
-      modelProviders?: string[];
-      capabilities?: { experimentalApi?: boolean };
-      serviceTier?: string;
-      threadId?: string;
-      config?: Record<string, unknown>;
-      developerInstructions?: string;
-      sandbox?: string;
-      permissions?: string;
-      approvalPolicy?: string;
-      approvalsReviewer?: string;
-      input?: { text: string }[];
-    };
-  };
+  const message = parseCodexMessage(line);
   if (message.method === 'initialize') {
     experimentalApi = message.params.capabilities?.experimentalApi === true;
     send({ id: message.id, result: {} });
@@ -145,8 +350,11 @@ lines.on('line', (line) => {
   if (message.method === 'thread/list') {
     appendFileSync(
       process.env.SOFA_TRACE ?? '',
-      JSON.stringify({ role, method: message.method, ...message.params }) +
-        '\n',
+      JSON.stringify({
+        role,
+        method: message.method,
+        ...message.rawParams,
+      }) + '\n',
     );
     if (
       !experimentalApi ||
@@ -169,8 +377,11 @@ lines.on('line', (line) => {
   if (message.method === 'thread/turns/list') {
     appendFileSync(
       process.env.SOFA_TRACE ?? '',
-      JSON.stringify({ role, method: message.method, ...message.params }) +
-        '\n',
+      JSON.stringify({
+        role,
+        method: message.method,
+        ...message.rawParams,
+      }) + '\n',
     );
     if (message.params.itemsView !== 'full') {
       send({

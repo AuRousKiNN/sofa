@@ -1,4 +1,4 @@
-import type { Role } from '../api/schemas';
+import type { Role } from '../api';
 
 /** 九大领域状态（统一覆盖执行态与业务判定态）。 */
 export const DOMAIN_STATUSES = [

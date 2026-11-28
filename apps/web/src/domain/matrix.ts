@@ -5,7 +5,7 @@ import type {
   RunDetail,
   StageDetail,
   StageId,
-} from '../api/schemas';
+} from '../api';
 import { asRecord, parseTimestampMs } from './format';
 import {
   CANONICAL_STAGE_ORDER,

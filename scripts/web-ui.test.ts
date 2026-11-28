@@ -668,7 +668,7 @@ await test('ContextUsageBar renders 3-threshold progress and explicit unknown fa
     false,
   );
 
-  // 通过状态映射行为而非具体 Tailwind 类名验证语义色调与特殊状态区分
+  // 通过 StatusPill 的语义属性（data-tone / data-status / 文本）验证五套语义色调与特殊状态区分
   const semanticTones = [
     'info',
     'success',
@@ -676,29 +676,43 @@ await test('ContextUsageBar renders 3-threshold progress and explicit unknown fa
     'warning',
     'neutral',
   ] as const;
-  const dotTokens = semanticTones.map((tone) => ui.getToneDotClass(tone));
-  for (const token of dotTokens) {
-    assert.ok(token.trim().length > 0, '每个语义色调应映射为非空指示样式');
-  }
-  assert.equal(
-    new Set(dotTokens).size,
-    semanticTones.length,
-    '不同语义色调应映射到互不相同的指示样式',
-  );
-  assert.notEqual(
-    ui.getToneSurfaceClasses('warning', 'interrupted'),
-    ui.getToneSurfaceClasses('warning'),
-    'interrupted 状态应与常规 warning 表面样式有所区分',
-  );
-  assert.notEqual(
-    ui.getToneSurfaceClasses('neutral', 'unknown'),
-    ui.getToneSurfaceClasses('neutral'),
-    'unknown 状态应与常规 neutral 表面样式有所区分',
-  );
   assert.deepEqual(
     Object.keys(ui.TONE_STYLE_MAP).sort(),
     [...semanticTones].sort(),
   );
+  dom.render(
+    dom.createElement(
+      'div',
+      null,
+      ...semanticTones.map((tone) =>
+        dom.createElement(ui.StatusPill, {
+          key: tone,
+          tone,
+          label: `tone:${tone}`,
+        }),
+      ),
+      dom.createElement(ui.StatusPill, { status: 'interrupted' }),
+      dom.createElement(ui.StatusPill, { status: 'unknown' }),
+    ),
+  );
+  const barrelPills = [
+    ...dom.container.querySelectorAll('[data-status-pill="true"]'),
+  ];
+  assert.equal(barrelPills.length, semanticTones.length + 2);
+  for (const [index, tone] of semanticTones.entries()) {
+    const pill = barrelPills[index];
+    assert.ok(pill);
+    assert.equal(pill.getAttribute('data-tone'), tone);
+    assert.equal(pill.textContent, `tone:${tone}`);
+  }
+  const interruptedPill = barrelPills[semanticTones.length];
+  assert.ok(interruptedPill);
+  assert.equal(interruptedPill.getAttribute('data-status'), 'interrupted');
+  assert.equal(interruptedPill.getAttribute('data-tone'), 'warning');
+  const unknownPill = barrelPills[semanticTones.length + 1];
+  assert.ok(unknownPill);
+  assert.equal(unknownPill.getAttribute('data-status'), 'unknown');
+  assert.equal(unknownPill.getAttribute('data-tone'), 'neutral');
   assert.equal(typeof ui.StatusPill, 'function');
   assert.equal(typeof ui.CopyButton, 'function');
   assert.equal(typeof ui.EmptyDiagnosticPanel, 'function');

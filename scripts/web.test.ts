@@ -165,7 +165,8 @@ await test('web 工具事件离线留存，完成后可见且重复通知不重�
   assert.equal(response.status, 200);
   const events = array(response.data.events).map(object);
   assert.equal(events.length, 1);
-  const event = events[0]!;
+  const event = events[0];
+  assert.ok(event, '缺少事件记录');
   assert.equal(event.name, 'commandExecution');
   assert.equal(event.status, 'completed');
   assert.equal(event.inputSummary, 'pwd');
@@ -392,12 +393,14 @@ await test('web 事件隔离格式纠正 turn、恢复尝试和业务轮次，�
   for (const event of all) {
     const stage = array(detail.stages)
       .map(object)
-      .find((s) => s.id === event.stageId)!;
+      .find((s) => s.id === event.stageId);
+    assert.ok(stage, `缺少阶段 ${String(event.stageId)}`);
     assert.equal(stage.key, event.stage);
     assert.equal(stage.round, event.round);
     const attempt = array(stage.attempts)
       .map(object)
-      .find((a) => a.id === event.attemptId)!;
+      .find((a) => a.id === event.attemptId);
+    assert.ok(attempt, `缺少尝试 ${String(event.attemptId)}`);
     assert.equal(attempt.executionId, event.executionId);
     assert.equal(attempt.attempt, event.attempt);
   }
@@ -533,7 +536,8 @@ await test('web 事件跨页连续读取，子 agent 和失败工具保留实际
   const commands = array(
     object(array(object(array(detail.stages)[0]).attempts)[0]).commands,
   ).map(object);
-  const protocol = commands.find((c) => array(c.args).includes('app-server'))!;
+  const protocol = commands.find((c) => array(c.args).includes('app-server'));
+  assert.ok(protocol, '缺少 app-server 命令记录');
   assert.match(
     readFileSync(String(protocol.stdout), 'utf8'),
     /保留未知原始通知/,
@@ -1039,7 +1043,8 @@ await test('web 日志按命令和字节范围读取，与 CLI 输出一致', as
   assert.equal(logs.status, 200);
   const command = array(logs.data.commands)
     .map(object)
-    .find((item) => item.name === '日志检查')!;
+    .find((item) => item.name === '日志检查');
+  assert.ok(command, '缺少日志检查命令');
   const query = `command=${String(command.id)}&offset=1&limit=3`;
   const chunk = await web.get(`${path}/logs?${query}`);
   assert.equal(chunk.status, 200);

@@ -1,9 +1,4 @@
-import type {
-  AttemptId,
-  EventKind,
-  EventPhase,
-  EventRow,
-} from '../api/schemas';
+import type { AttemptId, EventKind, EventPhase, EventRow } from '../api';
 import {
   asRecord,
   compactShellCommand,

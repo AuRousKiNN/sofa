@@ -1,4 +1,4 @@
-import type { CommandDetail, CommandId, LogStream } from '../api/schemas';
+import type { CommandDetail, CommandId, LogStream } from '../api';
 import { asRecord, nonEmptyString } from './format';
 
 /** 单次日志分块默认字节数（64 KiB）。 */

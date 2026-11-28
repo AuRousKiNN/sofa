@@ -64,7 +64,9 @@ await test('retro CLI 保留未知存活认领，确认执行者退出后并发�
   assert.equal(retroExecutors(f).length, 1);
   renameSync(`${lease}.unavailable`, lease);
   assertRetroViews(f, runId, 'running');
-  stopExecutor(retroExecutors(f)[0]!);
+  const activeExecutor = retroExecutors(f)[0];
+  assert.ok(activeExecutor, '缺少运行中的 retro 执行器');
+  stopExecutor(activeExecutor);
   await backgroundReady(
     () => f.run('show', runId, '--retro').data.status === 'interrupted',
   );
@@ -253,7 +255,9 @@ await test('retro CLI 并发查询已中断执行者时不互相误报存活且�
   assert.equal(f.run('retro', runId).code, 0);
   await backgroundReady(() => retroExecutors(f).length === 1);
   assertRetroViews(f, runId, 'running');
-  stopExecutor(retroExecutors(f)[0]!);
+  const activeExecutor = retroExecutors(f)[0];
+  assert.ok(activeExecutor, '缺少运行中的 retro 执行器');
+  stopExecutor(activeExecutor);
   await backgroundReady(
     () => f.run('show', runId, '--retro').data.status === 'interrupted',
   );

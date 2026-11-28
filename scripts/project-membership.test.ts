@@ -45,10 +45,7 @@ function workspace(t: { after(fn: () => void): void }) {
 await test('Settings 模板默认按路径归属，显式标识保留中文、内部空格及大小写', (t) => {
   const checkout = workspace(t);
   const { path } = setupConfiguration(checkout);
-  const template = JSON.parse(readFileSync(path, 'utf8')) as Record<
-    string,
-    unknown
-  >;
+  const template = object(JSON.parse(readFileSync(path, 'utf8')));
   assert.equal(template.project, null);
   assert.equal(loadConfiguration(checkout).project, null);
   delete template.project;

@@ -111,7 +111,8 @@ await test(
     await backgroundReady(() =>
       readFileSync(f.trace, 'utf8').includes('"role":"retro","input"'),
     );
-    const original = retroExecutors(f)[0]!;
+    const original = retroExecutors(f)[0];
+    assert.ok(original, '缺少首个运行中的 retro 执行器');
     assert.match(String(original.instructions), /原运行已校验指令/);
     assert.doesNotMatch(String(original.instructions), /后续工作区的新指令/);
     assert.equal(

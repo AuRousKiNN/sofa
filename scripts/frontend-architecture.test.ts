@@ -28,13 +28,14 @@ await test('checkFrontend 允许合法五层单向依赖、白名单外部依赖
     'styles/theme.css': '@import "tailwindcss";\n',
     'api/schemas.ts': `import { z } from 'zod';\nexport type Run = { id: string };\nexport const schema = z.string();\n`,
     'api/index.ts': `export type { Run } from './schemas';\nexport { schema } from './schemas';\n`,
-    'domain/format.ts': `import type { Run } from '../api/schemas';\nexport function formatRun(run: Run) { return run.id; }\n`,
+    'domain/format.ts': `import type { Run } from '../api';\nexport function formatRun(run: Run) { return run.id; }\n`,
     'domain/index.ts': `export { formatRun } from './format';\n`,
     'router/index.ts': `import { formatRun } from '../domain';\nexport const routeHelper = formatRun;\n`,
     'state/index.ts': `import { routeHelper } from '../router';\nexport const stateHelper = routeHelper;\n`,
     'ui/index.tsx': `import Markdown from 'react-markdown';\nimport remarkGfm from 'remark-gfm';\nimport { Check } from 'lucide-react';\nimport { formatRun } from '../domain';\nexport const Badge = () => ({ Markdown, remarkGfm, Check, formatRun });\n`,
-    'features/shell/shell-view.tsx': `import { Badge } from '../../ui';\nimport { stateHelper } from '../../state';\nexport const ShellView = () => ({ Badge, stateHelper });\n`,
-    'features/shell/index.ts': `export { ShellView } from './shell-view';\n`,
+    'features/shell/use-shell.ts': `import { stateHelper } from '../../state';\nexport const useShell = () => stateHelper;\n`,
+    'features/shell/shell-view.tsx': `import type { Run } from '../../api';\nimport { Badge } from '../../ui';\nexport const ShellView = (props: { readonly run?: Run }) => ({ Badge, props });\n`,
+    'features/shell/index.ts': `export { ShellView } from './shell-view';\nexport { useShell } from './use-shell';\n`,
     'pages/index.tsx': `import { ShellView } from '../features/shell';\nexport const HomePage = () => <ShellView />;\n`,
     'app.tsx': `import { HomePage } from './pages';\nexport const App = () => <HomePage />;\n`,
     'main.tsx': `import '@fontsource-variable/jetbrains-mono';\nimport './styles/theme.css';\nimport { createRoot } from 'react-dom/client';\nimport { App } from './app';\nexport { createRoot, App };\n`,
@@ -120,8 +121,9 @@ await test('checkFrontend 拦截分层逆向导入、跨特性域横向导入与
 await test('checkFrontend 拦截 domain 嵌套目录的外部依赖、DOM 全局引用与 .tsx 文件，同时放行纯领域代码', (t) => {
   const root = createTempFrontend(t, {
     'api/schemas.ts': `export type RunSummary = { id: string; document: string };\n`,
+    'api/index.ts': `export type { RunSummary } from './schemas';\n`,
     'domain/nested/pure.ts': [
-      `import type { RunSummary } from '../../api/schemas';`,
+      `import type { RunSummary } from '../../api';`,
       `export interface SafeShape {`,
       `  readonly document: string;`,
       `  readonly node: Node | null;`,
@@ -197,4 +199,114 @@ await test('ALLOWED_EXTERNAL_DEPENDENCIES 作为单一权威白名单与无头�
   assert.throws(() => {
     assertAllowedDependenciesConsistency(new Set(['react']));
   }, /未在 ALLOWED_EXTERNAL_DEPENDENCIES 中登记/);
+});
+
+await test('checkFrontend 拦截跨层绕过 api/domain/router/state/ui/pages 公开入口导入并放行同层内部导入', (t) => {
+  const root = createTempFrontend(t, {
+    'api/schemas.ts': `export type Run = { id: string };\nexport const apiVal = 1;\n`,
+    'api/index.ts': `export type { Run } from './schemas';\nexport { apiVal } from './schemas';\n`,
+    'domain/format.ts': `import type { Run } from '../api/schemas';\nexport const formatRun = (run: Run) => run.id;\n`,
+    'domain/helper.ts': `import { formatRun } from './format';\nexport const helper = formatRun;\n`,
+    'domain/index.ts': `export { formatRun } from './format';\nexport { helper } from './helper';\n`,
+    'router/location.ts': `import { formatRun } from '../domain/format';\nexport const loc = formatRun;\n`,
+    'router/index.ts': `export { loc } from './location';\n`,
+    'state/store.ts': `import { loc } from '../router/location';\nexport const store = loc;\n`,
+    'state/index.ts': `export { store } from './store';\n`,
+    'ui/button.tsx': `export const Button = () => null;\n`,
+    'ui/panel.tsx': `import { Button } from './button';\nexport const Panel = () => Button;\n`,
+    'ui/index.ts': `export { Button } from './button';\nexport { Panel } from './panel';\n`,
+    'pages/home.tsx': `import { Button } from '../ui/button';\nexport const Home = () => Button;\n`,
+    'pages/index.ts': `export { Home } from './home';\n`,
+    'features/demo/use-demo.ts': `import { store } from '../../state/store';\nexport const useDemo = () => store;\n`,
+    'features/demo/index.ts': `export { useDemo } from './use-demo';\n`,
+    'app.tsx': `import { Home } from './pages/home';\nexport const App = () => Home;\n`,
+  });
+
+  const diagnostics = checkFrontend(root);
+  const layerDiagnostics = diagnostics.filter(
+    (d) => d.code === 'frontend-layer',
+  );
+  for (const expectedFile of [
+    'domain/format.ts',
+    'router/location.ts',
+    'state/store.ts',
+    'pages/home.tsx',
+    'features/demo/use-demo.ts',
+    'app.tsx',
+  ]) {
+    assert.ok(
+      layerDiagnostics.some(
+        (d) => d.file.endsWith(expectedFile) && d.message.includes('index.ts'),
+      ),
+      `应拦截 ${expectedFile} 绕过公开入口导入`,
+    );
+  }
+  assert.equal(
+    layerDiagnostics.some((d) => d.file.endsWith('api/index.ts')),
+    false,
+    'api 同层内部导入应放行',
+  );
+  assert.equal(
+    layerDiagnostics.some((d) => d.file.endsWith('domain/helper.ts')),
+    false,
+    'domain 同层内部导入应放行',
+  );
+  assert.equal(
+    layerDiagnostics.some((d) => d.file.endsWith('ui/panel.tsx')),
+    false,
+    'ui 同层内部导入应放行',
+  );
+});
+
+await test('checkFrontend 拦截特性域纯视图 (*.tsx) 运行时导入 api/router/state（复现 b635807），并放行 import type 与 .ts hook', (t) => {
+  const root = createTempFrontend(t, {
+    'api/index.ts': `export type RunId = string;\nexport const fetchRuns = () => [];\n`,
+    'router/index.ts': `export type PageSize = 10 | 25;\nexport const isPlainLeftClick = () => true;\n`,
+    'state/index.ts': `export type PollingStatus = 'idle';\nexport const usePolling = () => 'idle';\n`,
+    'ui/index.ts': `export const isPlainLeftClick = () => true;\n`,
+    'features/bad-router/bad-view.tsx': `import { isPlainLeftClick } from '../../router';\nexport const BadRouterView = () => isPlainLeftClick;\n`,
+    'features/bad-api/bad-view.tsx': `import { fetchRuns } from '../../api';\nexport const BadApiView = () => fetchRuns;\n`,
+    'features/bad-state/bad-view.tsx': `import { usePolling } from '../../state';\nexport const BadStateView = () => usePolling;\n`,
+    'features/good/use-good.ts': `import { fetchRuns } from '../../api';\nimport { isPlainLeftClick } from '../../router';\nimport { usePolling } from '../../state';\nexport const useGood = () => ({ fetchRuns, isPlainLeftClick, usePolling });\n`,
+    'features/good/good-view.tsx': [
+      `import type { RunId } from '../../api';`,
+      `import { type PageSize } from '../../router';`,
+      `import type { PollingStatus } from '../../state';`,
+      `import { isPlainLeftClick } from '../../ui';`,
+      `export const GoodView = (props: { id?: RunId; size?: PageSize; status?: PollingStatus }) => ({ props, isPlainLeftClick });`,
+    ].join('\n'),
+    'features/good/index.ts': `export { useGood } from './use-good';\nexport { GoodView } from './good-view';\n`,
+  });
+
+  const diagnostics = checkFrontend(root);
+  const layerDiagnostics = diagnostics.filter(
+    (d) => d.code === 'frontend-layer',
+  );
+  assert.equal(layerDiagnostics.length, 3);
+  assert.ok(
+    layerDiagnostics.some(
+      (d) =>
+        d.file.endsWith('features/bad-router/bad-view.tsx') &&
+        d.message.includes('isPlainLeftClick') &&
+        d.message.includes('import type'),
+    ),
+    '应复现并拦截 b635807：纯视图导入 ../../router',
+  );
+  assert.ok(
+    layerDiagnostics.some((d) =>
+      d.file.endsWith('features/bad-api/bad-view.tsx'),
+    ),
+    '应拦截纯视图运行时导入 ../../api',
+  );
+  assert.ok(
+    layerDiagnostics.some((d) =>
+      d.file.endsWith('features/bad-state/bad-view.tsx'),
+    ),
+    '应拦截纯视图运行时导入 ../../state',
+  );
+  assert.equal(
+    diagnostics.some((d) => d.file.includes('features/good/')),
+    false,
+    '纯视图仅 import type 及 ../../ui 导入、以及 .ts hook 导入下层运行时应完全放行',
+  );
 });

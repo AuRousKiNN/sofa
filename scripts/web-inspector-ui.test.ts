@@ -1530,7 +1530,7 @@ await test('RawJsonTabView reuses JsonViewer and forwards controlled collapse ca
   assert.deepEqual(toggledKeys, []);
 });
 
-await test('Attempt Inspector pure view files contain no hardcoded hex colors, no dangerouslySetInnerHTML, and no forbidden imports', () => {
+await test('Attempt Inspector pure view files contain no hardcoded hex colors, no dangerouslySetInnerHTML, and no direct fetch calls', () => {
   const viewFiles = [
     'apps/web/src/features/attempt-inspector/attempt-inspector.tsx',
     'apps/web/src/features/attempt-inspector/inspector-header.tsx',
@@ -1555,16 +1555,6 @@ await test('Attempt Inspector pure view files contain no hardcoded hex colors, n
       source,
       /dangerouslySetInnerHTML/,
       `dangerouslySetInnerHTML found in ${relPath}`,
-    );
-    assert.doesNotMatch(
-      source,
-      /from\s+['"]\.\.\/\.\.\/(state|router|pages)/,
-      `forbidden state/router/pages import found in ${relPath}`,
-    );
-    assert.doesNotMatch(
-      source,
-      /from\s+['"]\.\.\/(shell|run-index|run-detail)/,
-      `forbidden cross-feature import found in ${relPath}`,
     );
     assert.doesNotMatch(
       source,

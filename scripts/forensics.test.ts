@@ -49,6 +49,10 @@ function text(value: unknown): string {
   assert.equal(typeof value, 'string');
   return String(value);
 }
+function requireValue<T>(value: T | undefined, label: string): T {
+  assert.ok(value !== undefined, label);
+  return value;
+}
 function turn(id: string, items: unknown[]) {
   return { id, items };
 }
@@ -366,7 +370,7 @@ await test('agents 取证分页累加正文，并区分分页中断与重复游�
       ['duplicate', 'same-cursor'],
     ],
   );
-  const prompt = prompts(f)[0]!;
+  const prompt = requireValue(prompts(f)[0], '缺少首次提示词');
   const marker = '实际读取的 Codex 会话正文与缺口：\n';
   assert.ok(prompt.includes(marker));
   const supplied = object(
@@ -604,7 +608,7 @@ await test('agents 取证递归父子会话、归档枚举、循环去重与归�
   const gaps = array(evidence.gaps).map(String);
   assert.equal(gaps.length, 2);
   assert.match(
-    gaps[0]!,
+    requireValue(gaps[0], '缺少首条缺口记录'),
     /T.*archived=false cursor=first data\[0\].*thread\.id/,
   );
   assert.equal(
@@ -667,7 +671,7 @@ await test('agents 取证递归父子会话、归档枚举、循环去重与归�
     assert.equal(entry.limit, 100);
   }
   assert.equal(array(object(threads.get('C')).turns).length, 1);
-  const prompt = prompts(f)[0]!;
+  const prompt = requireValue(prompts(f)[0], '缺少首次提示词');
   const marker = '实际读取的 Codex 会话正文与缺口：\n';
   const supplied = object(
     JSON.parse(prompt.slice(prompt.indexOf(marker) + marker.length)) as unknown,
@@ -723,9 +727,10 @@ await test('agents 取证记录协议能力限制并保留可读正文或缺口�
     ]);
     const gaps = array(evidence.gaps).map(String);
     assert.equal(gaps.length, 1);
-    assert.match(gaps[0]!, /T：能力限制：Codex 缺少 thread\/list/);
+    const firstGap = requireValue(gaps[0], '缺少缺口记录');
+    assert.match(firstGap, /T：能力限制：Codex 缺少 thread\/list/);
     assert.match(
-      gaps[0]!,
+      firstGap,
       /archived=false cursor=first .*旧版没有子会话枚举接口/,
     );
     const trace = pages(f);
@@ -735,8 +740,9 @@ await test('agents 取证记录协议能力限制并保留可读正文或缺口�
         .map((entry) => entry.archived),
       [false],
     );
-    assert.match(prompts(f)[0]!, /能力限制：Codex 缺少 thread\/list/);
-    assert.match(prompts(f)[0]!, /source-item/);
+    const prompt = requireValue(prompts(f)[0], '缺少首次提示词');
+    assert.match(prompt, /能力限制：Codex 缺少 thread\/list/);
+    assert.match(prompt, /source-item/);
   });
   await t.test('thread/turns/list 缺少接口', async (t) => {
     const f = await investigate(t, {
@@ -773,7 +779,7 @@ await test('agents 取证记录协议能力限制并保留可读正文或缺口�
       role: 'retro',
       report: '正文不可读取，已保留具体缺口。',
     });
-    const prompt = prompts(f)[0]!;
+    const prompt = requireValue(prompts(f)[0], '缺少首次提示词');
     assert.match(prompt, /能力限制：Codex 缺少 thread\/turns\/list/);
     assert.match(prompt, /正文不可读，没有可调查的会话条目/);
   });
@@ -828,7 +834,7 @@ await test('agents 仅纠正空报告，不要求 JSON 字段', async (t) => {
     /report 必须是非空字符串/,
   );
   assert.equal(f.record.turns[1]?.validationError, null);
-  const correction = prompts(f)[1]!;
+  const correction = requireValue(prompts(f)[1], '缺少纠正提示词');
   assert.match(correction, /直接输出 Markdown/);
   assert.doesNotMatch(correction, /"summary"|"findings"|JSON/);
   assert.deepEqual(object(f.record.evidence).references, []);
@@ -903,7 +909,7 @@ await test('agents 取证正文全不可读时保留缺口报告与实际提示�
     role: 'retro',
     report: '会话正文全部不可读，已保留原始记录与具体缺口；没有环境建议。',
   });
-  const prompt = prompts(f)[0]!;
+  const prompt = requireValue(prompts(f)[0], '缺少首次提示词');
   const marker = '实际读取的 Codex 会话正文与缺口：\n';
   assert.ok(prompt.includes(marker));
   const supplied = object(

@@ -45,18 +45,34 @@ const FORBIDDEN_DOMAIN_DOM_GLOBALS = new Set<string>([
 type FrontendDiagnosticCode =
   'frontend-boundary' | 'frontend-layer' | 'frontend-cycle';
 
+type BarrelLayerKind = 'api' | 'domain' | 'router' | 'state' | 'ui' | 'pages';
+
+function isBarrelLayer(
+  layer: FrontendLayer,
+): layer is Extract<FrontendLayer, { readonly kind: BarrelLayerKind }> {
+  return (
+    layer.kind === 'api' ||
+    layer.kind === 'domain' ||
+    layer.kind === 'router' ||
+    layer.kind === 'state' ||
+    layer.kind === 'ui' ||
+    layer.kind === 'pages'
+  );
+}
+
 type FrontendLayer =
-  | { readonly kind: 'api' }
-  | { readonly kind: 'domain' }
-  | { readonly kind: 'router' }
-  | { readonly kind: 'state' }
-  | { readonly kind: 'ui' }
+  | { readonly kind: 'api'; readonly isEntry: boolean }
+  | { readonly kind: 'domain'; readonly isEntry: boolean }
+  | { readonly kind: 'router'; readonly isEntry: boolean }
+  | { readonly kind: 'state'; readonly isEntry: boolean }
+  | { readonly kind: 'ui'; readonly isEntry: boolean }
   | {
       readonly kind: 'feature';
       readonly feature: string;
       readonly isEntry: boolean;
+      readonly isView: boolean;
     }
-  | { readonly kind: 'pages' }
+  | { readonly kind: 'pages'; readonly isEntry: boolean }
   | { readonly kind: 'app' }
   | { readonly kind: 'main' }
   | { readonly kind: 'unknown'; readonly relPath: string };
@@ -77,17 +93,28 @@ function classifyLayer(options: {
     .join('/');
   const parts = rel.split('/');
   const top = parts[0];
-  if (top === 'api') return { kind: 'api' };
-  if (top === 'domain') return { kind: 'domain' };
-  if (top === 'router') return { kind: 'router' };
-  if (top === 'state') return { kind: 'state' };
-  if (top === 'ui') return { kind: 'ui' };
-  if (top === 'pages') return { kind: 'pages' };
+  const isLayerEntry =
+    parts.length === 2 && (parts[1] === 'index.ts' || parts[1] === 'index.tsx');
+  if (
+    top === 'api' ||
+    top === 'domain' ||
+    top === 'router' ||
+    top === 'state' ||
+    top === 'ui' ||
+    top === 'pages'
+  ) {
+    return { kind: top, isEntry: isLayerEntry };
+  }
   if (top === 'features' && parts.length >= 3 && parts[1]) {
     const isEntry =
       parts.length === 3 &&
       (parts[2] === 'index.ts' || parts[2] === 'index.tsx');
-    return { kind: 'feature', feature: parts[1], isEntry };
+    return {
+      kind: 'feature',
+      feature: parts[1],
+      isEntry,
+      isView: options.filePath.endsWith('.tsx'),
+    };
   }
   if (rel === 'app.tsx' || rel === 'app.ts') return { kind: 'app' };
   if (rel === 'main.tsx' || rel === 'main.ts') return { kind: 'main' };
@@ -148,6 +175,10 @@ function checkLayerViolation(options: {
     return `特性域外部仅允许通过公开入口导入：features/${to.feature}/index.ts`;
   }
 
+  if (isBarrelLayer(to) && !to.isEntry && from.kind !== to.kind) {
+    return `禁止跨层绕过公开入口导入：请改用 ../${to.kind}（${to.kind}/index.ts）`;
+  }
+
   switch (from.kind) {
     case 'api':
       if (to.kind !== 'api') {
@@ -196,6 +227,13 @@ function checkLayerViolation(options: {
       }
       if (to.kind === 'pages' || to.kind === 'app' || to.kind === 'main') {
         return `特性域 features/${from.feature} 禁止向上导入：${to.kind}`;
+      }
+      if (
+        from.isView &&
+        !typeOnly &&
+        (to.kind === 'api' || to.kind === 'router' || to.kind === 'state')
+      ) {
+        return `特性域纯视图 features/${from.feature} (*.tsx) 禁止运行时导入 ${to.kind}/：请改用 Props 回调、../../ui 的 isPlainLeftClick 或 import type`;
       }
       return null;
 
