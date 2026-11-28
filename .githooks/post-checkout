@@ -31,4 +31,13 @@ if ! command -v pnpm >/dev/null 2>&1; then
 fi
 
 echo "[post-checkout] 正在为新工作树离线安装依赖 (pnpm install --offline)..."
-pnpm install --offline
+status=0
+pnpm install --offline || status=$?
+if [[ "$status" -ne 0 ]]; then
+  if [[ "${SOFA_POST_CHECKOUT_STRICT:-}" == "1" ]]; then
+    echo "[post-checkout] 错误：pnpm install --offline 失败（退出码 ${status}，已启用 SOFA_POST_CHECKOUT_STRICT=1）。请在新工作树执行 pnpm install。" >&2
+    exit "$status"
+  fi
+  echo "[post-checkout] 警告：pnpm install --offline 失败（退出码 ${status}），已降级放行工作树创建。请进入新工作树执行 pnpm install 完成依赖准备。" >&2
+  exit 0
+fi

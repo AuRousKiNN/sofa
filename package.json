@@ -26,6 +26,7 @@
     "start": "node dist/main.js",
     "check:architecture": "tsx scripts/check-architecture.ts",
     "prepack": "pnpm run build",
+    "prepare": "git rev-parse --git-dir >/dev/null 2>&1 && git config core.hooksPath .githooks || true",
     "test": "pnpm run build && node --test scripts/*.test.ts",
     "demo:seed": "tsx scripts/demo-web.ts seed",
     "demo:web": "pnpm run build && tsx scripts/demo-web.ts serve",
