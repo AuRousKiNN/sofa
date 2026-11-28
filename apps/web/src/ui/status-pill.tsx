@@ -59,6 +59,7 @@ export function StatusPill(props: StatusPillProps) {
     props.tone ?? resolvedPresentation?.tone ?? 'neutral';
   const resolvedLabel = props.label ?? resolvedPresentation?.label ?? '';
   const isRunning = resolvedStatus === 'running';
+  const renderDot = showDot && isRunning;
 
   return (
     <span
@@ -67,21 +68,20 @@ export function StatusPill(props: StatusPillProps) {
       data-tone={resolvedTone}
       title={title}
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-pill border font-medium whitespace-nowrap select-none',
-        size === 'sm' ? 'px-2 py-0.5 text-meta' : 'px-2.5 py-0.5 text-table',
+        'inline-flex items-center gap-1.5 rounded-pill border font-semibold whitespace-nowrap select-none',
+        size === 'sm' ? 'px-2 py-0.5 text-meta' : 'px-2.5 py-0.5 text-meta',
         getToneSurfaceClasses(resolvedTone, resolvedStatus),
         className,
       )}
     >
-      {showDot ? (
+      {renderDot ? (
         <span
           aria-hidden="true"
-          data-pulse={isRunning ? 'true' : undefined}
+          data-pulse="true"
           className={cn(
-            'inline-block shrink-0 rounded-pill',
-            size === 'sm' ? 'h-1.5 w-1.5' : 'h-2 w-2',
+            'inline-block shrink-0 animate-pulse rounded-pill',
+            size === 'sm' ? 'h-1.5 w-1.5' : 'h-[7px] w-[7px]',
             getToneDotClass(resolvedTone),
-            isRunning && 'animate-pulse',
           )}
         />
       ) : null}

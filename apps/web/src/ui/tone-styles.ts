@@ -12,49 +12,49 @@ export interface ToneStyleTokens {
 export const TONE_STYLE_MAP = {
   info: {
     dot: 'bg-info-solid',
-    surface: 'bg-info-bg border-info-border text-info-text',
+    surface: 'bg-info-pill-bg border-transparent text-info-text',
     badge: 'border-info-border bg-info-bg text-info-text',
-    panel: 'border-info-border bg-info-bg/50',
-    icon: 'bg-info-bg text-info-text border-info-border',
+    panel: 'border-info-border bg-info-bg',
+    icon: 'bg-info-pill-bg text-info-text border-info-border',
     matrixCell:
-      'bg-info-bg border-info-border text-info-text hover:bg-info-bg/80',
+      'bg-info-bg border-info-border text-ink-primary hover:brightness-[0.98]',
   },
   success: {
     dot: 'bg-success-solid',
-    surface: 'bg-success-bg border-success-border text-success-text',
+    surface: 'bg-success-pill-bg border-transparent text-success-text',
     badge: 'border-success-border bg-success-bg text-success-text',
-    panel: 'border-success-border bg-success-bg/50',
-    icon: 'bg-success-bg text-success-text border-success-border',
+    panel: 'border-success-border bg-success-bg',
+    icon: 'bg-success-pill-bg text-success-text border-success-border',
     matrixCell:
-      'bg-success-bg border-success-border text-success-text hover:bg-success-bg/80',
+      'bg-success-bg border-success-border text-ink-primary hover:brightness-[0.98]',
   },
   danger: {
     dot: 'bg-danger-solid',
-    surface: 'bg-danger-bg border-danger-border text-danger-text',
-    badge: 'border-danger-border bg-danger-bg text-danger-text',
+    surface: 'bg-danger-pill-bg border-transparent text-danger-text',
+    badge: 'border-danger-alert-border bg-danger-pill-bg text-danger-text',
     panel:
-      'border-danger-border border-l-[3px] border-l-danger-solid bg-danger-bg/50',
-    icon: 'bg-danger-bg text-danger-text border-danger-border',
+      'border-danger-alert-border border-l-[3px] border-l-danger-solid bg-danger-soft',
+    icon: 'bg-danger-pill-bg text-danger-text border-danger-alert-border',
     matrixCell:
-      'bg-danger-bg border-danger-border text-danger-text hover:bg-danger-bg/80',
+      'bg-danger-bg border-danger-border text-ink-primary hover:brightness-[0.98]',
   },
   warning: {
     dot: 'bg-warning-solid',
-    surface: 'bg-warning-bg border-warning-border text-warning-text',
-    badge: 'border-warning-border bg-warning-bg text-warning-text',
-    panel: 'border-warning-border bg-warning-bg/60',
-    icon: 'bg-warning-bg text-warning-text border-warning-border',
+    surface: 'bg-warning-pill-bg border-transparent text-warning-text',
+    badge: 'border-warning-border bg-warning-pill-bg text-warning-text',
+    panel: 'border-warning-border bg-warning-bg',
+    icon: 'bg-warning-pill-bg text-warning-text border-warning-border',
     matrixCell:
-      'bg-warning-bg border-warning-border text-warning-text hover:bg-warning-bg/80',
+      'bg-warning-bg border-warning-border text-ink-primary hover:brightness-[0.98]',
   },
   neutral: {
     dot: 'bg-neutral-solid',
-    surface: 'bg-neutral-bg border-neutral-border text-neutral-text',
-    badge: 'border-border-default bg-surface-inset text-ink-secondary',
-    panel: 'border-border-subtle bg-surface',
+    surface: 'bg-neutral-pill-bg border-transparent text-neutral-text',
+    badge: 'border-border-default bg-surface-muted text-ink-secondary',
+    panel: 'border-border-default bg-surface',
     icon: 'bg-surface-inset text-ink-secondary border-border-default',
     matrixCell:
-      'bg-neutral-bg border-neutral-border text-neutral-text hover:bg-surface-hover/70',
+      'bg-neutral-bg border-neutral-border text-ink-primary hover:bg-surface-inset',
   },
 } as const satisfies Record<SemanticTone, ToneStyleTokens>;
 
@@ -67,10 +67,10 @@ export function getToneSurfaceClasses(
   status?: DomainStatus,
 ): string {
   if (status === 'unknown') {
-    return 'bg-surface border-dashed border-border-strong text-ink-secondary';
+    return 'bg-neutral-pill-bg border-dashed border-border-default text-ink-secondary';
   }
   if (status === 'interrupted') {
-    return 'bg-warning-bg border-dashed border-warning-border text-warning-text';
+    return 'bg-warning-pill-bg border-dashed border-warning-border text-warning-text';
   }
   return TONE_STYLE_MAP[tone].surface;
 }
@@ -92,10 +92,10 @@ export function getToneMatrixCellClasses(
   status?: DomainStatus,
 ): string {
   if (status === 'interrupted') {
-    return 'bg-warning-bg border-dashed border-warning-border text-warning-text hover:bg-surface-hover/70';
+    return 'bg-warning-bg border-dashed border-warning-border text-ink-primary hover:brightness-[0.98]';
   }
   if (status === 'unknown') {
-    return 'bg-surface border-dashed border-border-strong text-ink-secondary hover:bg-surface-hover/50';
+    return 'bg-surface border-dashed border-border-strong text-ink-secondary hover:bg-surface-muted';
   }
   return TONE_STYLE_MAP[tone].matrixCell;
 }

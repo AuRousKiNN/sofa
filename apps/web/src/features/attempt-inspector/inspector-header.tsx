@@ -1,11 +1,13 @@
 import {
   AlertOctagon,
+  Bot,
   Clock,
   Cpu,
   GitCommitHorizontal,
   Maximize2,
   Minimize2,
   RefreshCw,
+  Terminal,
 } from 'lucide-react';
 import type { AttemptId } from '../../api';
 import { EXPLICIT_UNKNOWN } from '../../domain';
@@ -41,7 +43,7 @@ export function MatrixCollapseToggle({
       aria-pressed={collapsed}
       aria-label={collapsed ? '展开上方矩阵' : '收起上方矩阵'}
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-sm border border-border-default bg-surface px-2.5 py-1 text-table font-medium text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink-primary cursor-pointer',
+        'inline-flex items-center gap-1.5 rounded-sm border border-border-default bg-surface-muted px-2.5 py-1 text-meta font-semibold text-ink-primary transition-colors hover:bg-surface-hover-strong cursor-pointer',
         className,
       )}
     >
@@ -64,10 +66,10 @@ export interface InspectorHeaderProps {
 }
 
 /**
- * 阶段尝试检验器固定摘要头：
- * - 展示轮次、执行、尝试标识、阶段状态、等宽耗时、可复制 reviewBase SHA
- * - 角色尝试前置展示模型名、Provider、reasoningEffort、总 Token 与三段阈值上下文窗口占比条
- * - 同阶段多次尝试时提供紧凑切换胶囊
+ * 阶段尝试检验器固定摘要头（对齐 Issue #34 方案 B `.vb-wb-head` 与 `.vb-metric-strip`）：
+ * - 顶部徽标条（轮次/执行/尝试标签、阶段类型标签、状态胶囊、等宽耗时与 reviewBase SHA）
+ * - 角色尝试下方采用 4 列 `.vb-metric-strip` 指标条呈现模型、Provider/推理强度、总 Token 与上下文占用
+ * - 同阶段多次尝试时提供紧凑切换按钮组
  */
 export function InspectorHeader({
   header,
@@ -79,60 +81,79 @@ export function InspectorHeader({
   const { roleMeta, siblingAttempts } = header;
 
   return (
-    <header className="rounded-t-md border-b border-border-subtle bg-surface px-4 py-3">
+    <header className="rounded-t-lg border-b border-border-default bg-surface px-[18px] py-3.5">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="inline-flex items-center rounded-xs border border-border-default bg-surface-inset px-1.5 py-0.5 font-mono text-meta font-semibold text-ink-primary tabular-nums">
-            R{header.round}
-          </span>
-          <h2 className="text-section-title font-semibold text-ink-primary">
-            {header.stageLabel}
-          </h2>
-          <span className="font-mono text-meta text-ink-muted">
-            {header.stageKey}
-          </span>
-          <StatusPill
-            status={header.status}
-            tone={header.statusTone}
-            label={header.statusLabel}
-            size="sm"
-          />
-          <span className="inline-flex items-center gap-1 rounded-xs bg-surface-subtle px-1.5 py-0.5 font-mono text-meta text-ink-secondary tabular-nums">
-            <span>E{header.executionAttempt}</span>
-            <span aria-hidden="true">·</span>
-            <span>#{header.attemptNumber}</span>
-            <span aria-hidden="true">·</span>
-            <span title={header.attemptId}>{header.attemptShortId}</span>
-          </span>
-          <span
-            className="inline-flex items-center gap-1 font-mono text-table text-ink-secondary tabular-nums"
-            title={`开始: ${header.startedAt}${header.endedAt ? ` · 结束: ${header.endedAt}` : ''}`}
-          >
-            <Clock aria-hidden="true" className="h-3.5 w-3.5 text-ink-muted" />
-            <span>{header.elapsedLabel}</span>
-          </span>
-          {header.reviewBaseSha !== null &&
-          header.reviewBaseShortSha !== null ? (
-            <span className="inline-flex items-center gap-1 rounded-xs border border-border-subtle bg-surface-subtle px-1.5 py-0.5 font-mono text-meta text-ink-secondary">
-              <GitCommitHorizontal
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-[7px]">
+            <span className="inline-flex items-center gap-1 rounded-[5px] border border-border-default bg-surface-muted px-[7px] py-[2px] font-mono text-meta text-ink-secondary tabular-nums">
+              <span>R{header.round}</span>
+              <span aria-hidden="true">·</span>
+              <span>E{header.executionAttempt}</span>
+              <span aria-hidden="true">·</span>
+              <span>#{header.attemptNumber}</span>
+              <span aria-hidden="true">·</span>
+              <span title={header.attemptId}>{header.attemptShortId}</span>
+            </span>
+
+            <span className="inline-flex items-center gap-1 rounded-[5px] bg-accent-soft px-[7px] py-[2px] text-meta font-semibold text-accent">
+              {header.stageKind === 'role' ? (
+                <Bot aria-hidden="true" className="h-3 w-3" />
+              ) : (
+                <Terminal aria-hidden="true" className="h-3 w-3" />
+              )}
+              <span>{header.stageKind === 'role' ? '角色' : '程序'}</span>
+            </span>
+
+            <StatusPill
+              status={header.status}
+              tone={header.statusTone}
+              label={header.statusLabel}
+              size="sm"
+            />
+
+            <span
+              className="inline-flex items-center gap-1 font-mono text-meta text-ink-secondary tabular-nums"
+              title={`开始: ${header.startedAt}${header.endedAt ? ` · 结束: ${header.endedAt}` : ''}`}
+            >
+              <Clock
                 aria-hidden="true"
                 className="h-3.5 w-3.5 text-ink-muted"
               />
-              <span className="text-ink-muted">reviewBase</span>
-              <code
-                title={header.reviewBaseSha}
-                className="font-semibold text-ink-primary"
-              >
-                {header.reviewBaseShortSha}
-              </code>
-              <CopyButton
-                text={header.reviewBaseSha}
-                ariaLabel="复制 reviewBase SHA"
-                size="xs"
-                iconOnly
-              />
+              <span>{header.elapsedLabel}</span>
             </span>
-          ) : null}
+
+            {header.reviewBaseSha !== null &&
+            header.reviewBaseShortSha !== null ? (
+              <span className="inline-flex items-center gap-1 rounded-[5px] border border-border-default bg-surface-muted px-[7px] py-[2px] font-mono text-meta text-ink-secondary">
+                <GitCommitHorizontal
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 text-ink-muted"
+                />
+                <span className="text-ink-muted">reviewBase</span>
+                <code
+                  title={header.reviewBaseSha}
+                  className="font-semibold text-ink-primary"
+                >
+                  {header.reviewBaseShortSha}
+                </code>
+                <CopyButton
+                  text={header.reviewBaseSha}
+                  ariaLabel="复制 reviewBase SHA"
+                  size="xs"
+                  iconOnly
+                />
+              </span>
+            ) : null}
+          </div>
+
+          <div className="mt-2 flex flex-wrap items-baseline gap-2">
+            <h2 className="m-0 text-[17px] font-bold text-ink-primary">
+              {header.stageLabel}
+            </h2>
+            <span className="font-mono text-meta text-ink-muted">
+              {header.stageKey}
+            </span>
+          </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -156,65 +177,74 @@ export function InspectorHeader({
       </div>
 
       {roleMeta !== null ? (
-        <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-sm border border-border-subtle bg-surface-subtle px-2.5 py-1.5 text-table">
-          <span className="inline-flex items-center gap-1.5 font-medium text-ink-primary">
-            {roleMeta.modelIcon !== null ? (
-              <img
-                src={roleMeta.modelIcon}
-                alt=""
-                aria-hidden="true"
-                className="h-4 w-4 shrink-0 rounded-xs object-contain"
-              />
-            ) : (
-              <Cpu aria-hidden="true" className="h-3.5 w-3.5 text-ink-muted" />
-            )}
-            <span className="font-mono">
-              {roleMeta.agentMeta.model ?? EXPLICIT_UNKNOWN}
+        <div className="mt-3 grid grid-cols-2 gap-2 font-mono sm:grid-cols-4">
+          <div className="flex min-w-0 flex-col gap-0.5 rounded-cell border border-border-subtle bg-surface-muted px-2.5 py-2">
+            <span className="font-sans text-[11px] text-ink-muted">
+              模型 / Provider
             </span>
-          </span>
-
-          <span className="text-meta text-ink-secondary">
-            Provider:{' '}
-            <span className="font-mono text-ink-primary">
-              {roleMeta.agentMeta.provider ?? EXPLICIT_UNKNOWN}
+            <div className="flex min-w-0 items-center gap-1.5 text-table font-bold text-ink-primary">
+              {roleMeta.modelIcon !== null ? (
+                <img
+                  src={roleMeta.modelIcon}
+                  alt=""
+                  aria-hidden="true"
+                  className="h-4 w-4 shrink-0 rounded-xs object-contain"
+                />
+              ) : (
+                <Cpu
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 shrink-0 text-ink-muted"
+                />
+              )}
+              <span className="truncate">
+                {roleMeta.agentMeta.model ?? EXPLICIT_UNKNOWN}
+              </span>
+            </div>
+            <span className="truncate text-[11px] text-ink-secondary">
+              Provider: {roleMeta.agentMeta.provider ?? EXPLICIT_UNKNOWN}
             </span>
-          </span>
-
-          <span className="text-meta text-ink-secondary">
-            推理强度:{' '}
-            <span className="font-mono text-ink-primary">
-              {roleMeta.agentMeta.reasoningEffort ?? EXPLICIT_UNKNOWN}
-            </span>
-          </span>
-
-          <span className="text-meta text-ink-secondary tabular-nums">
-            总 Token:{' '}
-            <span className="font-mono font-medium text-ink-primary">
-              {roleMeta.totalTokensLabel}
-            </span>
-          </span>
-
-          <div className="inline-flex items-center gap-1.5">
-            <span className="text-meta text-ink-secondary">上下文:</span>
-            <ContextUsageBar stats={roleMeta.contextWindowStats} compact />
           </div>
 
-          {roleMeta.simulated ? (
-            <span className="rounded-pill border border-warning-border bg-warning-bg px-2 py-0.5 text-micro font-medium text-warning-text">
-              模拟数据
+          <div className="flex min-w-0 flex-col gap-0.5 rounded-cell border border-border-subtle bg-surface-muted px-2.5 py-2">
+            <span className="font-sans text-[11px] text-ink-muted">
+              推理强度
             </span>
-          ) : null}
+            <strong className="truncate text-table font-bold text-ink-primary">
+              {roleMeta.agentMeta.reasoningEffort ?? EXPLICIT_UNKNOWN}
+            </strong>
+            {roleMeta.simulated ? (
+              <span className="mt-0.5 inline-flex w-fit rounded-pill bg-warning-pill-bg px-1.5 py-0 font-sans text-micro font-semibold text-warning-text">
+                模拟数据
+              </span>
+            ) : null}
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-0.5 rounded-cell border border-border-subtle bg-surface-muted px-2.5 py-2">
+            <span className="font-sans text-[11px] text-ink-muted">
+              总 Tokens
+            </span>
+            <strong className="truncate text-table font-bold text-ink-primary tabular-nums">
+              {roleMeta.totalTokensLabel}
+            </strong>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1 rounded-cell border border-border-subtle bg-surface-muted px-2.5 py-2">
+            <span className="font-sans text-[11px] text-ink-muted">
+              上下文占用
+            </span>
+            <ContextUsageBar stats={roleMeta.contextWindowStats} compact />
+          </div>
         </div>
       ) : null}
 
       {siblingAttempts.length > 1 ? (
         <div
-          className="mt-2.5 flex flex-wrap items-center gap-1.5"
+          className="mt-3 flex flex-wrap items-center gap-1.5"
           role="group"
           aria-label="同阶段尝试切换"
         >
-          <span className="text-meta font-medium text-ink-muted">
-            同阶段尝试 ({siblingAttempts.length}):
+          <span className="text-meta font-medium text-ink-secondary">
+            同阶段尝试 ({siblingAttempts.length})：
           </span>
           {siblingAttempts.map((pill: SiblingAttemptPill) => (
             <button
@@ -223,17 +253,17 @@ export function InspectorHeader({
               aria-pressed={pill.active}
               onClick={() => onSelectAttempt(pill.attemptId)}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-pill border px-2 py-0.5 font-mono text-meta transition-colors cursor-pointer tabular-nums',
+                'inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1 font-mono text-meta transition-colors cursor-pointer tabular-nums',
                 pill.active
-                  ? 'border-accent bg-accent-soft font-semibold text-accent'
-                  : 'border-border-default bg-surface text-ink-secondary hover:bg-surface-hover hover:text-ink-primary',
+                  ? 'border-accent bg-accent font-semibold text-surface'
+                  : 'border-border-default bg-surface-muted text-ink-primary hover:bg-surface-hover-strong',
               )}
             >
               <span
                 aria-hidden="true"
                 className={cn(
                   'inline-block h-1.5 w-1.5 shrink-0 rounded-pill',
-                  getToneDotClass(pill.statusTone),
+                  pill.active ? 'bg-surface' : getToneDotClass(pill.statusTone),
                 )}
               />
               <span>{pill.label}</span>
@@ -250,8 +280,8 @@ export interface PinnedErrorBannerProps {
 }
 
 /**
- * 置顶错误横幅：
- * - 紧贴摘要头下方，左侧 3px 实线红边
+ * 置顶错误横幅（对齐 Issue #34 方案 B `.vb-alert`）：
+ * - 紧贴摘要头下方，浅红底色 + 危险警示边框 + 左侧 3px 实线红边
  * - 完整展示尝试错误与所属执行清理错误原文并支持一键复制，绝不隐藏在折叠区
  */
 export function PinnedErrorBanner({ banner }: PinnedErrorBannerProps) {
@@ -259,7 +289,7 @@ export function PinnedErrorBanner({ banner }: PinnedErrorBannerProps) {
     <div
       role="alert"
       data-testid="inspector-error-banner"
-      className="border-b border-danger-border border-l-[3px] border-l-danger-solid bg-danger-bg px-4 py-3"
+      className="border-b border-danger-alert-border border-l-[3px] border-l-danger-solid bg-danger-pill-bg px-[18px] py-3"
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 flex-1 items-start gap-2">

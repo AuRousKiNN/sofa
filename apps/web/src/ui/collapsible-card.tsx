@@ -32,13 +32,13 @@ export type CollapsibleCardProps = CollapsibleCardBaseProps &
 function getCardToneClasses(tone: CollapsibleCardTone): string {
   switch (tone) {
     case 'danger':
-      return 'border-danger-border border-l-[3px] border-l-danger-solid bg-surface';
+      return 'border-danger-alert-border border-l-[3px] border-l-danger-solid bg-surface';
     case 'warning':
       return 'border-warning-border bg-surface';
     case 'accent':
-      return 'border-accent-border bg-surface';
+      return 'border-accent bg-surface';
     case 'default':
-      return 'border-border-subtle bg-surface';
+      return 'border-border-default bg-surface';
     default: {
       const _exhaustive: never = tone;
       return _exhaustive;
@@ -78,7 +78,7 @@ export function CollapsibleCard({
         onOpenChange?.(nextOpen);
       }}
       className={cn(
-        'group overflow-hidden rounded-md border',
+        'group overflow-hidden rounded-cell border',
         getCardToneClasses(tone),
         className,
       )}
@@ -90,7 +90,7 @@ export function CollapsibleCard({
             onOpenChange?.(!open);
           }
         }}
-        className="flex list-none items-center justify-between gap-2 bg-surface-subtle px-3 py-2 text-left transition-colors select-none hover:bg-surface-hover/60 cursor-pointer [&::-webkit-details-marker]:hidden"
+        className="flex list-none items-center justify-between gap-2 bg-surface-muted px-3 py-2 text-left transition-colors select-none hover:bg-surface-hover-strong/70 cursor-pointer [&::-webkit-details-marker]:hidden"
       >
         <div className="flex min-w-0 items-center gap-2">
           <ChevronRight

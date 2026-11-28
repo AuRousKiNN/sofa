@@ -45,11 +45,11 @@ export function RunIndexTable({ rows, onNavigate }: RunIndexTableProps) {
   }
 
   return (
-    <div className="overflow-hidden rounded-md border border-border-subtle bg-surface">
+    <div className="overflow-hidden rounded-lg border border-border-default bg-surface">
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-left text-table">
           <thead>
-            <tr className="border-b border-border-subtle bg-surface-subtle text-meta font-medium text-ink-muted">
+            <tr className="border-b border-border-default bg-surface-subtle text-meta font-semibold text-ink-secondary">
               <th scope="col" className="w-36 px-3 py-2 whitespace-nowrap">
                 状态 / 工作流
               </th>

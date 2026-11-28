@@ -114,7 +114,7 @@ export function ProjectSwitcher({
           'inline-flex h-8 max-w-72 items-center gap-2 rounded-sm border px-2.5 text-table transition-colors cursor-pointer sm:max-w-88',
           open
             ? 'border-accent bg-accent-soft text-ink-primary'
-            : 'border-border-default bg-surface text-ink-primary hover:bg-surface-hover',
+            : 'border-border-default bg-surface-muted text-ink-primary hover:bg-surface-hover-strong',
         )}
       >
         <FolderGit2
@@ -162,7 +162,7 @@ export function ProjectSwitcher({
               onChange={(event) => {
                 onProjectSearchChange(event.target.value);
               }}
-              className="h-8 w-full rounded-sm border border-border-default bg-surface-subtle pr-2.5 pl-8 text-table text-ink-primary placeholder:text-ink-muted focus:border-accent focus:bg-surface focus:outline-none"
+              className="h-8 w-full rounded-sm border border-border-default bg-surface-muted pr-2.5 pl-8 text-table text-ink-primary placeholder:text-ink-muted focus:border-accent focus:bg-surface focus:outline-none"
             />
           </div>
 

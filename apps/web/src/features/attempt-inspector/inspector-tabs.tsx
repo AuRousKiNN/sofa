@@ -24,7 +24,7 @@ export function InspectorTabs({ tabs, onSelectTab }: InspectorTabsProps) {
     <div
       role="tablist"
       aria-label="阶段尝试检验器视图切换"
-      className="flex items-center gap-1 overflow-x-auto border-b border-border-subtle bg-surface-subtle px-4"
+      className="flex items-center gap-1 overflow-x-auto border-b border-border-muted bg-surface-muted px-[18px]"
     >
       {tabs.map((tab) => (
         <button
@@ -41,10 +41,10 @@ export function InspectorTabs({ tabs, onSelectTab }: InspectorTabsProps) {
             }
           }}
           className={cn(
-            'relative inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2.5 text-table font-medium transition-colors whitespace-nowrap select-none',
+            'relative inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2.5 text-table transition-colors whitespace-nowrap select-none',
             tab.active
-              ? 'border-accent text-accent'
-              : 'border-transparent text-ink-secondary hover:text-ink-primary',
+              ? 'border-accent font-semibold text-accent'
+              : 'border-transparent font-medium text-ink-secondary hover:text-ink-primary',
             tab.disabled
               ? 'cursor-not-allowed text-ink-muted opacity-55 hover:text-ink-muted'
               : 'cursor-pointer',

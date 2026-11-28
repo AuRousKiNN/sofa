@@ -192,11 +192,11 @@ export function JsonViewer({
   return (
     <div
       className={cn(
-        'overflow-hidden rounded-md border border-border-subtle bg-surface',
+        'overflow-hidden rounded-cell border border-border-default bg-surface',
         className,
       )}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-muted bg-surface-muted px-3 py-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {showJumpBar && resolvedEntries.length > 0 ? (
             <>
@@ -270,7 +270,7 @@ export function JsonViewer({
 
       <div
         className={cn(
-          'overflow-auto bg-surface-inset/70 py-2 font-mono text-table leading-relaxed',
+          'overflow-auto bg-surface-muted py-2 font-mono text-table leading-relaxed',
           maxHeightClassName,
         )}
       >

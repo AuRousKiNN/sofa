@@ -46,20 +46,20 @@ export function ShellView({
 
   return (
     <div className="flex min-h-screen flex-col bg-canvas text-ink-primary">
-      <header className="sticky top-0 z-30 border-b border-border-subtle bg-surface">
+      <header className="sticky top-0 z-30 border-b border-border-default bg-surface">
         <div className="flex h-12 items-center justify-between gap-3 px-4">
           <div className="flex min-w-0 items-center gap-3">
             {leadingSlot}
             <a
               href={header.homeHref}
               onClick={handleHomeClick}
-              className="inline-flex shrink-0 items-center gap-2 rounded-sm px-1 py-0.5 text-section-title font-semibold tracking-tight text-ink-primary transition-colors hover:text-accent"
+              className="inline-flex shrink-0 items-center gap-2 rounded-sm px-1 py-0.5 text-[13px] font-bold tracking-[0.06em] text-ink-primary transition-colors hover:text-accent"
             >
               <img
                 src="/favicon.png"
                 alt=""
                 aria-hidden="true"
-                className="h-5 w-5 shrink-0"
+                className="h-5 w-5 shrink-0 object-contain"
               />
               <span>SOFA</span>
             </a>
@@ -95,13 +95,13 @@ export function ShellView({
         </div>
 
         {showContextStrip ? (
-          <div className="border-t border-border-subtle bg-surface-subtle px-4 py-1.5">
+          <div className="border-t border-border-muted bg-surface-muted px-4 py-1.5">
             {header.checkoutFilter !== null ? (
               <nav
                 aria-label="工作区子筛选"
                 className="flex flex-wrap items-center gap-1.5 text-meta"
               >
-                <span className="inline-flex items-center gap-1 font-medium text-ink-muted">
+                <span className="inline-flex items-center gap-1 font-medium text-ink-secondary">
                   <FolderTree aria-hidden="true" className="h-3.5 w-3.5" />
                   <span>工作区</span>
                 </span>
@@ -116,10 +116,10 @@ export function ShellView({
                       : undefined
                   }
                   className={cn(
-                    'inline-flex items-center rounded-pill border px-2 py-0.5 transition-colors',
+                    'inline-flex items-center rounded-sm border px-2.5 py-0.5 transition-colors',
                     header.checkoutFilter.selectedCheckout === null
-                      ? 'border-accent bg-accent-soft font-medium text-accent'
-                      : 'border-border-default bg-surface text-ink-secondary hover:bg-surface-hover hover:text-ink-primary',
+                      ? 'border-accent bg-accent font-semibold text-surface'
+                      : 'border-border-default bg-surface text-ink-primary hover:bg-surface-hover-strong',
                   )}
                 >
                   全部工作区
@@ -134,16 +134,21 @@ export function ShellView({
                     }}
                     aria-current={option.selected ? 'true' : undefined}
                     className={cn(
-                      'inline-flex max-w-64 items-center gap-1.5 rounded-pill border px-2 py-0.5 transition-colors',
+                      'inline-flex max-w-64 items-center gap-1.5 rounded-sm border px-2.5 py-0.5 transition-colors',
                       option.selected
-                        ? 'border-accent bg-accent-soft font-medium text-accent'
-                        : 'border-border-default bg-surface text-ink-secondary hover:bg-surface-hover hover:text-ink-primary',
+                        ? 'border-accent bg-accent font-semibold text-surface'
+                        : 'border-border-default bg-surface text-ink-primary hover:bg-surface-hover-strong',
                     )}
                   >
                     <span className="truncate font-mono whitespace-pre">
                       {option.label}
                     </span>
-                    <span className="shrink-0 text-micro text-ink-muted tabular-nums">
+                    <span
+                      className={cn(
+                        'shrink-0 text-micro tabular-nums',
+                        option.selected ? 'text-surface/80' : 'text-ink-muted',
+                      )}
+                    >
                       {option.runCount}
                     </span>
                   </a>
@@ -157,7 +162,7 @@ export function ShellView({
                 className="flex flex-wrap items-center justify-between gap-2 text-meta"
               >
                 <div className="flex min-w-0 items-center gap-2">
-                  <span className="inline-flex shrink-0 items-center gap-1 rounded-pill border border-warning-border bg-warning-bg px-2 py-0.5 font-medium text-warning-text">
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-pill bg-warning-pill-bg px-2 py-0.5 font-semibold text-warning-text">
                     <History aria-hidden="true" className="h-3 w-3" />
                     <span>{header.crossProjectCheckout.title}</span>
                   </span>
@@ -173,7 +178,7 @@ export function ShellView({
                   href={header.crossProjectCheckout.clearHref}
                   aria-label="清除路径历史筛选"
                   onClick={handleClearCheckoutHistory}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-border-default bg-surface px-2 py-0.5 font-medium text-ink-primary transition-colors hover:bg-surface-hover"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-border-default bg-surface px-2 py-0.5 font-medium text-ink-primary transition-colors hover:bg-surface-hover-strong"
                 >
                   <X aria-hidden="true" className="h-3 w-3" />
                   <span>清除筛选</span>

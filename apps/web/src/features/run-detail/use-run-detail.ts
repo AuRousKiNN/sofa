@@ -8,6 +8,7 @@ import type {
   RunSummary,
 } from '../../api';
 import {
+  asRecord,
   buildPaginationMeta,
   buildStageMatrix,
   clampPage,
@@ -26,7 +27,7 @@ import {
   summarizeUsage,
   truncatePathMiddle,
 } from '../../domain';
-import type { StageMatrix } from '../../domain';
+import type { MatrixAttemptEntry, StageMatrix } from '../../domain';
 import { useRouter } from '../../router';
 import type { RouteTarget } from '../../router';
 import { usePolling, useRunCatalog } from '../../state';
@@ -35,9 +36,11 @@ import type {
   RunDetailDiagnosticState,
   RunDetailInvalidQueryViewModel,
   RunDetailViewModel,
+  RunExecutionFilterOption,
   RunHeaderViewModel,
   RunSidebarItemViewModel,
   RunSidebarViewModel,
+  StageMatrixAttemptCardViewModel,
   StageMatrixCellViewModel,
   StageMatrixRowViewModel,
   StageMatrixViewModel,
@@ -46,7 +49,10 @@ import type {
 const LIVE_DETAIL_POLL_MS = 1500;
 const RETRY_DETAIL_POLL_MS = 10_000;
 
-function buildHeaderViewModel(detail: RunDetail): RunHeaderViewModel {
+function buildHeaderViewModel(
+  detail: RunDetail,
+  selectedExecutionAttempt: number | null,
+): RunHeaderViewModel {
   const requestSummary = extractRequestSummary(
     detail.request,
     detail.specification,
@@ -58,6 +64,14 @@ function buildHeaderViewModel(detail: RunDetail): RunHeaderViewModel {
     endedAt: detail.endedAt,
     nowMs: detail.status === 'running' ? Date.now() : undefined,
   });
+
+  const executions: RunExecutionFilterOption[] = [...detail.executions]
+    .sort((a, b) => a.attempt - b.attempt)
+    .map((ex) => ({
+      id: ex.id,
+      attempt: ex.attempt,
+      statusLabel: getStatusPresentation(ex.status, 'execution').label,
+    }));
 
   return {
     runId: detail.id,
@@ -90,26 +104,64 @@ function buildHeaderViewModel(detail: RunDetail): RunHeaderViewModel {
     totalTokensLabel: formatTokens(usageSummary?.tokens.total),
     executionCount: detail.executions.length,
     stageCount: detail.stages.length,
+    executions,
+    selectedExecutionAttempt,
   };
+}
+
+function extractAttemptMetaLabel(entry: MatrixAttemptEntry): string | null {
+  const result = asRecord(entry.attempt.result);
+  if (!result) return null;
+
+  const usage = summarizeUsage(result.usage);
+  if (usage !== null && usage.tokens.total !== null) {
+    return formatTokens(usage.tokens.total);
+  }
+
+  const commitSha =
+    nonEmptyString(result.commitSha) ?? nonEmptyString(result.sha);
+  if (commitSha !== null) {
+    return commitSha.slice(0, 7);
+  }
+
+  if (Array.isArray(result.checks) && result.checks.length > 0) {
+    const passed = result.checks.filter((item) => {
+      const rec = asRecord(item);
+      return rec?.passed === true;
+    }).length;
+    return `${passed}/${result.checks.length}`;
+  }
+
+  return null;
 }
 
 interface BuildMatrixViewModelParams {
   readonly runId: RunId;
+  readonly detail: RunDetail;
   readonly matrix: StageMatrix;
   readonly selectedAttemptId: AttemptId | null;
+  readonly selectedExecutionAttempt: number | null;
   readonly collapsed: boolean;
   readonly hrefFor: (target: RouteTarget) => string;
 }
 
 function buildMatrixViewModel({
   runId,
+  detail,
   matrix,
   selectedAttemptId,
+  selectedExecutionAttempt,
   collapsed,
   hrefFor,
 }: BuildMatrixViewModelParams): StageMatrixViewModel {
+  const executionAttemptById = new Map<string, number>(
+    detail.executions.map((ex) => [ex.id, ex.attempt]),
+  );
+
   const rows: StageMatrixRowViewModel[] = matrix.rounds.map((row) => {
     const cells: Record<string, StageMatrixCellViewModel> = {};
+    const roundExecSet = new Set<number>();
+
     for (const [key, cell] of Object.entries(row.cells)) {
       const selected =
         selectedAttemptId !== null &&
@@ -117,6 +169,40 @@ function buildMatrixViewModel({
       const targetAttemptId = selected
         ? selectedAttemptId
         : cell.latestAttemptId;
+
+      const attemptCards: StageMatrixAttemptCardViewModel[] = cell.attempts.map(
+        (entry) => {
+          const execAttempt =
+            executionAttemptById.get(entry.executionId) ?? null;
+          if (execAttempt !== null) {
+            roundExecSet.add(execAttempt);
+          }
+          const durationMs = computeElapsedMs({
+            startedAt: entry.startedAt,
+            endedAt: entry.endedAt,
+            nowMs: entry.status === 'running' ? Date.now() : undefined,
+          });
+          return {
+            attemptId: entry.attemptId,
+            attemptNumber: entry.attemptNumber,
+            executionAttempt: execAttempt,
+            status: entry.status,
+            statusPresentation: getStatusPresentation(entry.status),
+            durationLabel: formatDurationMs(durationMs),
+            metaLabel: extractAttemptMetaLabel(entry),
+            selected: selectedAttemptId === entry.attemptId,
+            dimmed:
+              selectedExecutionAttempt !== null &&
+              execAttempt !== null &&
+              execAttempt !== selectedExecutionAttempt,
+            href: hrefFor({
+              kind: 'attempt',
+              runId,
+              attemptId: entry.attemptId,
+            }),
+          };
+        },
+      );
 
       cells[key] = {
         stageId: cell.stageId,
@@ -138,12 +224,14 @@ function buildMatrixViewModel({
               })
             : null,
         attempts: cell.attempts,
+        attemptCards,
       };
     }
 
     return {
       round: row.round,
       roundLabel: row.round === 0 ? '基准' : `第 ${row.round} 轮`,
+      executions: [...roundExecSet].sort((a, b) => a - b),
       cells,
     };
   });
@@ -299,6 +387,12 @@ export function useRunDetail({
 
   const [matrixCollapsed, setMatrixCollapsed] = useState(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
+  const [executionFilterState, setExecutionFilterState] = useState<{
+    readonly runId: RunId;
+    readonly attempt: number | null;
+  }>({ runId, attempt: null });
+  const selectedExecutionAttempt =
+    executionFilterState.runId === runId ? executionFilterState.attempt : null;
   const mobileSidebarOpen = mobileSidebar?.open ?? false;
   const controlledOnCloseMobileSidebar = mobileSidebar?.onClose;
 
@@ -441,20 +535,31 @@ export function useRunDetail({
   );
 
   const header = useMemo<RunHeaderViewModel | null>(
-    () => (detail ? buildHeaderViewModel(detail) : null),
-    [detail],
+    () =>
+      detail ? buildHeaderViewModel(detail, selectedExecutionAttempt) : null,
+    [detail, selectedExecutionAttempt],
   );
 
   const matrix = useMemo<StageMatrixViewModel | null>(() => {
     if (!detail || !rawMatrix) return null;
     return buildMatrixViewModel({
       runId,
+      detail,
       matrix: rawMatrix,
       selectedAttemptId,
+      selectedExecutionAttempt,
       collapsed: matrixCollapsed,
       hrefFor,
     });
-  }, [detail, hrefFor, matrixCollapsed, rawMatrix, runId, selectedAttemptId]);
+  }, [
+    detail,
+    hrefFor,
+    matrixCollapsed,
+    rawMatrix,
+    runId,
+    selectedAttemptId,
+    selectedExecutionAttempt,
+  ]);
 
   const sidebar = useMemo<RunSidebarViewModel>(() => {
     const runsPage = catalog.runsPage;
@@ -537,6 +642,13 @@ export function useRunDetail({
     push(hrefFor({ kind: 'attempt', runId, attemptId: defaultAttemptId }));
   }, [defaultAttemptId, hrefFor, push, runId]);
 
+  const onSelectExecutionFilter = useCallback(
+    (attempt: number | null) => {
+      setExecutionFilterState({ runId, attempt });
+    },
+    [runId],
+  );
+
   const onToggleMatrixCollapsed = useCallback(() => {
     setMatrixCollapsed((prev) => !prev);
   }, []);
@@ -616,6 +728,7 @@ export function useRunDetail({
     () => ({
       onSelectAttempt,
       onSelectDefaultAttempt,
+      onSelectExecutionFilter,
       onToggleMatrixCollapsed,
       onToggleDesktopSidebar,
       onCloseMobileSidebar,
@@ -630,6 +743,7 @@ export function useRunDetail({
       onResetInvalidQuery,
       onSelectAttempt,
       onSelectDefaultAttempt,
+      onSelectExecutionFilter,
       onSidebarPageChange,
       onSidebarSearchChange,
       onToggleDesktopSidebar,

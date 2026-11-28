@@ -66,15 +66,15 @@ function ReviewAxisCard({
   return (
     <section
       className={cn(
-        'rounded-md border bg-surface p-3.5 space-y-3',
+        'rounded-cell border bg-surface p-3.5 space-y-3',
         hasBlocking
-          ? 'border-danger-border border-l-[3px] border-l-danger-solid'
-          : 'border-border-subtle',
+          ? 'border-danger-alert-border border-l-[3px] border-l-danger-solid'
+          : 'border-border-default',
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <h3 className="text-body font-semibold text-ink-primary">
+          <h3 className="text-table font-bold tracking-[0.03em] text-ink-primary">
             {axis.label}
           </h3>
           {hasBlocking ? (
@@ -102,10 +102,10 @@ function ReviewAxisCard({
             <li
               key={`${idx}-${item.finding.slice(0, 32)}`}
               className={cn(
-                'rounded-sm border p-2.5 text-table',
+                'rounded-cell border p-2.5 text-table',
                 item.blocking
-                  ? 'border-danger-border border-l-[3px] border-l-danger-solid bg-danger-bg/40'
-                  : 'border-border-subtle bg-surface-subtle',
+                  ? 'border-border-default border-l-[3px] border-l-danger-solid bg-danger-soft'
+                  : 'border-border-default bg-surface-muted',
               )}
             >
               <div className="flex items-start justify-between gap-2">
@@ -170,10 +170,10 @@ export function ReviewerOutputCard({
     <div className="space-y-4">
       <div
         className={cn(
-          'rounded-md border p-3.5',
+          'rounded-cell border p-3.5',
           viewModel.approved
-            ? 'border-success-border bg-success-bg/40'
-            : 'border-danger-border border-l-[3px] border-l-danger-solid bg-danger-bg/40',
+            ? 'border-success-border bg-success-bg'
+            : 'border-danger-alert-border border-l-[3px] border-l-danger-solid bg-danger-soft',
         )}
       >
         <div className="flex flex-wrap items-center gap-2">
@@ -240,17 +240,19 @@ export function BuilderOutputCard({
 }) {
   return (
     <div className="space-y-4">
-      <section className="rounded-md border border-border-subtle bg-surface p-3.5 space-y-2">
-        <h3 className="text-body font-semibold text-ink-primary">构建摘要</h3>
+      <section className="rounded-cell border border-border-default bg-surface p-3.5 space-y-2">
+        <h3 className="text-table font-bold tracking-[0.03em] text-ink-primary">
+          构建摘要
+        </h3>
         <p className="text-body text-ink-secondary">
           {viewModel.summary || EXPLICIT_UNKNOWN}
         </p>
       </section>
 
       {viewModel.commitMessage.trim().length > 0 ? (
-        <section className="rounded-md border border-border-subtle bg-surface p-3.5 space-y-2">
+        <section className="rounded-cell border border-border-default bg-surface p-3.5 space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="inline-flex items-center gap-1.5 text-body font-semibold text-ink-primary">
+            <h3 className="inline-flex items-center gap-1.5 text-table font-bold tracking-[0.03em] text-ink-primary">
               <GitCommitHorizontal
                 aria-hidden="true"
                 className="h-4 w-4 text-ink-muted"
@@ -264,15 +266,15 @@ export function BuilderOutputCard({
               size="xs"
             />
           </div>
-          <pre className="overflow-x-auto whitespace-pre-wrap rounded-sm border border-border-subtle bg-surface-inset p-2.5 font-mono text-table text-ink-primary">
+          <pre className="overflow-x-auto whitespace-pre-wrap rounded-sm border border-border-muted bg-surface-muted p-2.5 font-mono text-table text-ink-primary">
             {viewModel.commitMessage}
           </pre>
         </section>
       ) : null}
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <section className="rounded-md border border-border-subtle bg-surface p-3.5 space-y-2">
-          <h3 className="text-body font-semibold text-ink-primary">
+        <section className="rounded-cell border border-border-default bg-surface p-3.5 space-y-2">
+          <h3 className="text-table font-bold tracking-[0.03em] text-ink-primary">
             范围扩展 ({viewModel.scopeExtensions.length})
           </h3>
           {viewModel.scopeExtensions.length > 0 ? (
@@ -286,8 +288,8 @@ export function BuilderOutputCard({
           )}
         </section>
 
-        <section className="rounded-md border border-border-subtle bg-surface p-3.5 space-y-2">
-          <h3 className="text-body font-semibold text-ink-primary">
+        <section className="rounded-cell border border-border-default bg-surface p-3.5 space-y-2">
+          <h3 className="text-table font-bold tracking-[0.03em] text-ink-primary">
             遗留问题 ({viewModel.remainingIssues.length})
           </h3>
           {viewModel.remainingIssues.length > 0 ? (
@@ -304,10 +306,10 @@ export function BuilderOutputCard({
 
       <section
         className={cn(
-          'rounded-md border p-3.5 space-y-2.5',
+          'rounded-cell border p-3.5 space-y-2.5',
           viewModel.hasViolations
-            ? 'border-danger-border border-l-[3px] border-l-danger-solid bg-danger-bg/40'
-            : 'border-border-subtle bg-surface',
+            ? 'border-danger-alert-border border-l-[3px] border-l-danger-solid bg-danger-soft'
+            : 'border-border-default bg-surface',
         )}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">

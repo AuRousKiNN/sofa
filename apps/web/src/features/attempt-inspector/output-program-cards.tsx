@@ -45,17 +45,17 @@ export function QualityOutputCard({
 }) {
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface-subtle px-3.5 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-cell border border-border-default bg-surface-muted px-3.5 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <StatusPill
             tone={viewModel.statusTone}
             label={viewModel.statusLabel}
           />
-          <span className="text-body font-semibold text-ink-primary">
+          <span className="text-table font-bold tracking-[0.03em] text-ink-primary">
             质量门禁检查 ({viewModel.checks.length})
           </span>
           {viewModel.simulated ? (
-            <span className="rounded-pill border border-warning-border bg-warning-bg px-2 py-0.5 text-micro font-medium text-warning-text">
+            <span className="rounded-pill bg-warning-pill-bg px-2 py-0.5 text-micro font-semibold text-warning-text">
               模拟结果
             </span>
           ) : null}
@@ -75,10 +75,10 @@ export function QualityOutputCard({
               <li
                 key={`${idx}-${check.name}`}
                 className={cn(
-                  'rounded-md border p-3 text-table',
+                  'rounded-cell border p-3 text-table',
                   check.passed === false
-                    ? 'border-danger-border border-l-[3px] border-l-danger-solid bg-danger-bg/30'
-                    : 'border-border-subtle bg-surface',
+                    ? 'border-danger-alert-border bg-danger-soft'
+                    : 'border-border-default bg-surface-muted',
                 )}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -144,13 +144,15 @@ export function ImplementationCommitOutputCard({
   readonly viewModel: ImplementationCommitOutputViewModel;
 }) {
   return (
-    <section className="rounded-md border border-border-subtle bg-surface p-3.5 space-y-3">
+    <section className="rounded-cell border border-border-default bg-surface p-3.5 space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <GitCommitHorizontal
           aria-hidden="true"
           className="h-4 w-4 text-ink-muted"
         />
-        <h3 className="text-body font-semibold text-ink-primary">实现提交</h3>
+        <h3 className="text-table font-bold tracking-[0.03em] text-ink-primary">
+          实现提交
+        </h3>
         <StatusPill
           tone={viewModel.status === 'committed' ? 'success' : 'neutral'}
           label={viewModel.statusLabel}
@@ -176,12 +178,15 @@ export function ImplementationCommitOutputCard({
 
       {viewModel.files.length > 0 ? (
         <div className="space-y-1.5">
-          <div className="text-meta font-medium text-ink-muted">
-            变更文件 ({viewModel.files.length})
+          <div className="text-meta font-semibold text-ink-secondary">
+            涉及文件 ({viewModel.files.length})
           </div>
-          <ul className="max-h-60 overflow-y-auto rounded-sm border border-border-subtle bg-surface-inset p-2 font-mono text-meta text-ink-primary space-y-0.5">
+          <ul className="flex max-h-60 flex-wrap gap-1.5 overflow-y-auto">
             {viewModel.files.map((file) => (
-              <li key={file} className="flex items-center gap-1.5 break-all">
+              <li
+                key={file}
+                className="inline-flex items-center gap-1.5 rounded-[5px] border border-border-default bg-surface-muted px-2 py-[3px] font-mono text-meta text-ink-primary break-all"
+              >
                 <FileCode2
                   aria-hidden="true"
                   className="h-3 w-3 shrink-0 text-ink-muted"

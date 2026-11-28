@@ -159,8 +159,8 @@ export function ModelTabView({ viewModel, callbacks }: ModelTabViewProps) {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-12">
-        <section className="overflow-hidden rounded-md border border-border-subtle bg-surface lg:col-span-7">
-          <div className="border-b border-border-subtle bg-surface-subtle px-3 py-2 text-table font-semibold text-ink-primary">
+        <section className="overflow-hidden rounded-cell border border-border-default bg-surface lg:col-span-7">
+          <div className="border-b border-border-muted bg-surface-muted px-3 py-2 text-table font-bold text-ink-primary">
             实际执行参数（actual）与声明配置（settings）对照
           </div>
           <div className="overflow-x-auto">
@@ -211,10 +211,10 @@ export function ModelTabView({ viewModel, callbacks }: ModelTabViewProps) {
           </div>
         </section>
 
-        <section className="flex flex-col justify-between overflow-hidden rounded-md border border-border-subtle bg-surface lg:col-span-5">
+        <section className="flex flex-col justify-between overflow-hidden rounded-cell border border-border-default bg-surface lg:col-span-5">
           <div>
-            <div className="flex items-center justify-between border-b border-border-subtle bg-surface-subtle px-3 py-2">
-              <span className="text-table font-semibold text-ink-primary">
+            <div className="flex items-center justify-between border-b border-border-muted bg-surface-muted px-3 py-2">
+              <span className="text-table font-bold text-ink-primary">
                 Token 用量明细
               </span>
               {viewModel.cacheHitPct !== null ? (

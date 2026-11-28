@@ -49,9 +49,9 @@ export function RunIndexToolbar({
   return (
     <section
       aria-label="运行快捷筛选"
-      className="rounded-md border border-border-subtle bg-surface"
+      className="overflow-hidden rounded-lg border border-border-default bg-surface"
     >
-      <div className="flex flex-wrap items-center gap-2 p-2.5">
+      <div className="flex flex-wrap items-center gap-2 p-3">
         <div className="relative min-w-52 flex-1">
           <Search
             aria-hidden="true"
@@ -65,7 +65,7 @@ export function RunIndexToolbar({
             onChange={(event) => {
               onSearchQueryChange(event.target.value);
             }}
-            className="h-8 w-full rounded-sm border border-border-default bg-surface-subtle pr-2.5 pl-8 text-table text-ink-primary placeholder:text-ink-muted focus:border-accent focus:bg-surface focus:outline-none"
+            className="h-8 w-full rounded-sm border border-border-default bg-surface-muted pr-2.5 pl-8 text-table text-ink-primary placeholder:text-ink-muted focus:border-accent focus:bg-surface focus:outline-none"
           />
         </div>
 
@@ -123,7 +123,7 @@ export function RunIndexToolbar({
         </select>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-surface-subtle px-3 py-1.5 text-meta text-ink-secondary">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-muted bg-surface-muted px-3.5 py-2 text-meta text-ink-secondary">
         <div className="flex flex-wrap items-center gap-2">
           <Filter aria-hidden="true" className="h-3.5 w-3.5 text-ink-muted" />
           <span className="tabular-nums">{scope.summaryText}</span>

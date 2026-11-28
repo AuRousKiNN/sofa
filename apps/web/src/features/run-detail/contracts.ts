@@ -31,6 +31,12 @@ export type RunDetailDiagnosticState =
       readonly message: string;
     };
 
+export interface RunExecutionFilterOption {
+  readonly id: string;
+  readonly attempt: number;
+  readonly statusLabel: string;
+}
+
 export interface RunHeaderViewModel {
   readonly runId: RunId;
   readonly shortId: string;
@@ -59,6 +65,21 @@ export interface RunHeaderViewModel {
   readonly totalTokensLabel: string;
   readonly executionCount: number;
   readonly stageCount: number;
+  readonly executions?: readonly RunExecutionFilterOption[];
+  readonly selectedExecutionAttempt?: number | null;
+}
+
+export interface StageMatrixAttemptCardViewModel {
+  readonly attemptId: AttemptId;
+  readonly attemptNumber: number;
+  readonly executionAttempt: number | null;
+  readonly status: DomainStatus;
+  readonly statusPresentation: StatusPresentation;
+  readonly durationLabel: string;
+  readonly metaLabel: string | null;
+  readonly selected: boolean;
+  readonly dimmed: boolean;
+  readonly href: string;
 }
 
 export interface StageMatrixCellViewModel {
@@ -74,11 +95,13 @@ export interface StageMatrixCellViewModel {
   readonly selected: boolean;
   readonly href: string | null;
   readonly attempts: readonly MatrixAttemptEntry[];
+  readonly attemptCards?: readonly StageMatrixAttemptCardViewModel[];
 }
 
 export interface StageMatrixRowViewModel {
   readonly round: number;
   readonly roundLabel: string;
+  readonly executions?: readonly number[];
   readonly cells: Readonly<Record<string, StageMatrixCellViewModel>>;
 }
 
@@ -142,6 +165,7 @@ export interface RunDetailViewModel {
 export interface RunDetailCallbacks {
   readonly onSelectAttempt: (attemptId: AttemptId) => void;
   readonly onSelectDefaultAttempt: () => void;
+  readonly onSelectExecutionFilter?: (executionAttempt: number | null) => void;
   readonly onToggleMatrixCollapsed: () => void;
   readonly onToggleDesktopSidebar: () => void;
   readonly onCloseMobileSidebar: () => void;

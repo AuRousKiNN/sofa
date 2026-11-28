@@ -57,11 +57,11 @@ function EventAccordionRow({
       data-event-failed={item.failed ? 'true' : 'false'}
       data-event-kind={item.kind}
       className={cn(
-        'overflow-hidden rounded-sm border bg-surface transition-colors',
+        'overflow-hidden rounded-cell border transition-colors',
         item.failed
-          ? 'border-danger-border border-l-[3px] border-l-danger-solid'
-          : 'border-border-subtle',
-        highlighted && 'ring-2 ring-accent/40 border-accent-border',
+          ? 'border-danger-alert-border border-l-[3px] border-l-danger-solid bg-danger-soft'
+          : 'border-border-subtle bg-surface-muted',
+        highlighted && 'ring-2 ring-accent/40 border-accent',
       )}
     >
       <button
@@ -71,8 +71,8 @@ function EventAccordionRow({
         className={cn(
           'flex w-full items-center gap-2 px-3 py-2 text-left transition-colors cursor-pointer',
           item.failed
-            ? 'bg-danger-bg/30 hover:bg-danger-bg/50'
-            : 'hover:bg-surface-subtle',
+            ? 'bg-danger-soft hover:bg-danger-pill-bg/60'
+            : 'hover:bg-surface-hover-strong/60',
         )}
       >
         <span className="shrink-0 text-ink-muted">
@@ -103,8 +103,10 @@ function EventAccordionRow({
 
         <span
           className={cn(
-            'shrink-0 rounded-xs border px-1.5 py-0 font-mono text-micro font-medium',
-            getToneBadgeClasses(item.failed ? 'danger' : item.statusTone),
+            'shrink-0 rounded-xs border px-1.5 py-0 font-mono text-micro font-bold',
+            item.failed
+              ? getToneBadgeClasses('danger')
+              : 'border-border-muted bg-surface text-accent',
           )}
         >
           {item.badgeText}
@@ -288,12 +290,12 @@ export function EventsTabView({ viewModel, callbacks }: EventsTabViewProps) {
                 aria-pressed={active}
                 onClick={() => callbacks.onChangeFilter(option.kind)}
                 className={cn(
-                  'inline-flex items-center gap-1.5 rounded-pill border px-2.5 py-1 text-table font-medium transition-colors cursor-pointer',
+                  'inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1 text-meta font-semibold transition-colors cursor-pointer',
                   active
                     ? option.kind === 'failed'
-                      ? 'border-danger-border bg-danger-bg text-danger-text'
-                      : 'border-accent bg-accent-soft text-accent'
-                    : 'border-border-default bg-surface text-ink-secondary hover:bg-surface-hover hover:text-ink-primary',
+                      ? 'border-danger-alert-border bg-danger-pill-bg text-danger-text'
+                      : 'border-accent bg-accent text-surface'
+                    : 'border-border-default bg-surface-muted text-ink-primary hover:bg-surface-hover-strong',
                 )}
               >
                 <span>{option.label}</span>

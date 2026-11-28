@@ -42,7 +42,7 @@ function GateStagesStrip({
   return (
     <section
       aria-label="同轮门禁阶段关联"
-      className="rounded-md border border-border-subtle bg-surface-subtle px-3.5 py-2.5"
+      className="rounded-cell border border-border-default bg-surface-muted px-3.5 py-2.5"
     >
       <div className="flex flex-wrap items-center gap-2">
         <span className="inline-flex items-center gap-1 text-meta font-medium text-ink-muted">

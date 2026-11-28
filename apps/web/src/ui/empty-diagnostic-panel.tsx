@@ -169,7 +169,7 @@ export function EmptyDiagnosticPanel({
       role={isErrorLike ? 'alert' : 'status'}
       data-diagnostic-kind={kind}
       className={cn(
-        'rounded-md border text-left',
+        'rounded-lg border text-left',
         compact ? 'p-4' : 'p-6',
         getTonePanelClasses(defaults.tone),
         className,

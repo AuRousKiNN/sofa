@@ -29,7 +29,7 @@ export function RunIndexPagination({
   return (
     <nav
       aria-label="运行列表分页"
-      className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border-subtle bg-surface px-3 py-2 text-table text-ink-secondary"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border-default bg-surface px-3.5 py-2 text-table text-ink-secondary"
     >
       <div className="flex items-center gap-2 tabular-nums">
         <span>

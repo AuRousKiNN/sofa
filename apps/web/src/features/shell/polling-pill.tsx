@@ -40,7 +40,7 @@ export function PollingPill({
   return (
     <div
       data-polling-status={polling.status}
-      className="inline-flex h-8 items-center gap-1.5 rounded-pill border border-border-default bg-surface-subtle px-2.5 text-meta text-ink-secondary"
+      className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-border-default bg-surface-muted px-2.5 text-meta text-ink-secondary"
     >
       <span
         aria-hidden="true"

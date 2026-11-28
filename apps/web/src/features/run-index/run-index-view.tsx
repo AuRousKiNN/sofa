@@ -35,7 +35,7 @@ export function RunIndexView({
           <div
             role="status"
             aria-label="正在加载运行列表"
-            className="space-y-2 rounded-md border border-border-subtle bg-surface p-4"
+            className="space-y-2 rounded-lg border border-border-default bg-surface p-4"
           >
             <div className="h-4 w-48 animate-pulse rounded-xs bg-surface-inset" />
             <div className="h-10 w-full animate-pulse rounded-xs bg-surface-inset" />
@@ -224,7 +224,7 @@ export function RunIndexView({
     diagnostic.kind === 'loading';
 
   return (
-    <div className="mx-auto w-full max-w-[1600px] space-y-3 px-4 py-4">
+    <div className="mx-auto w-full max-w-[1600px] space-y-4 px-[22px] py-5">
       {showToolbar ? (
         <RunIndexToolbar
           filters={viewModel.filters}

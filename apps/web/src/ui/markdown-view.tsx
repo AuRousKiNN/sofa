@@ -64,7 +64,7 @@ const MARKDOWN_COMPONENTS: Components = {
     </a>
   ),
   pre: ({ children }) => (
-    <pre className="my-2.5 overflow-x-auto rounded-sm border border-border-subtle bg-surface-inset p-3 font-mono text-table leading-relaxed text-ink-primary">
+    <pre className="my-2.5 overflow-x-auto rounded-sm border border-border-muted bg-surface-muted p-3 font-mono text-table leading-relaxed text-ink-primary">
       {children}
     </pre>
   ),
@@ -81,13 +81,13 @@ const MARKDOWN_COMPONENTS: Components = {
       );
     }
     return (
-      <code className="rounded-xs border border-border-subtle bg-surface-inset px-1 py-0.5 font-mono text-table text-ink-primary">
+      <code className="rounded-xs border border-border-muted bg-surface-muted px-1 py-0.5 font-mono text-table text-ink-primary">
         {children}
       </code>
     );
   },
   table: ({ children }) => (
-    <div className="my-2.5 overflow-x-auto rounded-sm border border-border-subtle">
+    <div className="my-2.5 overflow-x-auto rounded-sm border border-border-default">
       <table className="w-full border-collapse text-left text-table">
         {children}
       </table>
