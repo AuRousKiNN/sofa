@@ -19,5 +19,10 @@ export type {
   RunClientFilter,
   RunServerFilter,
 } from './location';
-export { pushHistory, replaceHistory, useRouter } from './store';
-export type { RouterHandle } from './store';
+export {
+  pushHistory,
+  replaceTargetPreservingQuery,
+  resetQueryTo,
+  useRouter,
+} from './store';
+export type { ReplacePreservingQueryOptions, RouterHandle } from './store';

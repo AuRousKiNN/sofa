@@ -81,9 +81,9 @@ export function usePolling<T>({
 
   const {
     hidden,
-    isPaused,
+    globalPaused,
     refreshTick: externalRefreshTick,
-  } = usePollingActivity({ pauseWhenGlobalPaused });
+  } = usePollingActivity();
   const lastExternalRefreshTickRef = useRef<number>(externalRefreshTick);
   const lastLocalRefreshTickRef = useRef<number>(localRefreshTick);
 
@@ -103,9 +103,11 @@ export function usePolling<T>({
       }
     }
 
-    const singleManualRefresh = isPaused && manualRefreshTriggered;
+    const pausedByGlobal = pauseWhenGlobalPaused && globalPaused;
+    const singleManualRefresh =
+      !hidden && pausedByGlobal && manualRefreshTriggered;
 
-    if (!enabled || hidden || (isPaused && !manualRefreshTriggered)) {
+    if (!enabled || hidden || (pausedByGlobal && !manualRefreshTriggered)) {
       registry?.setPollerInterval(pollerId, false);
       setLoading(false);
       return;
@@ -193,9 +195,10 @@ export function usePolling<T>({
     enabled,
     externalRefreshTick,
     fetcher,
+    globalPaused,
     hidden,
-    isPaused,
     localRefreshTick,
+    pauseWhenGlobalPaused,
     pollerId,
     registry,
     resetOnFetcherChange,

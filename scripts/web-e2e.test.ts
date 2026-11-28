@@ -600,7 +600,7 @@ await test('E2E 冒烟 2：直链 /runs/:id 与尝试直链、矩阵切换与 UR
     await app400.dispose();
   }
 
-  // 2b) 详情路由 /runs/:id?page=0&unknown=1 非法参数短路：不发送带非法参数的 /api/runs 请求，侧边目录展示拦截提示，详情加载完成后清理 URL
+  // 2b) 详情路由 /runs/:id?page=0&unknown=1 非法参数短路：不发送带非法参数的 /api/runs 请求，侧边目录展示拦截提示，详情加载完成后仍保留非法查询参数横幅与重置入口
   const detailCatalogSearches: string[] = [];
   const detailHold = Promise.withResolvers<void>();
   let detailRequestHeld = false;

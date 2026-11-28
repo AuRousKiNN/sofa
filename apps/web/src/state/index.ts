@@ -4,7 +4,6 @@ export {
   usePollingControl,
 } from './polling-context';
 export type {
-  PollingActivityOptions,
   PollingActivityState,
   PollingControlValue,
   PollingStatus,

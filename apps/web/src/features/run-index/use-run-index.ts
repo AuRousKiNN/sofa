@@ -96,7 +96,8 @@ export interface UseRunIndexResult {
  * - 派生 400 非法 URL 短路、503 缺库及三级空态
  */
 export function useRunIndex(): UseRunIndexResult {
-  const { route, hrefFor, push, replace } = useRouter();
+  const { route, hrefFor, push, replaceTargetPreservingQuery, resetQueryTo } =
+    useRouter();
   const { runsPage, invalidQueryIssues, loading, error, refresh } =
     useRunCatalog();
 
@@ -288,9 +289,9 @@ export function useRunIndex(): UseRunIndexResult {
 
   const onSearchQueryChange = useCallback(
     (q: string) => {
-      replace(hrefFor({ kind: 'runs' }, { client: { q } }));
+      replaceTargetPreservingQuery({ kind: 'runs' }, { client: { q } });
     },
-    [hrefFor, replace],
+    [replaceTargetPreservingQuery],
   );
 
   const onResetFilters = useCallback(() => {
@@ -306,8 +307,8 @@ export function useRunIndex(): UseRunIndexResult {
   }, [push, resetPageHref]);
 
   const onResetInvalidQuery = useCallback(() => {
-    replace(resetHref);
-  }, [replace, resetHref]);
+    resetQueryTo({ kind: 'runs' });
+  }, [resetQueryTo]);
 
   const viewModel = useMemo<RunIndexViewModel>(
     () => ({

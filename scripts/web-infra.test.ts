@@ -581,7 +581,22 @@ interface RouterModule {
       options?: { resetQuery?: boolean },
     ) => string;
     push: (href: string) => void;
-    replace: (href: string) => void;
+    replaceTargetPreservingQuery: (
+      target:
+        | { kind: 'runs' }
+        | { kind: 'run'; runId: string }
+        | { kind: 'attempt'; runId: string; attemptId: string },
+      options?: {
+        server?: Record<string, unknown>;
+        client?: Record<string, unknown>;
+      },
+    ) => void;
+    resetQueryTo: (
+      target:
+        | { kind: 'runs' }
+        | { kind: 'run'; runId: string }
+        | { kind: 'attempt'; runId: string; attemptId: string },
+    ) => void;
   };
   Link: React.ComponentType<{
     to:
@@ -731,11 +746,17 @@ await test('L2 路由与 URL 状态支持三条路由、zod 预校验短路、�
   );
 
   dom.act(() => {
-    latestRouter?.replace(
-      '/runs/r-9/attempts/a-1?projectKind=explicit&project=Shop',
-    );
+    latestRouter?.replaceTargetPreservingQuery({
+      kind: 'attempt',
+      runId: 'r-9',
+      attemptId: 'a-1',
+    });
   });
   assert.equal(dom.window.location.pathname, '/runs/r-9/attempts/a-1');
+  assert.equal(
+    dom.window.location.search,
+    '?projectKind=explicit&project=Shop',
+  );
   assert.equal(
     dom.container.querySelector('[data-testid="route-kind"]')?.textContent,
     'attempt',
@@ -750,6 +771,76 @@ await test('L2 路由与 URL 状态支持三条路由、zod 预校验短路、�
   assert.equal(
     dom.container.querySelector('[data-testid="route-kind"]')?.textContent,
     'runs',
+  );
+});
+
+await test('L2 路由意图原语：replaceTargetPreservingQuery 在非法查询下保持 no-op，resetQueryTo 显式清理非法参数', async (t) => {
+  const dom = mountReactDom(t, {
+    url: 'http://127.0.0.1:4173/runs/r-bad?page=0',
+  });
+  const router = await loadRouterModule(createInfraExternals(dom.externals));
+
+  const routerRef: {
+    current: ReturnType<RouterModule['useRouter']> | null;
+  } = { current: null };
+
+  function InvalidQueryProbe() {
+    routerRef.current = router.useRouter();
+    return dom.createElement(
+      'span',
+      { 'data-testid': 'valid-flag' },
+      String(routerRef.current.route.query.valid),
+    );
+  }
+
+  dom.render(dom.createElement(InvalidQueryProbe));
+  assert.equal(
+    requireCaptured(routerRef, 'routerRef').route.query.valid,
+    false,
+  );
+
+  // 非法查询参数下自动聚焦 / 搜索同步应直接 no-op，保留原路径与非法查询参数
+  dom.act(() => {
+    requireCaptured(routerRef, 'routerRef').replaceTargetPreservingQuery({
+      kind: 'attempt',
+      runId: 'r-bad',
+      attemptId: 'att-1',
+    });
+  });
+  assert.equal(dom.window.location.pathname, '/runs/r-bad');
+  assert.equal(dom.window.location.search, '?page=0');
+  assert.equal(
+    requireCaptured(routerRef, 'routerRef').route.query.valid,
+    false,
+  );
+
+  dom.act(() => {
+    requireCaptured(routerRef, 'routerRef').replaceTargetPreservingQuery(
+      { kind: 'runs' },
+      { client: { q: 'search' } },
+    );
+  });
+  assert.equal(dom.window.location.pathname, '/runs/r-bad');
+  assert.equal(dom.window.location.search, '?page=0');
+  assert.equal(
+    dom.container.querySelector('[data-testid="valid-flag"]')?.textContent,
+    'false',
+  );
+
+  // resetQueryTo 显式清理非法参数并跳转至目标路由
+  dom.act(() => {
+    requireCaptured(routerRef, 'routerRef').resetQueryTo({ kind: 'runs' });
+  });
+  assert.equal(dom.window.location.pathname, '/');
+  assert.equal(dom.window.location.search, '');
+  assert.equal(
+    requireCaptured(routerRef, 'routerRef').route.target.kind,
+    'runs',
+  );
+  assert.equal(requireCaptured(routerRef, 'routerRef').route.query.valid, true);
+  assert.equal(
+    dom.container.querySelector('[data-testid="valid-flag"]')?.textContent,
+    'true',
   );
 });
 

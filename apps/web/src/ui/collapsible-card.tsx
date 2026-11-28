@@ -4,19 +4,30 @@ import { cn } from './cn';
 
 export type CollapsibleCardTone = 'default' | 'danger' | 'warning' | 'accent';
 
-export interface CollapsibleCardProps {
+export interface CollapsibleCardBaseProps {
   readonly title: ReactNode;
   readonly subtitle?: ReactNode;
   readonly badge?: ReactNode;
   readonly actions?: ReactNode;
-  readonly defaultOpen?: boolean;
-  readonly open?: boolean;
-  readonly onOpenChange?: (nextOpen: boolean) => void;
   readonly tone?: CollapsibleCardTone;
   readonly className?: string;
   readonly contentClassName?: string;
   readonly children: ReactNode;
 }
+
+export type CollapsibleCardProps = CollapsibleCardBaseProps &
+  (
+    | {
+        readonly defaultOpen?: boolean;
+        readonly open?: never;
+        readonly onOpenChange?: (nextOpen: boolean) => void;
+      }
+    | {
+        readonly open: boolean;
+        readonly onOpenChange: (nextOpen: boolean) => void;
+        readonly defaultOpen?: never;
+      }
+  );
 
 function getCardToneClasses(tone: CollapsibleCardTone): string {
   switch (tone) {

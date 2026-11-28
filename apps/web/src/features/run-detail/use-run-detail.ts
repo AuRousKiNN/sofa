@@ -293,7 +293,8 @@ export function useRunDetail({
   selectedAttemptId,
   mobileSidebar,
 }: UseRunDetailOptions): UseRunDetailResult {
-  const { route, hrefFor, push, replace } = useRouter();
+  const { route, hrefFor, push, replaceTargetPreservingQuery, resetQueryTo } =
+    useRouter();
   const catalog = useRunCatalog();
 
   const [matrixCollapsed, setMatrixCollapsed] = useState(false);
@@ -371,19 +372,16 @@ export function useRunDetail({
       detail !== null &&
       defaultAttemptId !== null
     ) {
-      replace(
-        hrefFor({
-          kind: 'attempt',
-          runId,
-          attemptId: defaultAttemptId,
-        }),
-      );
+      replaceTargetPreservingQuery({
+        kind: 'attempt',
+        runId,
+        attemptId: defaultAttemptId,
+      });
     }
   }, [
     defaultAttemptId,
     detail,
-    hrefFor,
-    replace,
+    replaceTargetPreservingQuery,
     route.query.valid,
     route.target,
     runId,
@@ -553,9 +551,11 @@ export function useRunDetail({
 
   const onSidebarSearchChange = useCallback(
     (q: string) => {
-      replace(hrefFor(currentRunTarget(selectedAttemptId), { client: { q } }));
+      replaceTargetPreservingQuery(currentRunTarget(selectedAttemptId), {
+        client: { q },
+      });
     },
-    [currentRunTarget, hrefFor, replace, selectedAttemptId],
+    [currentRunTarget, replaceTargetPreservingQuery, selectedAttemptId],
   );
 
   const onSidebarPageChange = useCallback(
@@ -577,8 +577,8 @@ export function useRunDetail({
   );
 
   const onResetInvalidQuery = useCallback(() => {
-    replace(resetQueryHref);
-  }, [replace, resetQueryHref]);
+    resetQueryTo({ kind: 'runs' });
+  }, [resetQueryTo]);
 
   const onRefresh = useCallback(() => {
     refreshDetail();

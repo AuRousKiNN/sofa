@@ -64,15 +64,25 @@ type JsonViewerComponent = React.FC<{
   readonly onCollapseAll?: () => void;
 }>;
 
-type CollapsibleCardComponent = React.FC<{
-  readonly title: React.ReactNode;
-  readonly subtitle?: React.ReactNode;
-  readonly defaultOpen?: boolean;
-  readonly open?: boolean;
-  readonly onOpenChange?: (nextOpen: boolean) => void;
-  readonly actions?: React.ReactNode;
-  readonly children?: React.ReactNode;
-}>;
+type CollapsibleCardComponent = React.FC<
+  {
+    readonly title: React.ReactNode;
+    readonly subtitle?: React.ReactNode;
+    readonly actions?: React.ReactNode;
+    readonly children?: React.ReactNode;
+  } & (
+    | {
+        readonly defaultOpen?: boolean;
+        readonly open?: never;
+        readonly onOpenChange?: (nextOpen: boolean) => void;
+      }
+    | {
+        readonly open: boolean;
+        readonly onOpenChange: (nextOpen: boolean) => void;
+        readonly defaultOpen?: never;
+      }
+  )
+>;
 
 type ContextUsageBarComponent = React.FC<{
   readonly stats: {

@@ -73,6 +73,37 @@ export function replaceHistory(href: string): void {
   notifySubscribers();
 }
 
+export type ReplacePreservingQueryOptions = Omit<
+  BuildHrefOptions,
+  'query' | 'resetQuery'
+>;
+
+/**
+ * 以 replaceState 切换路由并保留当前已校验的查询参数：
+ * 若当前 URL 存在非法查询参数（valid === false），直接 no-op，
+ * 从底层杜绝自动聚焦或搜索词同步等调用洗掉非法参数与 400 错误横幅。
+ */
+export function replaceTargetPreservingQuery(
+  target: RouteTarget,
+  options?: ReplacePreservingQueryOptions,
+): void {
+  const snapshot = readSnapshot();
+  if (!snapshot.query.valid) return;
+  replaceHistory(
+    buildHref(target, {
+      ...options,
+      query: snapshot.query,
+    }),
+  );
+}
+
+/**
+ * 显式清理全部查询参数并以 replaceState 跳转至目标路由（如「重置为首页」）。
+ */
+export function resetQueryTo(target: RouteTarget): void {
+  replaceHistory(buildHref(target, { resetQuery: true }));
+}
+
 export interface RouterHandle {
   route: RouteState;
   hrefFor: (
@@ -80,7 +111,11 @@ export interface RouterHandle {
     options?: Omit<BuildHrefOptions, 'query'>,
   ) => string;
   push: (href: string) => void;
-  replace: (href: string) => void;
+  replaceTargetPreservingQuery: (
+    target: RouteTarget,
+    options?: ReplacePreservingQueryOptions,
+  ) => void;
+  resetQueryTo: (target: RouteTarget) => void;
 }
 
 export function useRouter(): RouterHandle {
@@ -100,6 +135,7 @@ export function useRouter(): RouterHandle {
     route,
     hrefFor,
     push: pushHistory,
-    replace: replaceHistory,
+    replaceTargetPreservingQuery,
+    resetQueryTo,
   };
 }
