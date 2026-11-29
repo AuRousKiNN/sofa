@@ -1084,7 +1084,11 @@ await test('E2E 冒烟 3：检验器固定摘要头与置顶错误横幅、Tab �
       () =>
         app.text().includes('单次批量加载已达 2 MiB 上限') &&
         app.text().includes('继续加载'),
-      { label: '等待触发 2 MiB 批量加载上限守卫提示' },
+      {
+        // 2 MiB 批量读取包含 32 次 HTTP 往返，使用独立于普通 UI 更新的等待预算。
+        label: '等待触发 2 MiB 批量加载上限守卫提示',
+        timeoutMs: 30_000,
+      },
     );
 
     app.clickButton('继续加载');
